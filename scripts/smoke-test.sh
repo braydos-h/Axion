@@ -87,11 +87,20 @@ if [[ "$ready" -ne 1 ]]; then
   exit 1
 fi
 
-echo "[smoke] embedded dashboard"
+echo "[smoke] embedded console"
 curl -fsS "http://127.0.0.1:$PORT/" > "$TMP/index.html"
-grep -q "AXION" "$TMP/index.html"
-curl -fsS "http://127.0.0.1:$PORT/dashboard.js" > "$TMP/dashboard.js"
-grep -q "refreshStatus" "$TMP/dashboard.js"
+grep -q "Axion Console" "$TMP/index.html"
+BUNDLE="$(python3 - "$TMP/index.html" <<'SMOKEPY'
+import re, sys
+html = open(sys.argv[1]).read()
+match = re.search(r'src="\./(assets/[^"]+\.js)"', html)
+assert match, "console bundle reference missing"
+print(match.group(1))
+SMOKEPY
+)"
+curl -fsS "http://127.0.0.1:$PORT/$BUNDLE" > "$TMP/console.js"
+grep -q "Demo Lab" "$TMP/console.js"
+grep -q "DEMO DATA" "$TMP/console.js"
 curl -fsS "http://127.0.0.1:$PORT/api/status" > "$TMP/status.json"
 python3 - "$TMP/status.json" <<'PY'
 import json, sys

@@ -779,6 +779,8 @@ td.empty-row {
   min-width: 220px;
   flex: 1 1 240px;
 }
+.rule-actions { gap: 2px; }
+.rule-actions .btn { width: 27px; min-width: 27px; padding: 3px; }
 .pagination {
   display: flex;
   align-items: center;

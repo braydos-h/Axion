@@ -182,7 +182,7 @@
           <span class="step-index">{index + 1}</span>
           <div>
             <div class="step-rule">{step.rule}</div>
-            <div class="step-reason">{step.reason} · {step.source} · priority {step.priority}</div>
+            <div class="step-reason">{step.reason} · {step.source}{step.source === 'rule' ? ` · priority ${step.priority}` : ''}</div>
           </div>
           <span class="pill {step.action} {step.source === 'builtin' ? 'heuristic' : ''}">{step.action}{step.matched ? ' · matched' : ''}</span>
         </div>

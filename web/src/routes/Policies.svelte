@@ -146,19 +146,10 @@
     allowOverrides = payload.policy.allow_overrides;
     allowlist = payload.policy.allowlist_cidrs.join('\n');
     blocklist = payload.policy.blocklist_cidrs.join('\n');
-    autoBlock = payload.thresholds.auto_block_confidence;
-    monitor = payload.thresholds.monitor_confidence;
+    autoBlock = Number(payload.thresholds.auto_block_confidence.toFixed(4));
+    monitor = Number(payload.thresholds.monitor_confidence.toFixed(4));
     detectionEnabled = payload.thresholds.detection_enabled;
-    baseline = JSON.stringify({
-      rules: draftRules,
-      policy: {
-        default_action: defaultAction,
-        allow_overrides: allowOverrides,
-        allowlist_cidrs: payload.policy.allowlist_cidrs,
-        blocklist_cidrs: payload.policy.blocklist_cidrs,
-      },
-      thresholds: { auto_block_confidence: autoBlock, monitor_confidence: monitor, detection_enabled: detectionEnabled },
-    });
+    baseline = serializeDraft();
   }
 
   async function load(silent = false) {
@@ -291,8 +282,8 @@
     if (m.sni.length) parts.push(`sni ${m.sni.join(', ')}`);
     if (m.dns.length) parts.push(`dns ${m.dns.join(', ')}`);
     if (m.direction !== 'either') parts.push(m.direction);
-    if (m.min_confidence > 0) parts.push(`conf ≥ ${m.min_confidence}`);
-    if (m.max_confidence !== null) parts.push(`conf ≤ ${m.max_confidence}`);
+    if (m.min_confidence > 0) parts.push(`conf ≥ ${Number(m.min_confidence.toFixed(2))}`);
+    if (m.max_confidence !== null) parts.push(`conf ≤ ${Number(m.max_confidence.toFixed(2))}`);
     if (m.min_bytes !== null) parts.push(`bytes ≥ ${m.min_bytes}`);
     if (m.min_duration_ms !== null) parts.push(`ms ≥ ${m.min_duration_ms}`);
     return parts;
@@ -444,9 +435,6 @@
         </button>
       </div>
     </div>
-    {#if !session.canManage}
-      <div class="panel-body"><div class="notice info"><TriangleAlert size={14} /> Policy editing and simulation require an unlocked management session.</div></div>
-    {/if}
   </section>
 
   <div class="grid side-main mt-16">
@@ -504,36 +492,38 @@
       <div class="table-wrap">
         <table class="data">
           <thead>
-            <tr><th>On</th><th>Priority</th><th>Rule</th><th>Action</th><th>Match</th><th class="right">Hits</th><th class="right">Actions</th></tr>
+            <tr><th>On</th><th>Rule</th><th>Action</th><th class="right">Hits</th><th class="right">Actions</th></tr>
           </thead>
           <tbody>
             {#if sortedRules.length === 0}
-              <tr><td colspan="7" class="empty-row"><EmptyState title="No rules" message="This policy uses only thresholds and the default action. Add a rule to match protocols, hosts, ports or categories." /></td></tr>
+              <tr><td colspan="5" class="empty-row"><EmptyState title="No rules" message="This policy uses only thresholds and the default action. Add a rule to match protocols, hosts, ports or categories." /></td></tr>
             {:else}
               {#each sortedRules as rule (rule.name)}
                 {@const active = serverByName.get(rule.name)}
                 <tr>
                   <td><input type="checkbox" checked={rule.enabled} onchange={() => toggleRule(rule.name)} aria-label={`Enable ${rule.name}`} /></td>
-                  <td class="num">{rule.priority}</td>
                   <td>
-                    <div class="strong">{rule.name}</div>
-                    {#if rule.description}<div class="muted small">{rule.description}</div>{/if}
-                    {#if !rule.enabled}<span class="badge">disabled</span>{/if}
+                    <div class="row wrap">
+                      <span class="badge plain">P{rule.priority}</span>
+                      <span class="strong">{rule.name}</span>
+                      {#if !rule.enabled}<span class="badge">disabled</span>{/if}
+                    </div>
+                    {#if rule.description}<div class="muted small mt-4">{rule.description}</div>{/if}
+                    <div class="mt-8">
+                      {#if matchSummary(rule).length === 0}
+                        <span class="pill heuristic">matches all traffic</span>
+                      {:else}
+                        {#each matchSummary(rule).slice(0, 6) as part}<span class="pill">{part}</span>{/each}
+                        {#if matchSummary(rule).length > 6}<span class="faint small">+{matchSummary(rule).length - 6}</span>{/if}
+                      {/if}
+                    </div>
                   </td>
                   <td><span class="pill {rule.action}">{rule.action}</span></td>
-                  <td>
-                    {#if matchSummary(rule).length === 0}
-                      <span class="pill heuristic">matches all traffic</span>
-                    {:else}
-                      {#each matchSummary(rule).slice(0, 4) as part}<span class="pill">{part}</span>{/each}
-                      {#if matchSummary(rule).length > 4}<span class="faint small">+{matchSummary(rule).length - 4}</span>{/if}
-                    {/if}
-                  </td>
                   <td class="num" title={active?.last_hit_ms ? `Last matched ${formatDateTime(active.last_hit_ms)}` : 'No matches since policy load'}>
                     {active?.hits ?? 0}
                   </td>
                   <td>
-                    <div class="row" style="justify-content: flex-end">
+                    <div class="row rule-actions" style="justify-content: flex-end">
                       <button class="btn ghost icon small" title="Move up" aria-label={`Move ${rule.name} up`} onclick={() => moveRule(rule.name, 1)}>↑</button>
                       <button class="btn ghost icon small" title="Move down" aria-label={`Move ${rule.name} down`} onclick={() => moveRule(rule.name, -1)}>↓</button>
                       <button class="btn ghost icon small" title="Edit rule" aria-label={`Edit ${rule.name}`} onclick={() => editRule(rule)}><Pencil size={13} /></button>

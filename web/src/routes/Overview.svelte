@@ -108,14 +108,6 @@
         link: 'capture',
       });
     }
-    if (!session.canManage && !session.demoOnly) {
-      items.push({
-        tone: 'info',
-        title: 'Console is read-only',
-        detail: 'Set api.token and restart Axion to manage policy, capture and configuration from here.',
-        link: 'system',
-      });
-    }
     if (data?.runtime && data.runtime.available && !data.runtime.config_writable) {
       items.push({
         tone: 'info',

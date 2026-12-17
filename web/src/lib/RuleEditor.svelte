@@ -36,8 +36,8 @@
   let sni = $state(initial.match.sni.join(', '));
   let dns = $state(initial.match.dns.join(', '));
   let direction = $state(initial.match.direction || 'either');
-  let minConfidence = $state(initial.match.min_confidence ?? 0);
-  let maxConfidence = $state(initial.match.max_confidence?.toString() ?? '');
+  let minConfidence = $state(Number((initial.match.min_confidence ?? 0).toFixed(4)));
+  let maxConfidence = $state(initial.match.max_confidence === null || initial.match.max_confidence === undefined ? '' : String(Number(initial.match.max_confidence.toFixed(4))));
   let minBytes = $state(initial.match.min_bytes?.toString() ?? '');
   let minDuration = $state(initial.match.min_duration_ms?.toString() ?? '');
   let error = $state<string | null>(null);

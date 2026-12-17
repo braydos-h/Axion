@@ -91,14 +91,16 @@
   const meta = $derived(pageMeta[path] ?? pageMeta.overview);
   const statusData = $derived(status.data);
   const visibleGroups = $derived(
-    session.demoOnly
-      ? navGroups
-          .map((group) => ({
-            ...group,
-            items: group.items.filter((item) => item.id === 'demos' || item.id === 'reference'),
-          }))
-          .filter((group) => group.items.length > 0)
-      : navGroups,
+    navGroups
+      .map((group) => ({
+        ...group,
+        items: group.items.filter((item) => {
+          if (session.demoOnly) return item.id === 'demos' || item.id === 'reference';
+          if (!session.demoEnabled && item.id === 'demos') return false;
+          return true;
+        }),
+      }))
+      .filter((group) => group.items.length > 0),
   );
 
   const modeBadge = $derived.by(() => {

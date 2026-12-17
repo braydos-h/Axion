@@ -1,152 +1,128 @@
 #!/usr/bin/env node
-/* Static checks for the embedded dashboard. Dependency-free and CI-friendly. */
+/* Static and bundle checks for the embedded Axion console. Dependency-free. */
 const fs = require("fs");
 const path = require("path");
 
 const root = path.resolve(__dirname, "..");
-const html = fs.readFileSync(path.join(root, "src/api/dashboard.html"), "utf8");
-const js = fs.readFileSync(path.join(root, "src/api/dashboard.js"), "utf8");
-const css = fs.readFileSync(path.join(root, "src/api/dashboard.css"), "utf8");
+const web = path.join(root, "web");
+const dist = path.join(root, "src/api/web");
 const api = fs.readFileSync(path.join(root, "src/api/mod.rs"), "utf8");
 const errors = [];
 
-const requiredIds = [
-  "status-dot",
-  "mode-badge",
-  "mode-monitor",
-  "mode-enforce",
-  "dry-run-btn",
-  "reload-rules",
-  "stat-bps",
-  "stat-pps",
-  "stat-flows",
-  "stat-blocked",
-  "stat-detections",
-  "stat-cpu",
-  "stat-mem",
-  "stat-uptime",
-  "rate-chart",
-  "protocol-list",
-  "events-body",
-  "flows-body",
-  "rules-list",
-  "token-panel",
-  "token-input",
-  "token-save",
-  "nav-operations",
-  "nav-demos",
-  "view-operations",
-  "view-demos",
-  "demo-scenario-grid",
-  "demo-session-list",
-  "demo-speed",
-  "demo-start",
-  "demo-pause",
-  "demo-resume",
-  "demo-reset",
-  "demo-stop",
-  "demo-state-badge",
-  "demo-progress-bar",
-  "demo-progress-text",
-  "demo-stat-frames",
-  "demo-stat-packets",
-  "demo-stat-bytes",
-  "demo-stat-flows",
-  "demo-stat-detections",
-  "demo-stat-drops",
-  "demo-stat-progress",
-  "demo-rate-chart",
-  "demo-protocol-list",
-  "demo-flows-body",
-  "demo-events-body",
-  "demo-info-title",
-  "demo-info-description",
-  "demo-info-focus",
-  "demo-info-expected",
-  "demo-info-caveats",
-  "demo-info-fixtures",
-  "demo-session-note",
-  "demo-public-note",
-];
-for (const id of requiredIds) {
-  if (!html.includes(`id="${id}"`)) errors.push(`missing dashboard element #${id}`);
-}
-const seenIds = new Set();
-for (const match of html.matchAll(/id="([^"]+)"/g)) {
-  if (seenIds.has(match[1])) errors.push(`duplicate dashboard element #${match[1]}`);
-  seenIds.add(match[1]);
+function walk(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walk(full, out);
+    else out.push(full);
+  }
+  return out;
 }
 
-for (const endpoint of ["/api/status", "/api/events", "/api/flows", "/api/rules", "/api/rules/reload", "/api/mode", "/api/dry-run"]) {
-  if (!api.includes(`"${endpoint}"`)) errors.push(`API route missing ${endpoint}`);
-  if (!js.includes(endpoint)) errors.push(`dashboard JavaScript does not call ${endpoint}`);
-}
-
-const demoRoutes = [
-  "/api/demo/scenarios",
-  "/api/demo/status",
-  "/api/demo/sessions",
-  "/api/demo/sessions/{id}",
-  "/api/demo/sessions/{id}/status",
-  "/api/demo/sessions/{id}/flows",
-  "/api/demo/sessions/{id}/events",
-  "/api/demo/sessions/{id}/pause",
-  "/api/demo/sessions/{id}/resume",
-  "/api/demo/sessions/{id}/reset",
-  "/api/demo/sessions/{id}/speed",
-  "/api/demo/sessions/{id}/stop",
-];
-for (const endpoint of demoRoutes) {
-  if (!api.includes(`"${endpoint}"`)) errors.push(`demo API route missing ${endpoint}`);
-}
-for (const fragment of [
-  "/api/demo/scenarios",
-  "/api/demo/sessions",
-  "/api/demo/sessions/",
-  "scenario_id",
-  "demoControl(\"pause\")",
-  "demoControl(\"resume\")",
-  "demoControl(\"reset\")",
-  "demoControl(\"stop\")",
-  "applyDemoSpeed",
+for (const required of [
+  "index.html",
+  "favicon.svg",
+  "assets",
 ]) {
-  if (!js.includes(fragment)) errors.push(`dashboard JavaScript is missing demo integration ${fragment}`);
+  if (!fs.existsSync(path.join(dist, required))) errors.push(`built console missing ${required}`);
 }
-for (const marker of ["DEMO DATA", "No decryption claims", "no firewall changes", "simulated"]) {
-  if (!html.includes(marker)) errors.push(`dashboard is missing demo safety text: ${marker}`);
+if (!fs.existsSync(path.join(web, "package-lock.json"))) {
+  errors.push("web/package-lock.json is missing (npm ci needs a lockfile)");
 }
-if (!api.includes("demo_only_mutation")) errors.push("API is missing the demo-only management guard");
-if (!api.includes("demo_only") || !api.includes("production management operations are disabled")) {
-  errors.push("API does not expose a demo-only safety mode");
+for (const old of ["dashboard.html", "dashboard.js", "dashboard.css"]) {
+  if (fs.existsSync(path.join(root, "src/api", old))) {
+    errors.push(`legacy dashboard asset still exists: src/api/${old}`);
+  }
 }
-if (!js.includes("demo_only")) errors.push("dashboard does not react to demo-only mode");
-if (!js.includes("demoDetail") || !js.includes("renderDemoFlows") || !js.includes("renderDemoEvents")) {
-  errors.push("dashboard does not render live demo metrics, flows and events");
+
+const indexPath = path.join(dist, "index.html");
+const assets = fs.existsSync(path.join(dist, "assets"))
+  ? fs.readdirSync(path.join(dist, "assets"))
+  : [];
+const jsFiles = assets.filter((name) => name.endsWith(".js"));
+const cssFiles = assets.filter((name) => name.endsWith(".css"));
+if (jsFiles.length === 0) errors.push("no built JavaScript bundle found");
+if (cssFiles.length === 0) errors.push("no built CSS bundle found");
+
+let html = "";
+let bundle = "";
+let css = "";
+if (fs.existsSync(indexPath)) {
+  html = fs.readFileSync(indexPath, "utf8");
+  if (!html.includes("Axion Console")) errors.push("index.html title is missing Axion Console");
+  if (!html.includes("./assets/")) errors.push("index.html does not reference built assets");
+  if (/https?:\/\//.test(html)) errors.push("index.html must not load external resources");
+  if (/<script(?![^>]*\bsrc=)/i.test(html)) errors.push("index.html must not contain inline scripts");
+  if (/<style[\s>]/i.test(html)) errors.push("index.html must not contain inline style blocks");
+  if (/style="/i.test(html)) errors.push("index.html must not contain inline style attributes");
 }
-if (!js.includes("X-Axion-Token")) errors.push("dashboard does not send the management token header");
-if (!api.includes("Content-Security-Policy") && !api.includes("CONTENT_SECURITY_POLICY")) {
-  errors.push("API is missing a CSP header");
+for (const file of jsFiles) bundle += fs.readFileSync(path.join(dist, "assets", file), "utf8");
+for (const file of cssFiles) css += fs.readFileSync(path.join(dist, "assets", file), "utf8");
+if (bundle && !bundle.includes("DEMO DATA")) errors.push("bundle is missing the DEMO DATA marker");
+if (css && !css.includes("--accent")) errors.push("bundled CSS is missing design tokens");
+
+const sourceFiles = fs.existsSync(path.join(web, "src"))
+  ? walk(path.join(web, "src")).filter((file) => /\.(svelte|ts|css)$/.test(file))
+  : [];
+let source = "";
+for (const file of sourceFiles) source += `\n${fs.readFileSync(file, "utf8")}`;
+for (const marker of [
+  "DEMO DATA",
+  "Demo Lab",
+  "What this does not prove",
+  "X-Axion-CSRF",
+  "/api/v1/session",
+  "/api/v1/overview",
+  "/api/v1/flows",
+  "/api/v1/rules/simulate",
+  "/api/v1/capture/configure",
+  "/api/v1/pcap/jobs",
+  "/api/v1/system/doctor",
+  "/api/demo/scenarios",
+  "simulated",
+]) {
+  if (!source.includes(marker)) errors.push(`console source is missing expected marker: ${marker}`);
 }
-if (!api.includes("X_FRAME_OPTIONS")) errors.push("API is missing X-Frame-Options");
-if (!api.includes("DefaultBodyLimit")) errors.push("API is missing its request body limit");
-if (/https?:\/\//.test(html.replace(/https?:\/\/github\.com\/[^\s"']+/g, ""))) {
-  errors.push("dashboard must not load external resources");
+
+// Routes live in api submodules; verify the source tree as a whole.
+const apiDir = path.join(root, "src/api");
+let apiSource = "";
+for (const file of walk(apiDir).filter((name) => name.endsWith(".rs"))) {
+  apiSource += `\n${fs.readFileSync(file, "utf8")}`;
 }
-if (html.includes("<script>")) errors.push("dashboard must not use inline scripts (CSP)");
-if (!css.includes("--accent")) errors.push("dashboard CSS did not load as expected");
-if (!css.includes(".scenario-card") || !css.includes(".demo-ribbon")) {
-  errors.push("dashboard CSS is missing the Live Demos layout");
+for (const route of [
+  '"/api/v1/session"',
+  '"/api/v1/stream"',
+  '"/api/v1/overview"',
+  '"/api/v1/flows"',
+  '"/api/v1/events"',
+  '"/api/v1/rules"',
+  '"/api/v1/rules/simulate"',
+  '"/api/v1/pcap/jobs"',
+  '"/api/v1/alerts"',
+  '"/api/v1/capture/configure"',
+  '"/api/v1/enforcement/mode"',
+  '"/api/v1/system/doctor"',
+]) {
+  if (!apiSource.includes(route)) errors.push(`API route missing ${route}`);
 }
-try {
-  new Function(js);
-} catch (error) {
-  errors.push(`dashboard JavaScript does not parse: ${error.message}`);
+if (!apiSource.includes("demo_only_mutation")) errors.push("API is missing the demo-only management guard");
+if (!apiSource.includes("production management operations are disabled")) {
+  errors.push("API does not expose a demo-only safety message");
 }
-if (!html.includes("Axion") && !html.includes("AXION")) errors.push("dashboard title missing");
+if (!apiSource.includes("X-Axion-CSRF") && !apiSource.includes("x-axion-csrf")) {
+  errors.push("API is missing CSRF enforcement");
+}
+if (!apiSource.includes("CONTENT_SECURITY_POLICY")) errors.push("API is missing a CSP header");
+if (!apiSource.includes("X_FRAME_OPTIONS")) errors.push("API is missing X-Frame-Options");
+if (!apiSource.includes("DefaultBodyLimit")) errors.push("API is missing request body limits");
+if (/script-src[^;]*unsafe-eval/.test(apiSource)) errors.push("CSP must not allow unsafe-eval");
+if (!apiSource.includes("WebAssets")) errors.push("API does not embed the built console");
 
 if (errors.length) {
-  console.error("dashboard checks failed:");
+  console.error("console checks failed:");
   for (const error of errors) console.error(` - ${error}`);
   process.exit(1);
 }
-console.log(`dashboard checks passed (${requiredIds.length} elements, ${js.length + css.length + html.length} bytes of embedded assets)`);
+console.log(
+  `console checks passed (${jsFiles.length} JS + ${cssFiles.length} CSS assets, ${sourceFiles.length} source files, bundle ${(bundle.length / 1024).toFixed(1)} KiB)`,
+);

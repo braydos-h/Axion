@@ -1,0 +1,410 @@
+export type Action = 'allow' | 'drop' | 'reject' | 'log' | 'monitor';
+
+export interface RatePoint {
+  ts_ms: number;
+  pps: number;
+  bps: number;
+}
+
+export interface Metrics {
+  uptime_seconds: number;
+  packets_total: number;
+  bytes_total: number;
+  allowed_packets: number;
+  dropped_packets: number;
+  parse_errors: number;
+  fragment_drops: number;
+  capture_drops: number;
+  queue_drops: number;
+  enforcement_errors: number;
+  detections_total: number;
+  blocked_flows: number;
+  active_flows: number;
+  pps: number;
+  bps: number;
+  cpu_percent: number;
+  memory_bytes: number;
+  protocols: Record<string, number>;
+  history?: RatePoint[];
+}
+
+export interface ValidationIssue {
+  field: string;
+  message: string;
+}
+
+export interface CaptureState {
+  running: boolean;
+  source: string;
+  workers: number;
+  drops: number;
+  finished: boolean;
+  last_error: string | null;
+}
+
+export interface EnforcementState {
+  available: boolean;
+  running: boolean;
+  queue_num: number;
+  fail_open: boolean;
+  mode: string;
+  dry_run: boolean;
+  active: boolean;
+}
+
+export interface StatusData {
+  version: string;
+  mode: string;
+  dry_run: boolean;
+  enforcement_active: boolean;
+  can_enforce: boolean;
+  backend: string;
+  capture_source: string;
+  capture_workers: number;
+  active_flows: number;
+  event_buffer: number;
+  uptime_seconds: number;
+  policy_version: number;
+  auto_block_confidence: number;
+  monitor_confidence: number;
+  detection_enabled: boolean;
+  rules: { compiled: number; total?: number; allowlist: number; blocklist: number };
+  metrics?: Metrics;
+  history?: RatePoint[];
+  demo_only: boolean;
+  demo_enabled: boolean;
+  runtime?: {
+    available: boolean;
+    config_path: string | null;
+    config_writable: boolean;
+    state_dir: string | null;
+    boot_id: string | null;
+    logs: number | null;
+  };
+  capture?: CaptureState | null;
+  enforcement?: EnforcementState | null;
+  limitations?: string[];
+  top_destinations?: { name: string; flows: number; bytes: number }[];
+  flow_actions?: Record<string, number>;
+  recent_flows?: Flow[];
+  recent_events?: DetectionEvent[];
+}
+
+export interface Flow {
+  id: number;
+  client: string;
+  server: string;
+  client_ip: string;
+  client_port: number;
+  server_ip: string;
+  server_port: number;
+  protocol: string;
+  started_ms: number;
+  last_seen_ms: number;
+  duration_ms: number;
+  packets: number;
+  client_packets: number;
+  server_packets: number;
+  client_bytes: number;
+  server_bytes: number;
+  total_bytes: number;
+  packet_sizes: number[];
+  detected_protocols: string[];
+  primary_protocol: string | null;
+  confidence: number;
+  proxy_score: number;
+  incomplete: boolean;
+  sni: string | null;
+  alpn: string[];
+  dns_names: string[];
+  tls_ja3: string | null;
+  tls_version: string | null;
+  tls_cipher_count: number;
+  tls_extension_count: number;
+  tls_grease_count: number;
+  tls_ech_present: boolean;
+  http_method: string | null;
+  http_host: string | null;
+  http_target: string | null;
+  dns_qtype: string | null;
+  categories: Record<string, number>;
+  evidence: string[];
+  action: string;
+  matched_rule: string | null;
+  blocked: boolean;
+  closed: boolean;
+}
+
+export interface DetectionEvent {
+  id: number;
+  ts_ms: number;
+  flow_id: number;
+  src: string;
+  dst: string;
+  src_port: number;
+  dst_port: number;
+  transport: string;
+  protocols: string[];
+  categories: string[];
+  confidence: number;
+  proxy_score: number;
+  evidence: string[];
+  matched_rule: string | null;
+  action: string;
+  blocked: boolean;
+  mode: string;
+  sni: string | null;
+  dns_names: string[];
+}
+
+export interface TraceStep {
+  rule: string;
+  priority: number;
+  action: Action;
+  matched: boolean;
+  reason: string;
+  source: string;
+}
+
+export interface DecisionSummary {
+  action: Action;
+  matched_rule: string | null;
+  reason: string;
+  log: boolean;
+}
+
+export interface DecisionTrace {
+  decision: DecisionSummary;
+  steps: TraceStep[];
+}
+
+export interface FlowDetail {
+  flow: Flow;
+  trace: DecisionTrace | null;
+  provenance: { source: string; mode: string; dry_run: boolean; enforcement_active: boolean };
+  thresholds: {
+    auto_block_confidence: number;
+    monitor_confidence: number;
+    detection_enabled: boolean;
+    policy_version: number;
+  };
+  what_this_does_not_prove: string[];
+  rule_context_error: string | null;
+}
+
+export interface ListResponse<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+  facets: Record<string, Record<string, number>>;
+}
+
+export interface MatchConfig {
+  src_cidrs: string[];
+  dst_cidrs: string[];
+  ports: number[];
+  src_ports: number[];
+  transports: string[];
+  protocols: string[];
+  categories: string[];
+  sni: string[];
+  dns: string[];
+  direction: string;
+  min_confidence: number;
+  max_confidence: number | null;
+  min_bytes: number | null;
+  min_duration_ms: number | null;
+}
+
+export interface Rule {
+  name: string;
+  description: string | null;
+  enabled: boolean;
+  priority: number;
+  action: Action;
+  log: boolean;
+  match: MatchConfig;
+  compiled?: boolean;
+  hits?: number;
+  last_hit_ms?: number | null;
+}
+
+export interface PolicyConfig {
+  default_action: Action;
+  allow_overrides: boolean;
+  allowlist_cidrs: string[];
+  blocklist_cidrs: string[];
+}
+
+export interface RulesPayload {
+  version: number;
+  rules: Rule[];
+  policy: PolicyConfig;
+  thresholds: {
+    auto_block_confidence: number;
+    monitor_confidence: number;
+    detection_enabled: boolean;
+  };
+  allow_overrides: boolean;
+  compiled_count: number;
+  outcome?: {
+    version: number;
+    restart_required: string[];
+    backup: string | null;
+  };
+}
+
+export interface Catalog {
+  actions: string[];
+  transports: string[];
+  directions: string[];
+  protocols: string[];
+  categories: string[];
+  match_fields: { key: string; type: string; help?: string }[];
+}
+
+export interface PcapJobSummary {
+  id: string;
+  name: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | string;
+  progress_records: number;
+  created_ms: number;
+  started_ms: number | null;
+  finished_ms: number | null;
+  error: string | null;
+  records: number | null;
+  flows: number | null;
+  detections: number | null;
+}
+
+export interface InspectReport {
+  pcap: string;
+  records: number;
+  link_types: string[];
+  metrics: Metrics;
+  flows: Flow[];
+  events: DetectionEvent[];
+}
+
+export interface PcapJobDetail extends PcapJobSummary {
+  report: InspectReport | null;
+}
+
+export interface SampleSummary {
+  id: string;
+  name: string;
+  description: string;
+  bytes: number;
+}
+
+export interface DoctorCheck {
+  id: string;
+  title: string;
+  status: 'pass' | 'warn' | 'fail' | 'info' | string;
+  detail: string;
+  fix: string | null;
+}
+
+export interface InterfaceInfo {
+  name: string;
+  index: number;
+  mac: string;
+  mtu: number;
+  operstate: string;
+  is_loopback: boolean;
+  ipv4: string[];
+  ipv6: string[];
+}
+
+export interface AlertRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  actions: string[];
+  categories: string[];
+  protocols: string[];
+  rule_names: string[];
+  min_confidence: number;
+  cooldown_seconds: number | null;
+}
+
+export interface AlertRecord {
+  id: number;
+  ts_ms: number;
+  rule_id: string;
+  rule_name: string;
+  event: DetectionEvent;
+  acknowledged: boolean;
+  acknowledged_ms: number | null;
+  webhook_queued: boolean;
+}
+
+export interface AlertDelivery {
+  id: string;
+  alert_id: number;
+  ts_ms: number;
+  finished_ms: number | null;
+  host: string;
+  status: string;
+  attempts: number;
+  last_error: string | null;
+}
+
+export interface DemoScenario {
+  id: string;
+  number: number;
+  title: string;
+  tagline: string;
+  description: string;
+  fixtures: string[];
+  focus: string[];
+  expected: string[];
+  caveats: string[];
+  base_step_ms: number;
+  enforcement_demo: boolean;
+}
+
+export interface DemoIsolation {
+  fixture_replay: boolean;
+  real_capture: boolean;
+  real_enforcement: boolean;
+  external_network: boolean;
+  accepts_paths: boolean;
+  accepts_uploads: boolean;
+  note: string;
+}
+
+export interface DemoSessionSummary {
+  id: string;
+  scenario_id: string;
+  scenario_title: string;
+  state: 'playing' | 'paused' | 'completed' | string;
+  speed: number;
+  created_ms: number;
+  updated_ms: number;
+  progress: number;
+  processed_frames: number;
+  total_frames: number;
+  packets: number;
+  bytes: number;
+  active_flows: number;
+  detections: number;
+  simulated_drops: number;
+}
+
+export interface DemoSessionDetail extends DemoSessionSummary {
+  scenario: DemoScenario;
+  metrics: Metrics;
+  history?: RatePoint[];
+  flows: Flow[];
+  events: DetectionEvent[];
+  enforcement: {
+    mode: string;
+    can_enforce: boolean;
+    enforcement_active: boolean;
+    simulated: boolean;
+    note: string;
+  };
+  isolation: DemoIsolation;
+}

@@ -1,0 +1,120 @@
+//! Bounded, best-effort append-only audit trail for management mutations.
+
+use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use parking_lot::Mutex;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditEntry {
+    pub id: u64,
+    pub ts_ms: u64,
+    pub actor: String,
+    pub action: String,
+    pub target: String,
+    pub summary: String,
+    pub result: String,
+    pub remote: Option<String>,
+}
+
+pub struct AuditLog {
+    entries: Mutex<VecDeque<AuditEntry>>,
+    file: Option<Mutex<File>>,
+    next_id: AtomicU64,
+    dropped_writes: AtomicU64,
+}
+
+impl AuditLog {
+    pub fn new(state_dir: Option<&Path>, capacity: usize) -> Arc<Self> {
+        let file = state_dir.and_then(|dir| {
+            let path = dir.join("audit.jsonl");
+            match open_private_append(&path) {
+                Ok(file) => Some(Mutex::new(file)),
+                Err(err) => {
+                    tracing::warn!(path = %path.display(), error = %err, "audit file unavailable");
+                    None
+                }
+            }
+        });
+        Arc::new(Self {
+            entries: Mutex::new(VecDeque::with_capacity(capacity.clamp(32, 16_384))),
+            file,
+            next_id: AtomicU64::new(1),
+            dropped_writes: AtomicU64::new(0),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record(
+        &self,
+        actor: impl Into<String>,
+        action: impl Into<String>,
+        target: impl Into<String>,
+        summary: impl Into<String>,
+        result: impl Into<String>,
+        remote: Option<String>,
+    ) {
+        let entry = AuditEntry {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            ts_ms: now_ms(),
+            actor: actor.into(),
+            action: action.into(),
+            target: target.into(),
+            summary: summary.into(),
+            result: result.into(),
+            remote,
+        };
+        if let Some(file) = &self.file {
+            if let Ok(line) = serde_json::to_string(&entry) {
+                let mut file = file.lock();
+                if writeln!(file, "{line}").and_then(|_| file.flush()).is_err() {
+                    self.dropped_writes.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        let mut entries = self.entries.lock();
+        while entries.len() >= 4_096 {
+            entries.pop_front();
+        }
+        entries.push_back(entry);
+    }
+
+    pub fn recent(&self, limit: usize, action: Option<&str>) -> Vec<AuditEntry> {
+        let entries = self.entries.lock();
+        entries
+            .iter()
+            .rev()
+            .filter(|entry| action.is_none_or(|wanted| entry.action == wanted))
+            .take(limit.clamp(1, 2_000))
+            .cloned()
+            .collect()
+    }
+
+    pub fn dropped_writes(&self) -> u64 {
+        self.dropped_writes.load(Ordering::Relaxed)
+    }
+}
+
+fn open_private_append(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}

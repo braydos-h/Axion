@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use parking_lot::Mutex;
-use serde::Serialize;
+use parking_lot::{Mutex, RwLock};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RatePoint {
@@ -15,7 +15,7 @@ pub struct RatePoint {
     pub bps: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DetectionEvent {
     pub id: u64,
     pub ts_ms: u64,
@@ -246,10 +246,17 @@ pub struct MetricsSnapshot {
     pub history: Vec<RatePoint>,
 }
 
+/// Receives a copy of each emitted detection event without blocking packet
+/// processing. Implementations must enqueue quickly and do work elsewhere.
+pub trait EventObserver: Send + Sync {
+    fn on_event(&self, event: &DetectionEvent);
+}
+
 pub struct EventLog {
     events: Mutex<VecDeque<DetectionEvent>>,
     capacity: usize,
     next_id: AtomicU64,
+    observer: RwLock<Option<std::sync::Arc<dyn EventObserver>>>,
 }
 
 impl EventLog {
@@ -259,21 +266,44 @@ impl EventLog {
             events: Mutex::new(VecDeque::with_capacity(capacity.min(16_384))),
             capacity,
             next_id: AtomicU64::new(1),
+            observer: RwLock::new(None),
         }
+    }
+
+    pub fn set_observer(&self, observer: std::sync::Arc<dyn EventObserver>) {
+        *self.observer.write() = Some(observer);
     }
 
     pub fn push(&self, mut event: DetectionEvent) {
         event.id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut events = self.events.lock();
-        if events.len() >= self.capacity {
-            events.pop_front();
+        {
+            let mut events = self.events.lock();
+            if events.len() >= self.capacity {
+                events.pop_front();
+            }
+            events.push_back(event.clone());
         }
-        events.push_back(event);
+        let observer = self.observer.read().clone();
+        if let Some(observer) = observer {
+            observer.on_event(&event);
+        }
     }
 
     pub fn recent(&self, limit: usize) -> Vec<DetectionEvent> {
         let events = self.events.lock();
         events.iter().rev().take(limit).cloned().collect()
+    }
+
+    pub fn all(&self) -> Vec<DetectionEvent> {
+        self.events.lock().iter().cloned().collect()
+    }
+
+    pub fn get(&self, id: u64) -> Option<DetectionEvent> {
+        self.events
+            .lock()
+            .iter()
+            .find(|event| event.id == id)
+            .cloned()
     }
 
     pub fn len(&self) -> usize {

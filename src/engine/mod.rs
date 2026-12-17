@@ -1,14 +1,13 @@
 //! The analysis pipeline shared by passive capture, NFQUEUE inline mode and
 //! offline pcap inspection.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use anyhow::{bail, Result};
-use ipnet::IpNet;
 use parking_lot::{Mutex, RwLock};
 
 use crate::config::{Action, Config, Mode};
@@ -16,7 +15,7 @@ use crate::detection;
 use crate::dpi::{AnalysisInput, Classifier};
 use crate::flow::{unix_ms, Endpoint, FlowTable};
 use crate::packet::{self, FragmentCache, LinkType, PacketView, ParseOutcome};
-use crate::rules::{RuleContext, RuleStore};
+use crate::rules::{PolicySnapshot, RuleContext, RuleStore};
 use crate::telemetry::{DetectionEvent, Telemetry};
 
 #[derive(Debug, Clone)]
@@ -41,7 +40,6 @@ impl ProcessingResult {
 }
 
 pub struct Engine {
-    config: Arc<Config>,
     flows: Arc<FlowTable>,
     fragments: Mutex<FragmentCache>,
     rules: Arc<RuleStore>,
@@ -49,12 +47,10 @@ pub struct Engine {
     classifier: Classifier,
     mode: AtomicU8,
     dry_run: AtomicBool,
-    can_enforce: bool,
+    can_enforce: AtomicBool,
     backend: RwLock<String>,
     capture_source: RwLock<String>,
     capture_workers: AtomicU64,
-    bypass_cidrs: Vec<IpNet>,
-    bypass_ports: HashSet<u16>,
 }
 
 impl Engine {
@@ -86,17 +82,6 @@ impl Engine {
         if config.general.mode == Mode::Enforce && !can_enforce {
             bail!("enforce mode requires the inline NFQUEUE backend");
         }
-        let bypass_cidrs = config
-            .firewall
-            .bypass_cidrs
-            .iter()
-            .filter_map(|c| c.parse::<IpNet>().ok())
-            .collect();
-        let mut bypass_ports: HashSet<u16> =
-            config.firewall.bypass_tcp_ports.iter().copied().collect();
-        if config.api.enabled {
-            bypass_ports.insert(config.api.bind.port());
-        }
         let mode = match config.general.mode {
             Mode::Monitor => 0,
             Mode::Enforce => 1,
@@ -115,19 +100,16 @@ impl Engine {
             rules,
             classifier,
             dry_run: AtomicBool::new(config.general.dry_run),
-            can_enforce,
+            can_enforce: AtomicBool::new(can_enforce),
             backend: RwLock::new(backend.into()),
             capture_source: RwLock::new("none".to_string()),
             capture_workers: AtomicU64::new(0),
-            bypass_cidrs,
-            bypass_ports,
             mode: AtomicU8::new(mode),
-            config,
         }))
     }
 
-    pub fn config(&self) -> &Config {
-        &self.config
+    pub fn config(&self) -> Arc<Config> {
+        self.rules.snapshot().config.clone()
     }
 
     pub fn flows(&self) -> &Arc<FlowTable> {
@@ -151,7 +133,7 @@ impl Engine {
     }
 
     pub fn set_mode(&self, mode: Mode) -> Result<()> {
-        if mode == Mode::Enforce && !self.can_enforce {
+        if mode == Mode::Enforce && !self.can_enforce() {
             bail!("cannot enable enforcement: NFQUEUE backend is not active");
         }
         self.mode.store(
@@ -173,7 +155,13 @@ impl Engine {
     }
 
     pub fn can_enforce(&self) -> bool {
-        self.can_enforce
+        self.can_enforce.load(Ordering::Relaxed)
+    }
+
+    /// Called by the runtime when the inline NFQUEUE backend is attached or
+    /// detached. Passive capture can never flip this to true.
+    pub fn set_can_enforce(&self, value: bool) {
+        self.can_enforce.store(value, Ordering::Relaxed);
     }
 
     pub fn backend(&self) -> String {
@@ -199,7 +187,7 @@ impl Engine {
     }
 
     pub fn enforcement_active(&self) -> bool {
-        self.can_enforce && self.mode() == Mode::Enforce && !self.dry_run()
+        self.can_enforce() && self.mode() == Mode::Enforce && !self.dry_run()
     }
 
     /// Process an Ethernet (or other pcap link-type) frame.
@@ -227,7 +215,8 @@ impl Engine {
         self.telemetry.metrics.record_verdict(result.blocked);
         if let Some(event) = event {
             self.telemetry.metrics.record_detection();
-            if self.config.telemetry.log_detections {
+            let log_detections = self.rules.snapshot().config.telemetry.log_detections;
+            if log_detections {
                 if event.blocked {
                     tracing::warn!(
                         flow_id = event.flow_id,
@@ -291,7 +280,14 @@ impl Engine {
         packet: &PacketView<'_>,
         wire_len: usize,
     ) -> (ProcessingResult, Option<DetectionEvent>) {
-        if self.is_bypassed(packet.src, packet.dst, packet.src_port(), packet.dst_port()) {
+        let policy = self.rules.snapshot();
+        if self.is_bypassed(
+            &policy,
+            packet.src,
+            packet.dst,
+            packet.src_port(),
+            packet.dst_port(),
+        ) {
             return (ProcessingResult::allow("management/allowlist bypass"), None);
         }
 
@@ -299,8 +295,9 @@ impl Engine {
         let (entry, _created) = self.flows.get_or_create(packet, now);
         let mut state = entry.state.lock();
         entry.touch(now);
-        let rules = self.rules.current();
-        let policy_version = self.rules.version();
+        let rules = &policy.rules;
+        let config = &policy.config;
+        let policy_version = policy.version;
         if state.policy_version != policy_version {
             // A successful hot reload starts a new policy generation. Existing
             // flows are re-evaluated instead of inheriting a stale verdict.
@@ -330,7 +327,7 @@ impl Engine {
                     client_bytes: state.client_bytes,
                     server_bytes: state.server_bytes,
                 };
-                self.classifier.analyze(input, &self.config.detection)
+                self.classifier.analyze(input, &config.detection)
             };
             current_fingerprint = detection::fingerprint(&analysis);
             analysis_changed = current_fingerprint != previous_fingerprint;
@@ -344,7 +341,7 @@ impl Engine {
                 detection::assess(
                     analysis,
                     rules.detection_enabled(),
-                    self.config.general.monitor_confidence,
+                    config.general.monitor_confidence,
                 )
             })
         } else {
@@ -533,11 +530,19 @@ impl Engine {
         (result, event)
     }
 
-    fn is_bypassed(&self, src: IpAddr, dst: IpAddr, src_port: u16, dst_port: u16) -> bool {
-        if self.bypass_ports.contains(&src_port) || self.bypass_ports.contains(&dst_port) {
+    fn is_bypassed(
+        &self,
+        policy: &PolicySnapshot,
+        src: IpAddr,
+        dst: IpAddr,
+        src_port: u16,
+        dst_port: u16,
+    ) -> bool {
+        if policy.bypass_ports.contains(&src_port) || policy.bypass_ports.contains(&dst_port) {
             return true;
         }
-        self.bypass_cidrs
+        policy
+            .bypass_cidrs
             .iter()
             .any(|net| net.contains(&src) || net.contains(&dst))
     }
@@ -545,8 +550,14 @@ impl Engine {
     /// Periodic maintenance: flow GC, fragment expiry, rate sampling.
     pub fn maintenance(&self) {
         let now = unix_ms();
-        self.flows
-            .gc(now, self.config.general.flow_idle_timeout_seconds * 1000);
+        let idle_timeout_ms = self
+            .rules
+            .snapshot()
+            .config
+            .general
+            .flow_idle_timeout_seconds
+            * 1000;
+        self.flows.gc(now, idle_timeout_ms);
         self.fragments.lock().expire(Instant::now());
         let active = self.flows.active_flows();
         self.telemetry.metrics.set_active_flows(active);

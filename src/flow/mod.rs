@@ -313,6 +313,10 @@ impl FlowState {
             id: self.id,
             client: self.client.to_string(),
             server: self.server.to_string(),
+            client_ip: self.client.ip.to_string(),
+            client_port: self.client.port,
+            server_ip: self.server.ip.to_string(),
+            server_port: self.server.port,
             protocol: self.key.protocol.to_string(),
             started_ms: self.started_ms,
             last_seen_ms: self.last_seen_ms,
@@ -378,6 +382,10 @@ pub struct FlowSnapshot {
     pub id: u64,
     pub client: String,
     pub server: String,
+    pub client_ip: String,
+    pub client_port: u16,
+    pub server_ip: String,
+    pub server_port: u16,
     pub protocol: String,
     pub started_ms: u64,
     pub last_seen_ms: u64,
@@ -532,15 +540,29 @@ impl FlowTable {
     }
 
     pub fn snapshots(&self, limit: usize) -> Vec<FlowSnapshot> {
-        let now = unix_ms();
-        let mut out: Vec<FlowSnapshot> = self
-            .flows
-            .iter()
-            .map(|entry| entry.value().state.lock().snapshot(now))
-            .collect();
+        let mut out = self.snapshots_all();
         out.sort_by_key(|f| std::cmp::Reverse(f.last_seen_ms));
         out.truncate(limit);
         out
+    }
+
+    pub fn snapshots_all(&self) -> Vec<FlowSnapshot> {
+        let now = unix_ms();
+        self.flows
+            .iter()
+            .map(|entry| entry.value().state.lock().snapshot(now))
+            .collect()
+    }
+
+    pub fn snapshot_by_id(&self, id: u64) -> Option<FlowSnapshot> {
+        let now = unix_ms();
+        for entry in self.flows.iter() {
+            let state = entry.value().state.lock();
+            if state.id == id {
+                return Some(state.snapshot(now));
+            }
+        }
+        None
     }
 }
 

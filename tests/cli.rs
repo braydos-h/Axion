@@ -196,8 +196,8 @@ fn start_api_dashboard_rules_reload_and_status_cli() {
 
     let (status, dashboard) = http_request(port, "GET", "/", None, None);
     assert_eq!(status, 200);
-    assert!(dashboard.contains("AXION"));
-    assert!(dashboard.contains("dashboard.js"));
+    assert!(dashboard.contains("Axion Console"));
+    assert!(dashboard.contains("./assets/"));
 
     let (status, _) = http_request(port, "GET", "/api/status", None, None);
     assert_eq!(status, 401, "token must protect API");
@@ -372,8 +372,17 @@ fn demo_command_serves_isolated_playback_without_privileges() {
 
     let (status, dashboard) = http_request(port, "GET", "/", None, None);
     assert_eq!(status, 200);
-    assert!(dashboard.contains("Live Demos"));
-    assert!(dashboard.contains("DEMO DATA"));
+    assert!(dashboard.contains("Axion Console"));
+    assert!(dashboard.contains("./assets/"));
+    let bundle_path = dashboard
+        .split("src=\"./")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("embedded console script path");
+    let (status, bundle) = http_request(port, "GET", &format!("/{bundle_path}"), None, None);
+    assert_eq!(status, 200);
+    assert!(bundle.contains("DEMO DATA"));
+    assert!(bundle.contains("Demo Lab"));
 
     let (status, body) = http_request(port, "GET", "/api/demo/scenarios", None, None);
     assert_eq!(status, 200);

@@ -1,6 +1,7 @@
 //! Axion's policy rule engine: compiled CIDR/port/protocol/SNI matching with
 //! priorities, allowlist overrides, and confidence-driven auto-blocking.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use arc_swap::ArcSwap;
 use ipnet::IpNet;
+use parking_lot::Mutex;
 use serde::Serialize;
 
 use crate::config::{Action, Config, DirectionMatch, RuleConfig};
@@ -55,6 +57,20 @@ struct CompiledMatch {
     min_duration_ms: Option<u64>,
 }
 
+#[derive(Debug, Default)]
+struct RuleStats {
+    hits: AtomicU64,
+    last_hit_ms: AtomicU64,
+}
+
+impl RuleStats {
+    fn hit(&self) {
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        self.last_hit_ms
+            .store(crate::flow::unix_ms(), Ordering::Relaxed);
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CompiledRule {
     name: String,
@@ -62,6 +78,53 @@ struct CompiledRule {
     action: Action,
     log: bool,
     matcher: CompiledMatch,
+    stats: Arc<RuleStats>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleStatView {
+    pub name: String,
+    pub priority: i32,
+    pub action: Action,
+    pub hits: u64,
+    pub last_hit_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleTraceStep {
+    pub rule: String,
+    pub priority: i32,
+    pub action: Action,
+    pub matched: bool,
+    pub reason: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DecisionTrace {
+    pub decision: Decision,
+    pub steps: Vec<RuleTraceStep>,
+}
+
+fn trace_step(
+    trace: &mut Option<&mut Vec<RuleTraceStep>>,
+    rule: &str,
+    priority: i32,
+    action: Action,
+    matched: bool,
+    reason: &str,
+    source: &str,
+) {
+    if let Some(steps) = trace.as_deref_mut() {
+        steps.push(RuleTraceStep {
+            rule: rule.to_string(),
+            priority,
+            action,
+            matched,
+            reason: reason.to_string(),
+            source: source.to_string(),
+        });
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -122,7 +185,35 @@ impl Rules {
     }
 
     pub fn evaluate(&self, ctx: &RuleContext<'_>) -> Decision {
-        if self.matches_any(&self.allowlist, ctx.src, ctx.dst) {
+        self.evaluate_internal(ctx, None, true)
+    }
+
+    /// Return the decision plus every rule/global/builtin step considered, in
+    /// evaluation order. Pure: does not mutate per-rule hit counters. Used by
+    /// the console's Decision Trace, Policy Studio and simulator.
+    pub fn evaluate_with_trace(&self, ctx: &RuleContext<'_>) -> DecisionTrace {
+        let mut steps = Vec::new();
+        let decision = self.evaluate_internal(ctx, Some(&mut steps), false);
+        DecisionTrace { decision, steps }
+    }
+
+    fn evaluate_internal(
+        &self,
+        ctx: &RuleContext<'_>,
+        mut trace: Option<&mut Vec<RuleTraceStep>>,
+        record_hits: bool,
+    ) -> Decision {
+        let allowlist_hit = self.matches_any(&self.allowlist, ctx.src, ctx.dst);
+        trace_step(
+            &mut trace,
+            "global:allowlist",
+            i32::MAX,
+            Action::Allow,
+            allowlist_hit,
+            "address matched policy.allowlist_cidrs",
+            "global",
+        );
+        if allowlist_hit {
             return Decision {
                 action: Action::Allow,
                 matched_rule: Some("global:allowlist".to_string()),
@@ -130,7 +221,17 @@ impl Rules {
                 log: true,
             };
         }
-        if self.matches_any(&self.blocklist, ctx.src, ctx.dst) {
+        let blocklist_hit = self.matches_any(&self.blocklist, ctx.src, ctx.dst);
+        trace_step(
+            &mut trace,
+            "global:blocklist",
+            i32::MAX,
+            Action::Drop,
+            blocklist_hit,
+            "address matched policy.blocklist_cidrs",
+            "global",
+        );
+        if blocklist_hit {
             return Decision {
                 action: Action::Drop,
                 matched_rule: Some("global:blocklist".to_string()),
@@ -139,10 +240,31 @@ impl Rules {
             };
         }
 
+        let mut evaluate = |rule: &CompiledRule, reason: &str| -> Option<Decision> {
+            let matched = rule.matches(ctx);
+            trace_step(
+                &mut trace,
+                &rule.name,
+                rule.priority,
+                rule.action,
+                matched,
+                reason,
+                "rule",
+            );
+            if matched {
+                if record_hits {
+                    rule.stats.hit();
+                }
+                Some(decision_for(rule, reason))
+            } else {
+                None
+            }
+        };
+
         if self.allow_rules_first {
             for rule in self.rules.iter().filter(|r| r.action == Action::Allow) {
-                if rule.matches(ctx) {
-                    return decision_for(rule, "ALLOW rule matched");
+                if let Some(decision) = evaluate(rule, "ALLOW rule matched") {
+                    return decision;
                 }
             }
         }
@@ -151,17 +273,28 @@ impl Rules {
             .iter()
             .filter(|r| !self.allow_rules_first || r.action != Action::Allow)
         {
-            if rule.matches(ctx) {
-                return decision_for(rule, "rule matched");
+            if let Some(decision) = evaluate(rule, "rule matched") {
+                return decision;
             }
         }
+        drop(evaluate);
 
         if self.detection_enabled {
             let strongest = ctx
                 .proxy_score
                 .max(ctx.proxy_transport_score)
                 .max(ctx.obfuscation_score);
-            if ctx.proxy_score >= self.auto_block_confidence {
+            let auto_hit = ctx.proxy_score >= self.auto_block_confidence;
+            trace_step(
+                &mut trace,
+                "builtin:auto-block-proxy",
+                -1000,
+                Action::Drop,
+                auto_hit,
+                "direct proxy evidence vs auto-block threshold",
+                "builtin",
+            );
+            if auto_hit {
                 return Decision {
                     action: Action::Drop,
                     matched_rule: Some("builtin:auto-block-proxy".to_string()),
@@ -172,7 +305,17 @@ impl Rules {
                     log: true,
                 };
             }
-            if strongest >= self.monitor_confidence {
+            let monitor_hit = strongest >= self.monitor_confidence;
+            trace_step(
+                &mut trace,
+                "builtin:monitor-suspicion",
+                -1000,
+                Action::Monitor,
+                monitor_hit,
+                "strongest heuristic score vs monitor threshold",
+                "builtin",
+            );
+            if monitor_hit {
                 return Decision {
                     action: Action::Monitor,
                     matched_rule: Some("builtin:monitor-suspicion".to_string()),
@@ -185,12 +328,37 @@ impl Rules {
             }
         }
 
+        trace_step(
+            &mut trace,
+            "policy default",
+            i32::MIN,
+            self.default_action,
+            true,
+            "no rule matched; policy default applies",
+            "default",
+        );
         Decision {
             action: self.default_action,
             matched_rule: None,
             reason: "policy default".to_string(),
             log: false,
         }
+    }
+
+    pub fn stats(&self) -> Vec<RuleStatView> {
+        self.rules
+            .iter()
+            .map(|rule| {
+                let last = rule.stats.last_hit_ms.load(Ordering::Relaxed);
+                RuleStatView {
+                    name: rule.name.clone(),
+                    priority: rule.priority,
+                    action: rule.action,
+                    hits: rule.stats.hits.load(Ordering::Relaxed),
+                    last_hit_ms: (last > 0).then_some(last),
+                }
+            })
+            .collect()
     }
 
     pub fn views(&self) -> &[RuleConfig] {
@@ -343,6 +511,7 @@ fn compile_rule(rule: &RuleConfig) -> Result<CompiledRule> {
             min_bytes: m.min_bytes,
             min_duration_ms: m.min_duration_ms,
         },
+        stats: Arc::new(RuleStats::default()),
     })
 }
 
@@ -389,24 +558,41 @@ pub fn wildcard_match(pattern: &str, text: &str) -> bool {
 }
 
 /// Thread-safe, hot-swappable compiled rule set.
+/// One immutable view of everything that must change together when policy is
+/// reloaded: the full config, compiled rules and management bypass sets.
+#[derive(Debug)]
+pub struct PolicySnapshot {
+    pub config: Arc<Config>,
+    pub rules: Arc<Rules>,
+    pub version: u64,
+    pub bypass_cidrs: Vec<IpNet>,
+    pub bypass_ports: HashSet<u16>,
+}
+
 pub struct RuleStore {
     path: PathBuf,
-    current: ArcSwap<Rules>,
+    current: ArcSwap<PolicySnapshot>,
     version: AtomicU64,
+    reload_lock: Mutex<()>,
 }
 
 impl RuleStore {
     pub fn new(path: PathBuf, config: &Config) -> Result<Arc<Self>> {
-        let rules = Rules::from_config(config)?;
+        let snapshot = build_snapshot(Arc::new(config.clone()), 1)?;
         Ok(Arc::new(Self {
             path,
-            current: ArcSwap::from_pointee(rules),
+            current: ArcSwap::from_pointee(snapshot),
             version: AtomicU64::new(1),
+            reload_lock: Mutex::new(()),
         }))
     }
 
-    pub fn current(&self) -> Arc<Rules> {
+    pub fn snapshot(&self) -> Arc<PolicySnapshot> {
         self.current.load_full()
+    }
+
+    pub fn current(&self) -> Arc<Rules> {
+        Arc::clone(&self.snapshot().rules)
     }
 
     /// Monotonic policy generation, bumped after every successful swap.
@@ -418,17 +604,53 @@ impl RuleStore {
         &self.path
     }
 
-    /// Re-read the complete configuration and atomically swap the policy.
-    /// Invalid files leave the existing policy untouched.
-    pub fn reload(&self) -> Result<usize> {
-        let config =
-            Config::load(&self.path).with_context(|| format!("reload {}", self.path.display()))?;
-        let rules = Rules::from_config(&config)?;
-        let count = rules.rule_count();
-        self.current.store(Arc::new(rules));
-        self.version.fetch_add(1, Ordering::AcqRel);
+    /// Compile a candidate config and atomically swap config + rules + bypass
+    /// sets without touching the on-disk file. Used after an API write.
+    pub fn replace_config(&self, config: Arc<Config>) -> Result<usize> {
+        let _guard = self.reload_lock.lock();
+        let version = self.version.load(Ordering::Acquire).saturating_add(1);
+        let snapshot = build_snapshot(config, version)?;
+        let count = snapshot.rules.rule_count();
+        self.current.store(Arc::new(snapshot));
+        self.version.store(version, Ordering::Release);
         Ok(count)
     }
+
+    /// Re-read the complete configuration and atomically swap policy,
+    /// thresholds, allow/block lists, bypasses and compiled rules together.
+    /// Invalid files leave the existing snapshot untouched.
+    pub fn reload(&self) -> Result<usize> {
+        let _guard = self.reload_lock.lock();
+        let config =
+            Config::load(&self.path).with_context(|| format!("reload {}", self.path.display()))?;
+        let version = self.version.load(Ordering::Acquire).saturating_add(1);
+        let snapshot = build_snapshot(Arc::new(config), version)?;
+        let count = snapshot.rules.rule_count();
+        self.current.store(Arc::new(snapshot));
+        self.version.store(version, Ordering::Release);
+        Ok(count)
+    }
+}
+
+fn build_snapshot(config: Arc<Config>, version: u64) -> Result<PolicySnapshot> {
+    let rules = Arc::new(Rules::from_config(&config)?);
+    let bypass_cidrs = config
+        .firewall
+        .bypass_cidrs
+        .iter()
+        .filter_map(|cidr| cidr.parse::<IpNet>().ok())
+        .collect();
+    let mut bypass_ports: HashSet<u16> = config.firewall.bypass_tcp_ports.iter().copied().collect();
+    if config.api.enabled {
+        bypass_ports.insert(config.api.bind.port());
+    }
+    Ok(PolicySnapshot {
+        config,
+        rules,
+        version,
+        bypass_cidrs,
+        bypass_ports,
+    })
 }
 
 #[cfg(test)]
@@ -586,6 +808,58 @@ mod tests {
         let other = vec!["safe.example".to_string()];
         c.dns_names = &other;
         assert_eq!(rules.evaluate(&c).action, Action::Allow);
+    }
+
+    #[test]
+    fn replace_config_swaps_policy_and_thresholds_together() {
+        let mut cfg = Config::default();
+        cfg.general.auto_block_confidence = 0.95;
+        cfg.rules = vec![rule(
+            "monitor-all",
+            10,
+            Action::Monitor,
+            MatchConfig::default(),
+        )];
+        let store = RuleStore::new("in-memory-test.toml".into(), &cfg).unwrap();
+        assert_eq!(store.version(), 1);
+        assert_eq!(store.snapshot().config.general.auto_block_confidence, 0.95);
+
+        let mut next = cfg.clone();
+        next.general.auto_block_confidence = 0.80;
+        next.rules[0].action = Action::Drop;
+        let count = store.replace_config(Arc::new(next)).unwrap();
+        assert_eq!(count, 1);
+        let snapshot = store.snapshot();
+        assert_eq!(snapshot.version, 2);
+        assert_eq!(snapshot.config.general.auto_block_confidence, 0.80);
+        assert_eq!(snapshot.rules.views()[0].action, Action::Drop);
+    }
+
+    #[test]
+    fn decision_trace_reports_precedence_and_hits() {
+        let rules = Rules::from_config(&config_with_rules(vec![
+            rule("low", 10, Action::Monitor, MatchConfig::default()),
+            rule("high", 50, Action::Drop, MatchConfig::default()),
+        ]))
+        .unwrap();
+        let protocols = vec![];
+        let categories = std::collections::BTreeMap::new();
+        let ctx = self::tests::ctx(&protocols, &categories, None);
+        let decision = rules.evaluate(&ctx);
+        assert_eq!(decision.action, Action::Drop);
+        let trace = rules.evaluate_with_trace(&ctx);
+        assert_eq!(trace.decision.action, Action::Drop);
+        assert_eq!(trace.decision.matched_rule.as_deref(), Some("high"));
+        assert!(trace.steps.iter().any(|s| s.rule == "high" && s.matched));
+        assert!(trace
+            .steps
+            .iter()
+            .any(|s| s.rule == "global:allowlist" && !s.matched));
+        let stats = rules.stats();
+        let high = stats.iter().find(|s| s.name == "high").unwrap();
+        assert_eq!(high.hits, 1);
+        let low = stats.iter().find(|s| s.name == "low").unwrap();
+        assert_eq!(low.hits, 0);
     }
 
     #[test]

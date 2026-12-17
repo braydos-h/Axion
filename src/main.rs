@@ -1,26 +1,24 @@
-use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{ArgAction, Parser, Subcommand};
-use serde::Serialize;
 use serde_json::Value;
 use tracing_subscriber::EnvFilter;
 
 use axion::api;
-use axion::capture::CapturePipeline;
 use axion::config::{Config, Mode, EXAMPLE_CONFIG};
 use axion::demo::DemoManager;
 use axion::engine::Engine;
-use axion::firewall::{self, nfqueue::NfQueue};
-use axion::packet::PcapReader;
+use axion::logbuf::{LogBuffer, LogLayer};
 use axion::rules::{RuleStore, Rules};
+use axion::runtime::Runtime;
 use axion::telemetry::Telemetry;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 #[derive(Parser)]
 #[command(
@@ -62,6 +60,15 @@ enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    /// Run environment and deployment preflight checks
+    Doctor(DoctorArgs),
+}
+
+#[derive(clap::Args)]
+struct DoctorArgs {
+    /// Print machine-readable JSON
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args)]
@@ -81,6 +88,9 @@ struct StartArgs {
     /// Disable the management API
     #[arg(long)]
     no_api: bool,
+    /// Persistent state directory (defaults to $AXION_STATE_DIR or the user state directory)
+    #[arg(long, env = "AXION_STATE_DIR", value_name = "DIR")]
+    state_dir: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -155,53 +165,59 @@ enum ConfigCommand {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let explicit_config = cli.config.is_some();
     let path = config_path(cli.config.as_deref());
+    let log_buffer = Arc::new(LogBuffer::new(2_000));
 
     match cli.command {
         Command::Start(args) => {
-            let config = load_config(&path)?;
-            init_logging(&config.general.log_level, cli.verbose);
+            let config = load_config(&path, explicit_config)?;
+            init_logging(
+                &config.general.log_level,
+                cli.verbose,
+                Arc::clone(&log_buffer),
+            );
             if !path.exists() {
                 tracing::warn!(
                     path = %path.display(),
                     "configuration file not found; using built-in defaults"
                 );
             }
-            run_start(args, config, path).await
+            run_start(args, config, path, log_buffer).await
         }
         Command::Status(args) => {
-            init_logging("warn", cli.verbose);
+            init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
             run_status(args, &path)
         }
         Command::Rules { command } => {
-            init_logging("warn", cli.verbose);
+            init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
             run_rules(command, &path)
         }
         Command::Inspect(args) => {
-            let config = load_config(&path)?;
-            init_logging("warn", cli.verbose);
+            let config = load_config(&path, explicit_config)?;
+            init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
             run_inspect(args, config, path)
         }
         Command::Demo(args) => {
             // Do not pick up an ambient production config implicitly. Demo mode
             // uses built-in safe defaults unless the operator names a config.
-            let config = if cli.config.is_some() {
-                load_config(&path)?
+            let config = if explicit_config {
+                load_config(&path, true)?
             } else {
                 Config::default()
             };
-            init_logging("info", cli.verbose);
+            init_logging("info", cli.verbose, Arc::clone(&log_buffer));
             run_demo(args, config).await
         }
         Command::Config { command } => {
-            init_logging("warn", cli.verbose);
+            init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
             match command {
                 ConfigCommand::Example => {
                     print!("{EXAMPLE_CONFIG}");
                     Ok(())
                 }
                 ConfigCommand::Check => {
-                    let config = load_config(&path)?;
+                    let config = load_config(&path, explicit_config)?;
                     Rules::from_config(&config)?;
                     println!(
                         "configuration valid: {} rules, {} flows max, mode {}",
@@ -212,6 +228,11 @@ async fn main() -> Result<()> {
                     Ok(())
                 }
             }
+        }
+        Command::Doctor(args) => {
+            let config = load_config(&path, explicit_config)?;
+            init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
+            run_doctor(config, &path, args)
         }
     }
 }
@@ -236,11 +257,85 @@ fn config_path(explicit: Option<&Path>) -> PathBuf {
     cwd
 }
 
-fn load_config(path: &Path) -> Result<Config> {
-    Config::load_optional(path).with_context(|| format!("load configuration {}", path.display()))
+fn load_config(path: &Path, explicit: bool) -> Result<Config> {
+    let loaded = if explicit {
+        Config::load(path)
+    } else {
+        Config::load_optional(path)
+    };
+    loaded.with_context(|| format!("load configuration {}", path.display()))
 }
 
-fn init_logging(level: &str, verbose: u8) {
+fn run_doctor(config: Config, path: &Path, args: DoctorArgs) -> Result<()> {
+    use axion::diagnostics::{capabilities, doctor, interfaces, DoctorInputs};
+    let interfaces = interfaces();
+    let capabilities = capabilities();
+    let state_dir = axion::runtime::default_state_dir();
+    let state_writable = std::fs::create_dir_all(&state_dir).is_ok();
+    let checks = doctor(
+        &DoctorInputs {
+            config: &config,
+            capture_running: false,
+            capture_error: None,
+            enforcement_running: false,
+            config_writable: axion::runtime::config_path_is_writable(path),
+            token_configured: config.api.token.is_some(),
+            state_dir_writable: state_writable,
+            runtime_checked: false,
+        },
+        &interfaces,
+    );
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "checks": checks,
+                "interfaces": interfaces,
+                "capabilities": capabilities,
+            }))?
+        );
+        return Ok(());
+    }
+    println!("Axion preflight (this process)");
+    println!(
+        "  config: {}  mode: {}  api token: {}",
+        path.display(),
+        config.general.mode,
+        if config.api.token.is_some() {
+            "configured"
+        } else {
+            "not configured (console read-only)"
+        }
+    );
+    println!(
+        "  capabilities: root={} cap_net_raw={} cap_net_admin={} libpcap={} nft={}",
+        capabilities.is_root,
+        capabilities.cap_net_raw,
+        capabilities.cap_net_admin,
+        capabilities.libpcap_present,
+        capabilities.nft_present
+    );
+    for check in &checks {
+        let tag = match check.status.as_str() {
+            "pass" => "PASS",
+            "warn" => "WARN",
+            "fail" => "FAIL",
+            _ => "INFO",
+        };
+        println!("  [{tag}] {}: {}", check.title, check.detail);
+        if let Some(fix) = &check.fix {
+            if check.status == "fail" || check.status == "warn" {
+                println!("         fix: {fix}");
+            }
+        }
+    }
+    let failures = checks.iter().filter(|check| check.status == "fail").count();
+    let warnings = checks.iter().filter(|check| check.status == "warn").count();
+    println!("  summary: {failures} failure(s), {warnings} warning(s)");
+    Ok(())
+}
+
+fn init_logging(level: &str, verbose: u8, logs: Arc<LogBuffer>) {
     let default = if verbose >= 2 {
         "trace"
     } else if verbose == 1 {
@@ -251,13 +346,19 @@ fn init_logging(level: &str, verbose: u8) {
     let filter = EnvFilter::try_from_default_env()
         .or_else(|_| EnvFilter::try_new(default))
         .unwrap_or_else(|_| EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().with_target(false))
+        .with(LogLayer::new(logs))
         .try_init();
 }
 
-async fn run_start(args: StartArgs, mut config: Config, path: PathBuf) -> Result<()> {
+async fn run_start(
+    args: StartArgs,
+    mut config: Config,
+    path: PathBuf,
+    log_buffer: Arc<LogBuffer>,
+) -> Result<()> {
     let interface_override = args.interface.clone();
     if let Some(interface) = args.interface {
         config.capture.interface = interface;
@@ -280,34 +381,6 @@ async fn run_start(args: StartArgs, mut config: Config, path: PathBuf) -> Result
         bail!("inline NFQUEUE mode cannot replay a pcap file; use `axion inspect`");
     }
     config.validate()?;
-
-    let queue = if inline {
-        let q = NfQueue::open(
-            config.firewall.queue_num,
-            config.firewall.queue_max_len,
-            65_535,
-            config.firewall.fail_open,
-        )
-        .with_context(|| {
-            format!(
-                "could not bind NFQUEUE {} (need CAP_NET_ADMIN/root and nfnetlink_queue). \
-                 Install a queue rule, for example: nft add rule inet filter forward tcp dport 443 queue num {}",
-                config.firewall.queue_num, config.firewall.queue_num
-            )
-        })?;
-        tracing::info!(
-            queue = config.firewall.queue_num,
-            fail_open = config.firewall.fail_open,
-            "NFQUEUE inline backend ready"
-        );
-        Some(q)
-    } else {
-        None
-    };
-    let can_enforce = queue.is_some();
-    if config.general.mode == Mode::Enforce && !can_enforce {
-        bail!("enforce mode requires the NFQUEUE inline backend");
-    }
     if let Some(interface) = interface_override.as_deref() {
         if inline {
             tracing::warn!(
@@ -324,53 +397,36 @@ async fn run_start(args: StartArgs, mut config: Config, path: PathBuf) -> Result
         config.general.event_capacity,
     ));
     let rules = RuleStore::new(path.clone(), &config)?;
+    // Inline mode opens NFQUEUE inside Runtime::start_initial before the API
+    // accepts requests. Passing inline here only lets engine construction
+    // validate an enforce-mode configuration.
     let engine = Engine::new(
         Arc::clone(&config),
         rules,
         Arc::clone(&telemetry),
-        can_enforce,
-        if can_enforce { "nfqueue" } else { "none" },
+        inline,
+        if inline { "nfqueue" } else { "none" },
     )?;
-
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let mut enforcement = if let Some(queue) = queue {
-        let queue_num = queue.queue_num();
-        let handle = firewall::spawn(
-            Arc::clone(&engine),
-            queue,
-            Arc::clone(&shutdown),
-            config.firewall.batch_size,
-        )?;
-        engine.set_backend("nfqueue");
-        engine.set_capture_info(format!("nfqueue:queue{queue_num}"), 1);
-        Some(handle)
-    } else {
-        None
-    };
-
-    let mut pipeline = if enforcement.is_none()
-        && !(config.capture.backend == axion::config::CaptureBackend::None
-            && config.capture.pcap_file.is_none())
-    {
-        let p = CapturePipeline::start(Arc::clone(&engine), &config)
-            .with_context(|| "start packet capture (CAP_NET_RAW/root may be required)")?;
-        engine.set_capture_info(p.source_name().to_string(), p.worker_count());
-        engine.set_backend(backend_from_source(p.source_name()));
-        Some(p)
-    } else {
-        if enforcement.is_none() {
-            engine.set_capture_info("none", 0);
-            engine.set_backend("none");
-        }
-        None
-    };
+    let state_dir = args
+        .state_dir
+        .clone()
+        .unwrap_or_else(axion::runtime::default_state_dir);
+    let runtime = Runtime::new(
+        Arc::clone(&engine),
+        path.clone(),
+        Some(state_dir),
+        log_buffer,
+    )?;
+    runtime
+        .start_initial(inline)
+        .with_context(|| "start the packet data path")?;
 
     let (api_shutdown, api_rx) = tokio::sync::oneshot::channel();
     let api_handle = if config.api.enabled {
         let demo_manager = DemoManager::new(4);
         Some(
-            api::serve_with_demo(
-                Arc::clone(&engine),
+            api::serve_runtime(
+                Arc::clone(&runtime),
                 &config.api,
                 Some(demo_manager),
                 false,
@@ -386,7 +442,7 @@ async fn run_start(args: StartArgs, mut config: Config, path: PathBuf) -> Result
     if config.api.enabled && config.api.token.is_none() {
         tracing::warn!(
             bind = %config.api.bind,
-            "management API has no token; rely on loopback binding or configure api.token"
+            "management API has no token; console is read-only until api.token is configured"
         );
     }
 
@@ -398,13 +454,19 @@ async fn run_start(args: StartArgs, mut config: Config, path: PathBuf) -> Result
         capture = %engine.capture_source(),
         workers = engine.capture_workers(),
         config = %path.display(),
+        state_dir = %runtime
+            .state_dir
+            .as_deref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "disabled".to_string()),
+        config_writable = runtime.config_writable,
         "Axion started"
     );
     if !engine.can_enforce() {
         tracing::info!("passive monitoring only: Axion will never block packets in this mode");
     }
 
-    let rules_for_hup = Arc::clone(engine.rules());
+    let runtime_for_hup = Arc::clone(&runtime);
     let hup = tokio::spawn(async move {
         #[cfg(unix)]
         {
@@ -420,11 +482,11 @@ async fn run_start(args: StartArgs, mut config: Config, path: PathBuf) -> Result
                 if sig.recv().await.is_none() {
                     break;
                 }
-                let store = Arc::clone(&rules_for_hup);
-                match tokio::task::spawn_blocking(move || store.reload()).await {
-                    Ok(Ok(count)) => tracing::info!(rules = count, "SIGHUP: rules reloaded"),
+                let runtime = Arc::clone(&runtime_for_hup);
+                match tokio::task::spawn_blocking(move || runtime.reload_policy_from_disk()).await {
+                    Ok(Ok(count)) => tracing::info!(rules = count, "SIGHUP: policy reloaded"),
                     Ok(Err(err)) => {
-                        tracing::error!(error = %format!("{err:#}"), "SIGHUP: rule reload failed; keeping previous policy")
+                        tracing::error!(error = %format!("{err:#}"), "SIGHUP: reload failed; keeping previous policy")
                     }
                     Err(err) => tracing::error!(error = %err, "SIGHUP: reload task failed"),
                 }
@@ -453,11 +515,11 @@ async fn run_start(args: StartArgs, mut config: Config, path: PathBuf) -> Result
             }
             _ = maintenance.tick() => {
                 engine.maintenance();
-                if pipeline.as_ref().is_some_and(|p| p.finished()) {
+                if runtime.capture_finished() {
                     tracing::info!("capture source finished; shutting down");
                     break;
                 }
-                if enforcement.as_ref().is_some_and(|e| !e.is_running()) {
+                if runtime.enforcement_attached() && !runtime.enforcement_running() {
                     tracing::error!(
                         "NFQUEUE enforcement loop stopped unexpectedly; shutting down for supervisor/kernel fail policy"
                     );
@@ -480,29 +542,11 @@ async fn run_start(args: StartArgs, mut config: Config, path: PathBuf) -> Result
     } else {
         let _ = api_shutdown.send(());
     }
-    shutdown.store(true, Ordering::Relaxed);
-    if let Some(enforcement) = enforcement.take() {
-        enforcement.stop();
-    }
-    if let Some(mut pipeline) = pipeline.take() {
-        pipeline.shutdown();
-    }
+    runtime.shutdown();
     hup.abort();
     engine.maintenance();
     tracing::info!("Axion stopped");
     Ok(())
-}
-
-fn backend_from_source(source: &str) -> &'static str {
-    if source.starts_with("af_packet") {
-        "af_packet"
-    } else if source.starts_with("libpcap") {
-        "libpcap"
-    } else if source.starts_with("pcap:") {
-        "pcap-replay"
-    } else {
-        "unknown"
-    }
 }
 
 async fn run_demo(args: DemoArgs, mut config: Config) -> Result<()> {
@@ -598,7 +642,7 @@ async fn run_demo(args: DemoArgs, mut config: Config) -> Result<()> {
 }
 
 fn run_status(args: StatusArgs, path: &Path) -> Result<()> {
-    let config = load_config(path)?;
+    let config = load_config(path, path.exists())?;
     let addr = api_addr(&config, args.api);
     let token = args.token.or_else(|| config.api.token.clone());
     let (status, body) = http_call(addr, "GET", "/api/status", token.as_deref(), None)?;
@@ -668,7 +712,7 @@ fn run_status(args: StatusArgs, path: &Path) -> Result<()> {
 }
 
 fn run_rules(command: RulesCommand, path: &Path) -> Result<()> {
-    let config = load_config(path)?;
+    let config = load_config(path, path.exists())?;
     match command {
         RulesCommand::List { api, token, json } => {
             let addr = api_addr(&config, api);
@@ -772,62 +816,14 @@ fn matcher_summary(matcher: &Value) -> String {
     }
 }
 
-#[derive(Serialize)]
-struct InspectReport {
-    pcap: String,
-    records: u64,
-    link_types: Vec<String>,
-    metrics: axion::telemetry::MetricsSnapshot,
-    flows: Vec<axion::flow::FlowSnapshot>,
-    events: Vec<axion::telemetry::DetectionEvent>,
-}
-
-fn run_inspect(args: InspectArgs, mut config: Config, path: PathBuf) -> Result<()> {
+fn run_inspect(args: InspectArgs, config: Config, path: PathBuf) -> Result<()> {
     if !args.pcap.exists() {
         bail!("pcap file {} does not exist", args.pcap.display());
     }
-    // Offline analysis is always monitor-only.
-    config.general.mode = Mode::Monitor;
-    config.general.dry_run = true;
-    config.api.enabled = false;
-    let config = Arc::new(config);
-    let telemetry = Arc::new(Telemetry::new(
-        config.telemetry.history_seconds,
-        config.telemetry.sample_interval_ms,
-        config.general.event_capacity,
-    ));
-    let rules = RuleStore::new(path.clone(), &config)?;
-    let engine = Engine::new(
-        Arc::clone(&config),
-        rules,
-        Arc::clone(&telemetry),
-        false,
-        "pcap-file",
-    )?;
-    let mut reader = PcapReader::open(&args.pcap)
-        .with_context(|| format!("open pcap {}", args.pcap.display()))?;
-    let mut records = 0u64;
-    let mut link_types = BTreeSet::new();
-    while let Some(record) = reader.next_record()? {
-        records += 1;
-        link_types.insert(record.link_type.name().to_string());
-        engine.process_link_frame(record.link_type, &record.data, record.timestamp);
-    }
-    engine.maintenance();
-    let limit = args.limit.clamp(1, 10_000);
-    let flows = engine.snapshot_flows(limit);
-    let events = engine.telemetry().events.recent(limit);
-    let metrics = engine.telemetry().metrics.snapshot(engine.active_flows());
+    // Offline analysis is always monitor-only and uses the supplied policy.
+    let report = axion::inspect::inspect_path(&args.pcap, config, args.limit.clamp(1, 10_000))?;
 
     if args.json {
-        let report = InspectReport {
-            pcap: args.pcap.display().to_string(),
-            records,
-            link_types: link_types.into_iter().collect(),
-            metrics,
-            flows,
-            events,
-        };
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
@@ -835,23 +831,28 @@ fn run_inspect(args: InspectArgs, mut config: Config, path: PathBuf) -> Result<(
     println!("Axion offline inspection");
     println!("  capture: {}", args.pcap.display());
     println!(
-        "  records: {records}  link types: {}  captured bytes: {}",
-        if link_types.is_empty() {
+        "  records: {}  link types: {}  captured bytes: {}",
+        report.records,
+        if report.link_types.is_empty() {
             "?".to_string()
         } else {
-            link_types.into_iter().collect::<Vec<_>>().join(",")
+            report.link_types.join(",")
         },
-        metrics.bytes_total
+        report.metrics.bytes_total
     );
     println!(
         "  packets: {}  flows: {}  parse errors: {}  fragment drops: {}",
-        metrics.packets_total, metrics.active_flows, metrics.parse_errors, metrics.fragment_drops
+        report.metrics.packets_total,
+        report.metrics.active_flows,
+        report.metrics.parse_errors,
+        report.metrics.fragment_drops
     );
     println!(
         "  detections: {}  would-block decisions were evaluated but NOT enforced",
-        metrics.detections_total
+        report.metrics.detections_total
     );
-    let protocols = metrics
+    let protocols = report
+        .metrics
         .protocols
         .iter()
         .map(|(name, count)| format!("{name}={count}"))
@@ -861,9 +862,9 @@ fn run_inspect(args: InspectArgs, mut config: Config, path: PathBuf) -> Result<(
         println!("  protocols: {protocols}");
     }
 
-    if !events.is_empty() {
-        println!("\nDetection events ({} shown):", events.len());
-        for event in &events {
+    if !report.events.is_empty() {
+        println!("\nDetection events ({} shown):", report.events.len());
+        for event in &report.events {
             println!(
                 "  {}  {}:{} -> {}:{}  {}  conf={:.2}  action={}  rule={}  sni={}",
                 format_unix_ms(event.ts_ms),
@@ -883,9 +884,9 @@ fn run_inspect(args: InspectArgs, mut config: Config, path: PathBuf) -> Result<(
         }
     }
 
-    if !flows.is_empty() {
-        println!("\nTop flows ({} shown):", flows.len());
-        for flow in &flows {
+    if !report.flows.is_empty() {
+        println!("\nTop flows ({} shown):", report.flows.len());
+        for flow in &report.flows {
             println!(
                 "  {} -> {}  {}  protocols={}  bytes={}  proxy={:.2}  action={}{}",
                 flow.client,
@@ -906,6 +907,7 @@ fn run_inspect(args: InspectArgs, mut config: Config, path: PathBuf) -> Result<(
             );
         }
     }
+    let _ = path;
     Ok(())
 }
 

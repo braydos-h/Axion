@@ -48,6 +48,18 @@ pub struct LibpcapSource {
 // not shared; FrameSource is moved into that thread by CapturePipeline.
 unsafe impl Send for LibpcapSource {}
 
+/// Probe whether a libpcap shared library can be loaded without opening a
+/// capture handle. Used by diagnostics.
+pub fn library_available() -> bool {
+    ["libpcap.so.1", "libpcap.so.0.8", "libpcap.so"]
+        .iter()
+        .any(|name| {
+            // SAFETY: loading a system library only; the handle is dropped
+            // immediately and no symbols are called.
+            unsafe { Library::new(name).is_ok() }
+        })
+}
+
 impl LibpcapSource {
     pub fn open(config: &Config) -> io::Result<Self> {
         let lib = ["libpcap.so.1", "libpcap.so.0.8", "libpcap.so"]
@@ -100,7 +112,7 @@ impl LibpcapSource {
                 device.as_ptr(),
                 config.capture.snaplen.min(65_535) as c_int,
                 if config.capture.promiscuous { 1 } else { 0 },
-                500,
+                100,
                 errbuf.as_mut_ptr(),
             )
         };

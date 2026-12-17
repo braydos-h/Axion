@@ -5,10 +5,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Result;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{header, HeaderValue, Request, StatusCode};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -22,17 +22,51 @@ use crate::demo::{
     self, DemoError, DemoManager, DemoScenario, DemoSessionDetail, DemoSessionSummary,
 };
 use crate::engine::Engine;
+use crate::runtime::Runtime;
 
-const DASHBOARD_HTML: &str = include_str!("dashboard.html");
-const DASHBOARD_JS: &str = include_str!("dashboard.js");
-const DASHBOARD_CSS: &str = include_str!("dashboard.css");
+mod alerts;
+pub mod auth;
+mod pcap;
+mod policy;
+mod query;
+mod system;
+use auth::{
+    cookie_value, host_is_allowed, is_safe_method, origin_matches_host, session_cookie,
+    token_matches, SessionStore, SESSION_COOKIE, SESSION_TTL_MS,
+};
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "src/api/web"]
+struct WebAssets;
 
 #[derive(Clone)]
-struct ApiState {
-    engine: Arc<Engine>,
-    token: Option<Arc<str>>,
-    demo: Option<Arc<DemoManager>>,
-    demo_only: bool,
+pub(crate) struct ApiAuthConfig {
+    bind: SocketAddr,
+    allowed_hosts: Vec<String>,
+    cookie_secure: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct ApiState {
+    pub(crate) engine: Arc<Engine>,
+    pub(crate) token: Option<Arc<str>>,
+    pub(crate) demo: Option<Arc<DemoManager>>,
+    pub(crate) demo_only: bool,
+    pub(crate) runtime: Option<Arc<Runtime>>,
+    auth: Arc<SessionStore>,
+    auth_config: Arc<ApiAuthConfig>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AuthInfo {
+    pub(crate) actor: String,
+    pub(crate) remote: Option<String>,
+    pub(crate) via: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+struct LoginRequest {
+    token: String,
 }
 
 pub struct ApiHandle {
@@ -67,19 +101,53 @@ pub async fn serve_with_demo(
     demo_only: bool,
     shutdown: oneshot::Receiver<()>,
 ) -> Result<ApiHandle> {
+    serve_internal(engine, None, config, demo, demo_only, shutdown).await
+}
+
+/// Start the management API attached to a full runtime/control plane.
+pub async fn serve_runtime(
+    runtime: Arc<Runtime>,
+    config: &ApiConfig,
+    demo: Option<Arc<DemoManager>>,
+    demo_only: bool,
+    shutdown: oneshot::Receiver<()>,
+) -> Result<ApiHandle> {
+    let engine = Arc::clone(&runtime.engine);
+    serve_internal(engine, Some(runtime), config, demo, demo_only, shutdown).await
+}
+
+async fn serve_internal(
+    engine: Arc<Engine>,
+    runtime: Option<Arc<Runtime>>,
+    config: &ApiConfig,
+    demo: Option<Arc<DemoManager>>,
+    demo_only: bool,
+    shutdown: oneshot::Receiver<()>,
+) -> Result<ApiHandle> {
     let demo_ticker = demo.as_ref().map(|manager| manager.spawn_ticker());
     let state = ApiState {
         engine,
         token: config.token.as_deref().map(Arc::from),
         demo,
         demo_only,
+        runtime,
+        auth: Arc::new(SessionStore::new()),
+        auth_config: Arc::new(ApiAuthConfig {
+            bind: config.bind,
+            allowed_hosts: config.allowed_hosts.clone(),
+            cookie_secure: config.cookie_secure,
+        }),
     };
     let app = router(state, config.request_body_limit);
     let listener = TcpListener::bind(config.bind).await?;
     let addr = listener.local_addr()?;
     tracing::info!(%addr, demo_only, "management API listening");
     let join = tokio::spawn(async move {
-        let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        let server = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
             let _ = shutdown.await;
         });
         if let Err(err) = server.await {
@@ -95,10 +163,18 @@ pub async fn serve_with_demo(
 
 fn router(state: ApiState, body_limit: usize) -> Router {
     Router::new()
-        .route("/", get(dashboard))
-        .route("/dashboard.js", get(dashboard_js))
-        .route("/dashboard.css", get(dashboard_css))
+        .route("/", get(index_html))
+        .fallback(static_asset)
         .route("/api/health", get(health))
+        .merge(query::router())
+        .merge(policy::router())
+        .merge(pcap::router())
+        .merge(system::router())
+        .merge(alerts::router())
+        .route(
+            "/api/v1/session",
+            get(session_info).post(session_login).delete(session_logout),
+        )
         .route("/api/status", get(status))
         .route("/api/flows", get(flows))
         .route("/api/events", get(events))
@@ -136,27 +212,64 @@ fn router(state: ApiState, body_limit: usize) -> Router {
         .with_state(state)
 }
 
-async fn dashboard() -> impl IntoResponse {
-    Html(DASHBOARD_HTML)
-}
-
-async fn dashboard_js() -> Response {
-    asset(DASHBOARD_JS, "text/javascript; charset=utf-8")
-}
-
-async fn dashboard_css() -> Response {
-    asset(DASHBOARD_CSS, "text/css; charset=utf-8")
-}
-
-fn asset(content: &'static str, content_type: &'static str) -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
-            (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
-        ],
-        content,
+fn asset_response(path: &str) -> Option<Response> {
+    let asset = WebAssets::get(path)?;
+    let content_type = match path.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "png" => "image/png",
+        "json" => "application/json",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    };
+    let cache = if path.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    Some(
+        (
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+                (header::CACHE_CONTROL, HeaderValue::from_static(cache)),
+            ],
+            asset.data.into_owned(),
+        )
+            .into_response(),
     )
-        .into_response()
+}
+
+async fn index_html() -> Response {
+    asset_response("index.html").unwrap_or_else(|| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "embedded console assets are missing",
+        )
+            .into_response()
+    })
+}
+
+async fn static_asset(request: Request<axum::body::Body>) -> Response {
+    let path = request.uri().path().trim_start_matches('/').to_string();
+    if path.starts_with("api/") {
+        return error_response(StatusCode::NOT_FOUND, "API route not found", "not_found");
+    }
+    if path.is_empty() {
+        return index_html().await;
+    }
+    if let Some(response) = asset_response(&path) {
+        return response;
+    }
+    // Hashtag routing means real navigation never needs SPA path fallback, but
+    // serving the shell for extension-less paths keeps shared links graceful.
+    if !path.contains('.') {
+        return index_html().await;
+    }
+    (StatusCode::NOT_FOUND, "not found").into_response()
 }
 
 async fn health() -> impl IntoResponse {
@@ -540,69 +653,286 @@ async fn demo_stop_session(
     Ok(Json(json!({"stopped": true, "id": id})))
 }
 
-async fn auth_middleware(
-    State(state): State<ApiState>,
-    request: Request<axum::body::Body>,
-    next: Next,
-) -> Response {
-    // Static dashboard assets contain no data; all privileged operations live
-    // under /api/. The browser cannot set a bearer header on navigation, so
-    // requiring one here would make token-protected dashboards unusable.
-    if !request.uri().path().starts_with("/api/") || request.uri().path() == "/api/health" {
-        return next.run(request).await;
-    }
-    if let Some(expected) = &state.token {
-        let provided = request
-            .headers()
-            .get("x-axion-token")
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value.to_string())
-            .or_else(|| {
-                request
-                    .headers()
-                    .get(header::AUTHORIZATION)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.strip_prefix("Bearer "))
-                    .map(|value| value.to_string())
+struct ResolvedAuth {
+    info: AuthInfo,
+    via_cookie: bool,
+    csrf: Option<String>,
+}
+
+fn bearer_from_headers(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-axion-token")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string())
+        .or_else(|| {
+            headers
+                .get(header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .map(|value| value.to_string())
+        })
+}
+
+fn resolve_auth(
+    state: &ApiState,
+    headers: &HeaderMap,
+    remote: Option<String>,
+) -> Option<ResolvedAuth> {
+    if let (Some(expected), Some(provided)) = (&state.token, bearer_from_headers(headers)) {
+        if token_matches(&provided, expected) {
+            return Some(ResolvedAuth {
+                info: AuthInfo {
+                    actor: "bearer".to_string(),
+                    remote,
+                    via: "bearer",
+                },
+                via_cookie: false,
+                csrf: None,
             });
-        let authorized = provided
-            .map(|provided| constant_time_eq(provided.as_bytes(), expected.as_bytes()))
-            .unwrap_or(false);
-        if !authorized {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"error": "management token required"})),
-            )
-                .into_response();
         }
     }
-    // Demo-only deployments expose no production controls. Authentication is
-    // checked first so an invalid token still receives 401.
-    if state.demo_only && demo_only_mutation(request.uri().path()) {
-        return (
+    let cookie = cookie_value(headers, SESSION_COOKIE)?;
+    let session = state.auth.get(&cookie)?;
+    Some(ResolvedAuth {
+        info: AuthInfo {
+            actor: "session".to_string(),
+            remote,
+            via: "session",
+        },
+        via_cookie: true,
+        csrf: Some(session.csrf),
+    })
+}
+
+async fn auth_middleware(
+    State(state): State<ApiState>,
+    mut request: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    let path = request.uri().path().to_string();
+    let method = request.method().clone();
+    // Static dashboard assets contain no data. Health and the session
+    // endpoints implement their own checks because login must be reachable
+    // before a session exists.
+    if !path.starts_with("/api/") || path == "/api/health" || path == "/api/v1/session" {
+        return next.run(request).await;
+    }
+    let remote = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip().to_string());
+    let headers = request.headers().clone();
+    let resolved = resolve_auth(&state, &headers, remote.clone());
+    if state.token.is_some() && resolved.is_none() {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "management token required",
+            "unauthorized",
+        );
+    }
+
+    // Demo-only deployments expose no production controls. This runs after
+    // authentication so invalid tokens still receive 401.
+    if state.demo_only && demo_only_mutation(&method, &path) {
+        return error_response(
             StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": "production management operations are disabled in demo-only mode"
-            })),
-        )
-            .into_response();
+            "production management operations are disabled in demo-only mode",
+            "demo_read_only",
+        );
+    }
+
+    let safe = is_safe_method(&method);
+    if state.token.is_none() && !safe && !path.starts_with("/api/demo/") {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "management API is read-only: configure api.token to enable changes",
+            "read_only",
+        );
+    }
+
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok());
+    if !safe && !origin_matches_host(origin, host) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "cross-origin management request rejected",
+            "bad_origin",
+        );
+    }
+
+    if let Some(resolved) = &resolved {
+        if resolved.via_cookie && !safe {
+            if !host_is_allowed(
+                host,
+                state.auth_config.bind,
+                &state.auth_config.allowed_hosts,
+            ) {
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    "Host header is not allowed for cookie-authenticated management requests",
+                    "bad_host",
+                );
+            }
+            let supplied = headers
+                .get("x-axion-csrf")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            let expected = resolved.csrf.as_deref().unwrap_or("");
+            if supplied.is_empty() || !token_matches(supplied, expected) {
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    "missing or invalid CSRF token",
+                    "bad_csrf",
+                );
+            }
+        }
+        request.extensions_mut().insert(resolved.info.clone());
+    } else {
+        request.extensions_mut().insert(AuthInfo {
+            actor: "anonymous".to_string(),
+            remote,
+            via: "none",
+        });
     }
     next.run(request).await
 }
 
-fn demo_only_mutation(path: &str) -> bool {
-    matches!(path, "/api/rules/reload" | "/api/mode" | "/api/dry-run")
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
+fn demo_only_mutation(method: &Method, path: &str) -> bool {
+    if matches!(*method, Method::GET | Method::HEAD) {
         return false;
     }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+    !path.starts_with("/api/demo/")
+}
+
+fn error_response(status: StatusCode, message: &str, code: &str) -> Response {
+    (status, Json(json!({"error": message, "code": code}))).into_response()
+}
+
+async fn session_info(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    let resolved = resolve_auth(&state, &headers, None);
+    let authenticated = resolved.is_some();
+    Json(json!({
+        "authenticated": authenticated,
+        "auth_required": state.token.is_some(),
+        "read_only": state.token.is_none(),
+        "actor": resolved.as_ref().map(|auth| auth.info.actor.as_str()).unwrap_or("anonymous"),
+        "csrf_token": resolved.as_ref().and_then(|auth| auth.csrf.clone()),
+        "auth_method": resolved.as_ref().map(|auth| auth.info.via).unwrap_or("none"),
+        "demo_only": state.demo_only,
+        "demo_enabled": state.demo.is_some(),
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+    .into_response()
+}
+
+async fn session_login(
+    State(state): State<ApiState>,
+    request: Request<axum::body::Body>,
+) -> Response {
+    let Some(expected) = state.token.clone() else {
+        return error_response(
+            StatusCode::CONFLICT,
+            "management authentication is not configured; console is read-only",
+            "read_only",
+        );
+    };
+    let remote = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip().to_string());
+    let key = remote.clone().unwrap_or_else(|| "local".to_string());
+    if !state.auth.allow_login_attempt(&key) {
+        return error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many failed login attempts; try again shortly",
+            "rate_limited",
+        );
     }
-    diff == 0
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string());
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string());
+    if !host_is_allowed(
+        host.as_deref(),
+        state.auth_config.bind,
+        &state.auth_config.allowed_hosts,
+    ) || !origin_matches_host(origin.as_deref(), host.as_deref())
+    {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "request host/origin rejected",
+            "bad_host",
+        );
+    }
+    let body = match axum::body::to_bytes(request.into_body(), 16 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "could not read login body",
+                "bad_request",
+            )
+        }
+    };
+    let login: LoginRequest = match serde_json::from_slice(&body) {
+        Ok(login) => login,
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid login payload",
+                "bad_request",
+            )
+        }
+    };
+    if !token_matches(&login.token, &expected) {
+        state.auth.record_login_failure(&key);
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "management token rejected",
+            "unauthorized",
+        );
+    }
+    state.auth.clear_login_failures(&key);
+    let session = state.auth.create();
+    let cookie = session_cookie(
+        &session.id,
+        state.auth_config.cookie_secure,
+        SESSION_TTL_MS / 1000,
+    );
+    tracing::info!("management session opened");
+    let mut response = Json(json!({
+        "authenticated": true,
+        "csrf_token": session.csrf,
+        "expires_in_seconds": SESSION_TTL_MS / 1000,
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+    .into_response();
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
+}
+
+async fn session_logout(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    if let Some(id) = cookie_value(&headers, SESSION_COOKIE) {
+        state.auth.remove(&id);
+    }
+    let cookie = session_cookie("", state.auth_config.cookie_secure, 0);
+    let mut response = Json(json!({"authenticated": false})).into_response();
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
 }
 
 async fn security_headers(request: Request<axum::body::Body>, next: Next) -> Response {
@@ -636,51 +966,77 @@ async fn security_headers(request: Request<axum::body::Body>, next: Next) -> Res
     response
 }
 
-struct ApiError {
+pub(crate) struct ApiError {
     status: StatusCode,
     message: String,
+    code: &'static str,
+    details: Option<serde_json::Value>,
 }
 
 impl ApiError {
-    fn bad_request(message: impl Into<String>) -> Self {
+    fn new(status: StatusCode, message: impl Into<String>, code: &'static str) -> Self {
         Self {
-            status: StatusCode::BAD_REQUEST,
+            status,
             message: message.into(),
+            code,
+            details: None,
         }
     }
 
-    fn conflict(message: impl Into<String>) -> Self {
+    pub(crate) fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message, "bad_request")
+    }
+
+    pub(crate) fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, message, "forbidden")
+    }
+
+    pub(crate) fn conflict(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, message, "conflict")
+    }
+
+    pub(crate) fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, message, "not_found")
+    }
+
+    pub(crate) fn too_many_requests(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, message, "rate_limited")
+    }
+
+    pub(crate) fn internal(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, message, "internal_error")
+    }
+
+    pub(crate) fn payload_too_large(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::PAYLOAD_TOO_LARGE, message, "payload_too_large")
+    }
+
+    pub(crate) fn unprocessable(message: impl Into<String>, details: serde_json::Value) -> Self {
         Self {
-            status: StatusCode::CONFLICT,
+            status: StatusCode::UNPROCESSABLE_ENTITY,
             message: message.into(),
+            code: "validation_failed",
+            details: Some(details),
         }
     }
 
-    fn not_found(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::NOT_FOUND,
-            message: message.into(),
-        }
+    pub(crate) fn with_details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(details);
+        self
     }
 
-    fn too_many_requests(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            message: message.into(),
-        }
-    }
-
-    fn internal(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: message.into(),
-        }
+    pub(crate) fn from_anyhow(err: anyhow::Error) -> Self {
+        Self::internal(format!("{err:#}"))
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(json!({"error": self.message}))).into_response()
+        let mut body = json!({"error": self.message, "code": self.code});
+        if let Some(details) = self.details {
+            body["details"] = details;
+        }
+        (self.status, Json(body)).into_response()
     }
 }
 
@@ -704,6 +1060,13 @@ mod tests {
             token: token.map(Arc::from),
             demo: None,
             demo_only: false,
+            runtime: None,
+            auth: Arc::new(SessionStore::new()),
+            auth_config: Arc::new(ApiAuthConfig {
+                bind: "127.0.0.1:8787".parse().unwrap(),
+                allowed_hosts: Vec::new(),
+                cookie_secure: false,
+            }),
         }
     }
 
@@ -790,12 +1153,30 @@ mod tests {
         assert!(response.headers().contains_key("content-security-policy"));
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let text = String::from_utf8_lossy(&body);
-        assert!(text.contains("Axion"));
-        assert!(text.contains("dashboard.js"));
+        assert!(text.contains("Axion Console"));
+        assert!(text.contains("./assets/"));
     }
 
     #[tokio::test]
     async fn mode_switch_to_enforce() {
+        let app = router(state(Some("secret")), 4096);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/mode")
+                    .header("content-type", "application/json")
+                    .header("x-axion-token", "secret")
+                    .body(Body::from(r#"{"mode":"enforce"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_management_is_read_only() {
         let app = router(state(None), 4096);
         let response = app
             .oneshot(
@@ -808,7 +1189,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

@@ -53,7 +53,10 @@ impl Verdict {
 #[derive(Debug)]
 pub struct QueuePacket {
     pub id: u32,
-    pub payload: Vec<u8>,
+    /// `None` means the packet metadata/id was recovered but the payload was
+    /// missing or malformed. It must still receive a fail-mode verdict so the
+    /// kernel does not hold it until its queue timeout.
+    pub payload: Option<Vec<u8>>,
     pub timestamp: Option<SystemTime>,
     pub hook: u8,
     pub hw_protocol: u16,
@@ -441,9 +444,12 @@ fn parse_packet(msg: &[u8]) -> Option<QueuePacket> {
         }
         attrs = &attrs[padded..];
     }
+    // Without an id no verdict can be addressed to the packet. Keep the id
+    // even when the payload attribute is missing so the caller can fail-open
+    // or fail-closed immediately instead of waiting for nfnetlink timeout.
     Some(QueuePacket {
         id: id?,
-        payload: payload?,
+        payload,
         timestamp,
         hook,
         hw_protocol,
@@ -522,7 +528,24 @@ mod tests {
         let packet = parse_packet(&msg).expect("packet");
         assert_eq!(packet.id, 42);
         assert_eq!(packet.hook, 1);
-        assert_eq!(packet.payload, payload);
+        assert_eq!(packet.payload.as_deref(), Some(payload.as_slice()));
+    }
+
+    #[test]
+    fn recovers_id_without_payload() {
+        let mut attrs = Vec::new();
+        let mut hdr = Vec::new();
+        hdr.extend_from_slice(&7u32.to_be_bytes());
+        hdr.extend_from_slice(&0x0800u16.to_be_bytes());
+        hdr.push(3);
+        hdr.push(0);
+        put_attr(&mut attrs, NFQA_PACKET_HDR, &hdr);
+        let mut msg = vec![0u8; 20];
+        msg.extend_from_slice(&attrs);
+        fill_nlmsg(&mut msg, 0x300, 0, 1);
+        let packet = parse_packet(&msg).expect("id recovered");
+        assert_eq!(packet.id, 7);
+        assert!(packet.payload.is_none());
     }
 
     #[test]

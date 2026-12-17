@@ -1,0 +1,795 @@
+//! Shared runtime control plane: capture/enforcement supervision, mutable
+//! configuration, backups, audit, logs and offline analysis jobs.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
+
+use anyhow::{bail, Context, Result};
+use parking_lot::Mutex;
+use serde::Serialize;
+use tokio::sync::broadcast;
+
+use crate::alerts::AlertManager;
+use crate::audit::AuditLog;
+use crate::capture::CapturePipeline;
+use crate::config::{Config, Mode, ValidationIssue};
+use crate::engine::Engine;
+use crate::firewall::{self, nfqueue::NfQueue, EnforcementHandle};
+use crate::logbuf::LogBuffer;
+use crate::pcap_jobs::PcapManager;
+use crate::util::{atomic_write_private, now_ms, random_hex};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CaptureState {
+    pub running: bool,
+    pub source: String,
+    pub workers: usize,
+    pub drops: u64,
+    pub finished: bool,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EnforcementState {
+    pub available: bool,
+    pub running: bool,
+    pub queue_num: u16,
+    pub fail_open: bool,
+    pub mode: String,
+    pub dry_run: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupInfo {
+    pub name: String,
+    pub size: u64,
+    pub modified_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfigApplyOutcome {
+    pub version: u64,
+    pub restart_required: Vec<String>,
+    pub backup: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum ConfigApplyError {
+    Invalid(Vec<ValidationIssue>),
+    Conflict(u64),
+    ReadOnly,
+    Io(String),
+    Runtime(String),
+}
+
+impl std::fmt::Display for ConfigApplyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(issues) => write!(
+                f,
+                "configuration is invalid: {}",
+                issues
+                    .iter()
+                    .map(|issue| format!("{}: {}", issue.field, issue.message))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            Self::Conflict(version) => {
+                write!(
+                    f,
+                    "configuration changed (current version {version}); reload and retry"
+                )
+            }
+            Self::ReadOnly => f.write_str(
+                "the configuration file is not writable by this process; edits are read-only",
+            ),
+            Self::Io(message) => write!(f, "configuration storage error: {message}"),
+            Self::Runtime(message) => write!(f, "configuration could not be applied: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigApplyError {}
+
+pub struct Runtime {
+    pub engine: Arc<Engine>,
+    pub config_path: PathBuf,
+    pub config_writable: bool,
+    pub state_dir: Option<PathBuf>,
+    pub boot_id: String,
+    pub started_ms: u64,
+    pub logs: Arc<LogBuffer>,
+    pub audit: Arc<AuditLog>,
+    pub pcap: Arc<PcapManager>,
+    pub alerts: Arc<AlertManager>,
+    capture: Mutex<Option<CapturePipeline>>,
+    enforcement: Mutex<Option<EnforcementHandle>>,
+    config_lock: Mutex<()>,
+    stream_tx: broadcast::Sender<()>,
+}
+
+impl Runtime {
+    pub fn new(
+        engine: Arc<Engine>,
+        config_path: PathBuf,
+        state_dir: Option<PathBuf>,
+        logs: Arc<LogBuffer>,
+    ) -> Result<Arc<Self>> {
+        let state_dir = state_dir.and_then(|dir| match fs::create_dir_all(&dir) {
+            Ok(()) => {
+                let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+                Some(dir)
+            }
+            Err(err) => {
+                tracing::warn!(path = %dir.display(), error = %err, "state directory unavailable; persistence disabled");
+                None
+            }
+        });
+        let audit = AuditLog::new(state_dir.as_deref(), 1_024);
+        let pcap = PcapManager::new(state_dir.as_deref())?;
+        let alerts = AlertManager::new(state_dir.as_deref());
+        engine.telemetry().events.set_observer(alerts.clone());
+        let writable = config_path_is_writable(&config_path);
+        let (stream_tx, _) = broadcast::channel(32);
+        let boot_id = format!("{}-{}", now_ms(), std::process::id());
+        Ok(Arc::new(Self {
+            engine,
+            config_path,
+            config_writable: writable,
+            state_dir,
+            boot_id,
+            started_ms: now_ms(),
+            logs,
+            audit,
+            pcap,
+            alerts,
+            capture: Mutex::new(None),
+            enforcement: Mutex::new(None),
+            config_lock: Mutex::new(()),
+            stream_tx,
+        }))
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<()> {
+        self.stream_tx.subscribe()
+    }
+
+    pub fn notify(&self) {
+        let _ = self.stream_tx.send(());
+    }
+
+    /// Start the backend selected by the effective configuration.
+    pub fn start_initial(&self, inline: bool) -> Result<()> {
+        let config = self.engine.config();
+        self.engine.set_dry_run(config.general.dry_run);
+        if inline {
+            self.start_enforcement_with(&config)?;
+            self.engine.set_mode(config.general.mode)?;
+        } else if config.capture.backend != crate::config::CaptureBackend::None
+            || config.capture.pcap_file.is_some()
+        {
+            self.start_capture_with(&config)?;
+            self.engine.set_mode(config.general.mode)?;
+        } else {
+            self.engine.set_capture_info("none", 0);
+            self.engine.set_backend("none");
+            self.engine.set_mode(config.general.mode)?;
+        }
+        Ok(())
+    }
+
+    pub fn start_capture(&self) -> Result<()> {
+        let config = self.engine.config();
+        self.start_capture_with(&config)
+    }
+
+    fn start_capture_with(&self, config: &Config) -> Result<()> {
+        if self.enforcement.lock().is_some() {
+            bail!("stop inline enforcement before starting passive capture");
+        }
+        let mut slot = self.capture.lock();
+        if slot.is_some() {
+            bail!("capture is already running");
+        }
+        let pipeline = CapturePipeline::start(Arc::clone(&self.engine), config)
+            .with_context(|| "start packet capture (CAP_NET_RAW/root may be required)")?;
+        self.engine
+            .set_capture_info(pipeline.source_name().to_string(), pipeline.worker_count());
+        self.engine
+            .set_backend(backend_from_source(pipeline.source_name()));
+        *slot = Some(pipeline);
+        drop(slot);
+        self.notify();
+        Ok(())
+    }
+
+    pub fn stop_capture(&self) -> bool {
+        let mut slot = self.capture.lock();
+        let existed = slot.is_some();
+        if let Some(mut pipeline) = slot.take() {
+            pipeline.shutdown();
+            self.engine.set_capture_info("none", 0);
+            if self.enforcement.lock().is_none() {
+                self.engine.set_backend("none");
+            }
+        }
+        drop(slot);
+        if existed {
+            self.notify();
+        }
+        existed
+    }
+
+    pub fn restart_capture(&self) -> Result<()> {
+        self.stop_capture();
+        let config = self.engine.config();
+        self.start_capture_with(&config)
+    }
+
+    pub fn capture_state(&self) -> CaptureState {
+        let slot = self.capture.lock();
+        match slot.as_ref() {
+            Some(pipeline) => CaptureState {
+                running: !pipeline.finished(),
+                source: pipeline.source_name().to_string(),
+                workers: pipeline.worker_count(),
+                drops: pipeline.capture_drops(),
+                finished: pipeline.finished(),
+                last_error: pipeline.last_error(),
+            },
+            None => CaptureState {
+                running: false,
+                source: "none".to_string(),
+                workers: 0,
+                drops: 0,
+                finished: false,
+                last_error: None,
+            },
+        }
+    }
+
+    pub fn capture_finished(&self) -> bool {
+        self.capture
+            .lock()
+            .as_ref()
+            .is_some_and(|pipeline| pipeline.finished())
+    }
+
+    pub fn start_enforcement(&self) -> Result<()> {
+        let config = self.engine.config();
+        self.start_enforcement_with(&config)
+    }
+
+    fn start_enforcement_with(&self, config: &Config) -> Result<()> {
+        // Inline and passive capture are mutually exclusive data paths. Stop
+        // capture before taking the enforcement lock to avoid lock inversion.
+        self.stop_capture();
+        let mut slot = self.enforcement.lock();
+        if slot.is_some() {
+            bail!("inline enforcement queue is already attached");
+        }
+        let queue = NfQueue::open(
+            config.firewall.queue_num,
+            config.firewall.queue_max_len,
+            65_535,
+            config.firewall.fail_open,
+        )
+        .with_context(|| {
+            format!(
+                "could not bind NFQUEUE {} (need CAP_NET_ADMIN/root and nfnetlink_queue). \
+                 Install a queue rule such as: nft add rule inet filter forward tcp dport 443 queue num {}",
+                config.firewall.queue_num, config.firewall.queue_num
+            )
+        })?;
+        let queue_num = queue.queue_num();
+        let handle = firewall::spawn(
+            Arc::clone(&self.engine),
+            queue,
+            Arc::new(AtomicBool::new(false)),
+            config.firewall.batch_size,
+        )?;
+        self.engine.set_can_enforce(true);
+        self.engine.set_backend("nfqueue");
+        self.engine
+            .set_capture_info(format!("nfqueue:queue{queue_num}"), 1);
+        *slot = Some(handle);
+        drop(slot);
+        self.notify();
+        Ok(())
+    }
+
+    pub fn stop_enforcement(&self) -> bool {
+        let mut slot = self.enforcement.lock();
+        let existed = slot.is_some();
+        if let Some(handle) = slot.take() {
+            handle.stop();
+            self.engine.set_can_enforce(false);
+            self.engine.set_backend("none");
+            self.engine.set_capture_info("none", 0);
+            if self.engine.mode() == Mode::Enforce {
+                let _ = self.engine.set_mode(Mode::Monitor);
+            }
+        }
+        drop(slot);
+        if existed {
+            self.notify();
+        }
+        existed
+    }
+
+    pub fn restart_enforcement(&self) -> Result<()> {
+        let was_enforce = self.engine.mode() == Mode::Enforce;
+        self.stop_enforcement();
+        self.start_enforcement()?;
+        if was_enforce {
+            self.engine.set_mode(Mode::Enforce)?;
+        }
+        Ok(())
+    }
+
+    pub fn enforcement_running(&self) -> bool {
+        self.enforcement
+            .lock()
+            .as_ref()
+            .is_some_and(EnforcementHandle::is_running)
+    }
+
+    pub fn enforcement_attached(&self) -> bool {
+        self.enforcement.lock().is_some()
+    }
+
+    pub fn enforcement_state(&self) -> EnforcementState {
+        let config = self.engine.config();
+        EnforcementState {
+            available: self.engine.can_enforce(),
+            running: self.enforcement_running(),
+            queue_num: config.firewall.queue_num,
+            fail_open: config.firewall.fail_open,
+            mode: self.engine.mode().to_string(),
+            dry_run: self.engine.dry_run(),
+            active: self.engine.enforcement_active(),
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.stop_enforcement();
+        self.stop_capture();
+    }
+
+    pub fn config_revision(&self) -> u64 {
+        self.engine.rules().version()
+    }
+
+    /// SIGHUP path: reload the on-disk config, validate it and atomically
+    /// replace the policy snapshot without writing the file.
+    pub fn reload_policy_from_disk(&self) -> Result<usize> {
+        let _guard = self.config_lock.lock();
+        let config = Config::load(&self.config_path)?;
+        if config.general.mode == Mode::Enforce && !self.engine.can_enforce() {
+            bail!("enforce mode requires an active NFQUEUE backend");
+        }
+        let count = self
+            .engine
+            .rules()
+            .replace_config(Arc::new(config.clone()))?;
+        self.engine.set_dry_run(config.general.dry_run);
+        self.engine.set_mode(config.general.mode)?;
+        self.notify();
+        Ok(count)
+    }
+
+    pub fn raw_config_text(&self) -> Result<String> {
+        match fs::read_to_string(&self.config_path) {
+            Ok(text) => Ok(text),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.engine.config().to_toml()
+            }
+            Err(err) => Err(err).with_context(|| format!("read {}", self.config_path.display())),
+        }
+    }
+
+    pub fn redacted_config(&self) -> Config {
+        let mut config = (*self.engine.config()).clone();
+        if config.api.token.is_some() {
+            config.api.token = Some("[redacted]".to_string());
+        }
+        config
+    }
+
+    pub fn apply_config_text(
+        &self,
+        text: &str,
+        expected_version: Option<u64>,
+        actor: &str,
+        remote: Option<String>,
+    ) -> std::result::Result<ConfigApplyOutcome, ConfigApplyError> {
+        let candidate = Config::validate_toml(text).map_err(ConfigApplyError::Invalid)?;
+        if candidate.general.mode == Mode::Enforce && !self.engine.can_enforce() {
+            return Err(ConfigApplyError::Invalid(vec![ValidationIssue {
+                field: "general.mode".to_string(),
+                message: "enforce mode requires an active NFQUEUE backend; start inline mode or use monitor".to_string(),
+            }]));
+        }
+        // Compile rules before touching the on-disk file.
+        crate::rules::Rules::from_config(&candidate).map_err(|err| {
+            ConfigApplyError::Invalid(vec![ValidationIssue {
+                field: "rules".to_string(),
+                message: format!("{err:#}"),
+            }])
+        })?;
+
+        let _guard = self.config_lock.lock();
+        let current_version = self.config_revision();
+        if let Some(expected) = expected_version {
+            if expected != current_version {
+                return Err(ConfigApplyError::Conflict(current_version));
+            }
+        }
+        if !self.config_writable {
+            return Err(ConfigApplyError::ReadOnly);
+        }
+
+        let old_config = self.engine.config();
+        let backup = self
+            .backup_current_config(current_version)
+            .map_err(|err| ConfigApplyError::Io(format!("{err:#}")))?;
+        self.write_config_file(text)
+            .map_err(|err| ConfigApplyError::Io(err.to_string()))?;
+        if let Err(err) = self
+            .engine
+            .rules()
+            .replace_config(Arc::new(candidate.clone()))
+        {
+            // Put the previous file back if compilation unexpectedly fails.
+            if let Some(name) = &backup {
+                if let Ok(old) = fs::read(self.backup_path(name)) {
+                    let _ = self.write_config_file(&String::from_utf8_lossy(&old));
+                }
+            }
+            return Err(ConfigApplyError::Runtime(format!("{err:#}")));
+        }
+        self.engine.set_dry_run(candidate.general.dry_run);
+        if let Err(err) = self.engine.set_mode(candidate.general.mode) {
+            return Err(ConfigApplyError::Runtime(format!("{err:#}")));
+        }
+        let restart_required = restart_required(&old_config, &candidate);
+        self.audit.record(
+            actor,
+            "config.apply",
+            self.config_path.display().to_string(),
+            format!(
+                "configuration updated to version {}; restart required: {}",
+                self.config_revision(),
+                if restart_required.is_empty() {
+                    "none".to_string()
+                } else {
+                    restart_required.join(", ")
+                }
+            ),
+            "ok",
+            remote,
+        );
+        self.notify();
+        Ok(ConfigApplyOutcome {
+            version: self.config_revision(),
+            restart_required,
+            backup,
+        })
+    }
+
+    fn backup_current_config(&self, version: u64) -> Result<Option<String>> {
+        let Some(dir) = &self.state_dir else {
+            return Ok(None);
+        };
+        if !self.config_path.exists() {
+            return Ok(None);
+        }
+        let old = fs::read(&self.config_path)?;
+        let backups = dir.join("backups");
+        fs::create_dir_all(&backups)?;
+        let name = format!("config-{}-v{version}.toml", now_ms());
+        atomic_write_private(&backups.join(&name), &old)?;
+        Ok(Some(name))
+    }
+
+    fn write_config_file(&self, text: &str) -> Result<()> {
+        let parent = self.config_path.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mode = fs::metadata(&self.config_path)
+            .map(|meta| meta.permissions().mode() & 0o777)
+            .unwrap_or(0o600);
+        if let Ok(meta) = fs::symlink_metadata(&self.config_path) {
+            if meta.file_type().is_symlink() {
+                bail!("refusing to write configuration through a symlink");
+            }
+        }
+        let tmp = parent.join(format!(
+            ".{}.tmp-{}-{}",
+            self.config_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("axion"),
+            std::process::id(),
+            random_hex(4)
+        ));
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true).mode(0o600);
+        let mut file = options.open(&tmp)?;
+        let result = (|| -> Result<()> {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+            fs::rename(&tmp, &self.config_path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
+    }
+
+    pub fn backups(&self) -> Vec<BackupInfo> {
+        let Some(dir) = &self.state_dir else {
+            return Vec::new();
+        };
+        let backups = dir.join("backups");
+        let Ok(entries) = fs::read_dir(&backups) else {
+            return Vec::new();
+        };
+        let mut out: Vec<BackupInfo> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                let modified_ms = meta
+                    .modified()
+                    .ok()?
+                    .duration_since(UNIX_EPOCH)
+                    .ok()?
+                    .as_millis() as u64;
+                Some(BackupInfo {
+                    name,
+                    size: meta.len(),
+                    modified_ms,
+                })
+            })
+            .collect();
+        out.sort_by_key(|backup| std::cmp::Reverse(backup.modified_ms));
+        out.truncate(100);
+        out
+    }
+
+    fn backup_path(&self, name: &str) -> PathBuf {
+        self.state_dir
+            .as_ref()
+            .map(|dir| dir.join("backups").join(name))
+            .unwrap_or_default()
+    }
+
+    pub fn restore_backup(
+        &self,
+        name: &str,
+        actor: &str,
+        remote: Option<String>,
+    ) -> std::result::Result<ConfigApplyOutcome, ConfigApplyError> {
+        if !is_safe_backup_name(name) {
+            return Err(ConfigApplyError::Io("invalid backup name".to_string()));
+        }
+        let path = self.backup_path(name);
+        let text =
+            fs::read_to_string(&path).map_err(|err| ConfigApplyError::Io(err.to_string()))?;
+        let outcome = self.apply_config_text(&text, None, actor, remote)?;
+        self.audit.record(
+            actor,
+            "config.restore",
+            name,
+            format!("restored configuration backup; version {}", outcome.version),
+            "ok",
+            None,
+        );
+        Ok(outcome)
+    }
+
+    pub fn state_usage(&self) -> Option<(u64, u64)> {
+        let dir = self.state_dir.as_ref()?;
+        let total = dir_size(dir);
+        let available = fs2_available(dir).unwrap_or(0);
+        Some((total, available))
+    }
+}
+
+fn restart_required(old: &Config, new: &Config) -> Vec<String> {
+    let mut out = Vec::new();
+    if toml_value(old, "capture") != toml_value(new, "capture") {
+        out.push("capture".to_string());
+    }
+    if toml_value(old, "firewall") != toml_value(new, "firewall") {
+        out.push("enforcement".to_string());
+    }
+    if toml_value(old, "api") != toml_value(new, "api") {
+        out.push("api".to_string());
+    }
+    if old.telemetry.sample_interval_ms != new.telemetry.sample_interval_ms
+        || old.telemetry.history_seconds != new.telemetry.history_seconds
+    {
+        out.push("telemetry".to_string());
+    }
+    let limits_changed = old.general.worker_threads != new.general.worker_threads
+        || old.general.max_flows != new.general.max_flows
+        || old.general.fragment_timeout_seconds != new.general.fragment_timeout_seconds
+        || old.general.max_fragment_sets != new.general.max_fragment_sets
+        || old.general.max_fragment_bytes != new.general.max_fragment_bytes
+        || old.general.max_reassembly_bytes != new.general.max_reassembly_bytes
+        || old.general.event_capacity != new.general.event_capacity;
+    if limits_changed {
+        out.push("engine limits".to_string());
+    }
+    if old.general.log_level != new.general.log_level {
+        out.push("logging".to_string());
+    }
+    out
+}
+
+fn toml_value(config: &Config, section: &str) -> Option<toml::Value> {
+    toml::Value::try_from(config)
+        .ok()
+        .and_then(|value| value.get(section).cloned())
+}
+
+fn is_safe_backup_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+        && !name.contains("..")
+}
+
+pub fn config_path_is_writable(path: &Path) -> bool {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return false;
+        }
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        return false;
+    }
+    let probe = parent.join(format!(
+        ".axion-write-probe-{}-{}",
+        std::process::id(),
+        random_hex(4)
+    ));
+    match OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn backend_from_source(source: &str) -> &'static str {
+    if source.starts_with("af_packet") {
+        "af_packet"
+    } else if source.starts_with("libpcap") {
+        "libpcap"
+    } else if source.starts_with("pcap:") {
+        "pcap-replay"
+    } else {
+        "unknown"
+    }
+}
+
+pub fn default_state_dir() -> PathBuf {
+    if let Ok(path) = std::env::var("AXION_STATE_DIR") {
+        if !path.is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("axion");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home).join(".local/state/axion");
+        }
+    }
+    PathBuf::from("/var/lib/axion")
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    let mut total = 0;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_dir() {
+                    total += dir_size(&entry.path());
+                } else {
+                    total += meta.len();
+                }
+            }
+        }
+    }
+    total
+}
+
+/// Available bytes on the filesystem containing `dir` via statvfs.
+fn fs2_available(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statvfs fills the provided struct and path is NUL-terminated.
+    unsafe {
+        let mut stat: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(path.as_ptr(), &mut stat) != 0 {
+            return None;
+        }
+        Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::RuleStore;
+    use crate::telemetry::Telemetry;
+
+    fn runtime_for(config: &Config, path: &Path) -> Arc<Runtime> {
+        let config = Arc::new(config.clone());
+        let telemetry = Arc::new(Telemetry::new(10, 1000, 64));
+        let rules = RuleStore::new(path.to_path_buf(), &config).unwrap();
+        let engine = Engine::new(Arc::clone(&config), rules, telemetry, false, "none").unwrap();
+        Runtime::new(
+            engine,
+            path.to_path_buf(),
+            Some(std::env::temp_dir().join(format!("axion-rt-{}", random_hex(4)))),
+            Arc::new(LogBuffer::new(64)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn config_apply_updates_snapshot_and_survives_validation_failure() {
+        let dir = std::env::temp_dir().join(format!("axion-rt-test-{}", random_hex(4)));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("axion.toml");
+        let mut config = Config::default();
+        config.api.enabled = false;
+        config.capture.backend = crate::config::CaptureBackend::None;
+        let initial = config.to_toml().unwrap();
+        fs::write(&path, &initial).unwrap();
+        let runtime = runtime_for(&config, &path);
+
+        let invalid = initial.replace("monitor_confidence = 0.5", "monitor_confidence = 2.0");
+        let err = runtime
+            .apply_config_text(&invalid, Some(1), "test", None)
+            .unwrap_err();
+        assert!(matches!(err, ConfigApplyError::Invalid(_)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), initial);
+
+        let updated = initial.replace("monitor_confidence = 0.5", "monitor_confidence = 0.6");
+        let outcome = runtime
+            .apply_config_text(&updated, Some(1), "test", None)
+            .unwrap();
+        assert_eq!(outcome.version, 2);
+        assert!((runtime.engine.config().general.monitor_confidence - 0.6).abs() < 1e-6);
+        assert!(fs::read_to_string(&path).unwrap().contains("0.6"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -36,9 +36,34 @@ fn nfqueue_allows_and_drops_real_tcp() {
 
     let allowed = TcpListener::bind("127.0.0.1:0").unwrap();
     let allowed_port = allowed.local_addr().unwrap().port();
-    let blocked = TcpListener::bind("127.0.0.1:0").unwrap();
-    let blocked_port = blocked.local_addr().unwrap().port();
-    drop(blocked);
+    // Keep a listener bound on the blocked port. Besides rejecting the
+    // connection, this prevents the kernel from reusing that port as the
+    // allowed connection's ephemeral source port (the drop rule matches either
+    // side). Prefer a port outside ip_local_port_range when one is available.
+    let (blocked_port, _blocked_guard) = {
+        let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+            .ok()
+            .and_then(|text| {
+                let mut parts = text.split_whitespace();
+                let low: u16 = parts.next()?.parse().ok()?;
+                let high: u16 = parts.next()?.parse().ok()?;
+                Some((low, high))
+            })
+            .unwrap_or((32768, 60999));
+        let high = range.1.saturating_add(1).max(range.0.saturating_add(1));
+        let mut chosen = None;
+        for port in high..=65535u16 {
+            if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+                chosen = Some((port, listener));
+                break;
+            }
+        }
+        chosen.unwrap_or_else(|| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            (port, listener)
+        })
+    };
     let queue_num = 65_001u16;
     let table = format!("axion_test_{}", std::process::id());
 
@@ -145,6 +170,18 @@ fn nfqueue_allows_and_drops_real_tcp() {
         &format!("127.0.0.1:{allowed_port}").parse().unwrap(),
         Duration::from_secs(2),
     );
+    if let Err(err) = &allowed_conn {
+        let snapshot = engine.telemetry().metrics.snapshot(engine.active_flows());
+        eprintln!(
+            "enforcement test failure: allowed_port={allowed_port} blocked_port={blocked_port} \
+             packets={} dropped={} blocked_flows={} enforcement_errors={} running={} error={err}",
+            snapshot.packets_total,
+            snapshot.dropped_packets,
+            snapshot.blocked_flows,
+            snapshot.enforcement_errors,
+            enforcement.is_running(),
+        );
+    }
     assert!(
         allowed_conn.is_ok(),
         "ALLOW verdict failed: {allowed_conn:?}"

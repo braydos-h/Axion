@@ -14,6 +14,7 @@ use axion::config::{Config, Mode, EXAMPLE_CONFIG};
 use axion::demo::DemoManager;
 use axion::engine::Engine;
 use axion::logbuf::{LogBuffer, LogLayer};
+use axion::packet::PcapReader;
 use axion::rules::{RuleStore, Rules};
 use axion::runtime::Runtime;
 use axion::telemetry::Telemetry;
@@ -139,6 +140,12 @@ struct InspectArgs {
     /// Number of flows/events to print
     #[arg(long, default_value_t = 20)]
     limit: usize,
+    /// Open the read-only console workbench on loopback for this capture
+    #[arg(long)]
+    serve: bool,
+    /// Loopback address for --serve (defaults to api.bind)
+    #[arg(long, value_name = "ADDR")]
+    bind: Option<SocketAddr>,
 }
 
 #[derive(clap::Args)]
@@ -196,7 +203,7 @@ async fn main() -> Result<()> {
         Command::Inspect(args) => {
             let config = load_config(&path, explicit_config)?;
             init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
-            run_inspect(args, config, path)
+            run_inspect(args, config, path, log_buffer).await
         }
         Command::Demo(args) => {
             // Do not pick up an ambient production config implicitly. Demo mode
@@ -816,9 +823,17 @@ fn matcher_summary(matcher: &Value) -> String {
     }
 }
 
-fn run_inspect(args: InspectArgs, config: Config, path: PathBuf) -> Result<()> {
+async fn run_inspect(
+    args: InspectArgs,
+    config: Config,
+    path: PathBuf,
+    log_buffer: Arc<LogBuffer>,
+) -> Result<()> {
     if !args.pcap.exists() {
         bail!("pcap file {} does not exist", args.pcap.display());
+    }
+    if args.serve {
+        return run_inspect_serve(args, config, path, log_buffer).await;
     }
     // Offline analysis is always monitor-only and uses the supplied policy.
     let report = axion::inspect::inspect_path(&args.pcap, config, args.limit.clamp(1, 10_000))?;
@@ -908,6 +923,83 @@ fn run_inspect(args: InspectArgs, config: Config, path: PathBuf) -> Result<()> {
         }
     }
     let _ = path;
+    Ok(())
+}
+
+async fn run_inspect_serve(
+    args: InspectArgs,
+    mut config: Config,
+    config_path: PathBuf,
+    log_buffer: Arc<LogBuffer>,
+) -> Result<()> {
+    let bind = args.bind.unwrap_or(config.api.bind);
+    if !bind.ip().is_loopback() {
+        bail!(
+            "inspect --serve is a zero-privilege local workbench and only binds loopback addresses"
+        );
+    }
+    config.general.mode = Mode::Monitor;
+    config.general.dry_run = true;
+    config.api.enabled = true;
+    config.api.bind = bind;
+    config.api.token = None;
+    config.api.allow_insecure_remote = false;
+    config.validate()?;
+
+    let config = Arc::new(config);
+    let telemetry = Arc::new(Telemetry::new(
+        config.telemetry.history_seconds,
+        config.telemetry.sample_interval_ms,
+        config.general.event_capacity,
+    ));
+    let rules = RuleStore::new(config_path.clone(), &config)?;
+    let engine = Engine::new(
+        Arc::clone(&config),
+        rules,
+        Arc::clone(&telemetry),
+        false,
+        "pcap-file",
+    )?;
+    let mut reader = PcapReader::open(&args.pcap)
+        .with_context(|| format!("open pcap {}", args.pcap.display()))?;
+    let mut records = 0u64;
+    while let Some(record) = reader.next_record()? {
+        records += 1;
+        engine.process_link_frame(record.link_type, &record.data, record.timestamp);
+    }
+    engine.maintenance();
+    engine.set_capture_info(format!("inspect:{}", args.pcap.display()), 0);
+    engine.set_backend("pcap-file");
+
+    let runtime = Runtime::new(Arc::clone(&engine), config_path, None, log_buffer)?;
+    let api_config = config.api.clone();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let handle = api::serve_runtime(Arc::clone(&runtime), &api_config, None, false, shutdown_rx)
+        .await
+        .with_context(|| format!("start inspect console on {bind}"))?;
+    let shown = api_addr(&config, Some(handle.addr));
+    println!();
+    println!("  AXION INSPECT WORKBENCH");
+    println!("  capture: {}", args.pcap.display());
+    println!("  frames:  {records}");
+    println!("  console: http://{shown}/");
+    println!();
+    println!("  Read-only: this local workbench has no management token, no capture");
+    println!("  socket, no enforcement and no outbound network calls. Press Ctrl-C to stop.");
+    println!();
+
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+    tokio::select! {
+        _ = &mut ctrl_c => {}
+        _ = term.recv() => {}
+    }
+    let _ = shutdown_tx.send(());
+    handle.wait().await;
+    runtime.shutdown();
+    tracing::info!("inspect workbench stopped");
     Ok(())
 }
 

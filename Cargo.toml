@@ -1,43 +1,43 @@
 [package]
 name = "axion"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "GPL-3.0-only"
 description = "Axion: a Rust-native deep packet inspection and network enforcement engine"
 repository = "https://github.com/braydos-h/Axion"
 readme = "README.md"
 
 [dependencies]
-aes = "0.8"
-aes-gcm = "0.10"
+aes = "0.9"
+aes-gcm = "0.11"
 anyhow = "1.0"
 arc-swap = "1.7"
 axum = { version = "0.8", features = ["json", "multipart"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 crossbeam-channel = "0.5"
 dashmap = "6.1"
-hkdf = "0.12"
-hmac = "0.12"
+hkdf = "0.13"
+hmac = "0.13"
 ipnet = "2.11"
 libc = "0.2"
-libloading = "0.8"
-md-5 = "0.10"
-parking_lot = "0.12"
+libloading = "0.9"
+md-5 = "0.11"
+parking_lot = "0.13"
 rust-embed = "8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-sha2 = "0.10"
+sha2 = "0.11"
 tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "fs", "io-util"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
-toml_edit = "0.22"
-toml = "0.8"
+toml_edit = "0.25"
+toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 [dev-dependencies]
-criterion = { version = "0.5", features = ["html_reports"] }
+criterion = { version = "0.8", features = ["html_reports"] }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
 

@@ -4,6 +4,38 @@ All notable changes to Axion are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-18
+
+Maintenance and toolchain release refreshing the Rust, console and CI
+dependency stack while keeping the 1.0 configuration, CLI and `/api/v1`
+runtime behaviour unchanged.
+
+### Changed
+
+- **Rust dependencies refreshed** (`Cargo.toml` / `Cargo.lock`): `aes` 0.9,
+  `aes-gcm` 0.11, `hkdf`/`hmac` 0.13, `sha2` 0.11, `md-5` 0.11,
+  `parking_lot` 0.13, `libloading` 0.9, `toml` 1.2, `toml_edit` 0.25,
+  `criterion` 0.8 and patch/minor updates for the remaining crates.
+- **Console build toolchain refreshed**: Vite 8, Vitest 5,
+  `@sveltejs/vite-plugin-svelte` 7 and TypeScript 7 with the Svelte content
+  mapper; rebuilt the committed `src/api/web/` bundle with deterministic
+  hashed assets.
+- **Minimum build toolchain**: Rust 1.95+ (from 1.85+, required by
+  `parking_lot` 0.13 and updated RustCrypto crates) and Node.js 22.12+ for
+  console development/CI (required by Vite 8/Vitest 5).
+- CI action pins updated (`upload-artifact` 7.0.2, `download-artifact` 8.0.2,
+  `Swatinem/rust-cache` refreshed) and the console check job explicitly uses
+  Node.js 22.
+- Documentation/version references, CLI man page and release checklist now
+  target 1.1.0.
+
+### Fixed
+
+- Adapted QUIC Initial header protection and AES-GCM nonce handling to
+  `aes`/`aes-gcm` 0.11, HMAC key initialization to `hmac` 0.13, libpcap
+  library loading to `libloading` 0.9, and benchmarks to `criterion` 0.8
+  (`std::hint::black_box`).
+
 ## [1.0.0] - 2026-12-18
 
 First production release of the Axion 1.0 operator console and control plane.
@@ -93,5 +125,6 @@ Initial pre-release: packet parsing, flows/TCP reassembly, DPI/protocol parsers,
 detection scoring, rules, AF_PACKET/libpcap capture, NFQUEUE enforcement, API,
 legacy dashboard, offline inspect, Live Demo fixtures and CI/release workflows.
 
+[1.1.0]: https://github.com/braydos-h/Axion/releases/tag/v1.1.0
 [1.0.0]: https://github.com/braydos-h/Axion/releases/tag/v1.0.0
 [0.1.0]: https://github.com/braydos-h/Axion/releases/tag/v0.1.0

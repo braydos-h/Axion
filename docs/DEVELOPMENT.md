@@ -5,8 +5,8 @@
 - Linux (AF_PACKET/NFQUEUE paths target Linux; offline inspection and the
   console work on any platform supported by the crate, but CI targets Ubuntu
   24.04).
-- Rust 1.85+ (`rustfmt` and `clippy` components).
-- Node.js 20+ and npm for the Svelte console in `web/` (not required to build
+- Rust 1.95+ (`rustfmt` and `clippy` components).
+- Node.js 22.12+ and npm for the Svelte console in `web/` (not required to build
   the Rust binary because `src/api/web/` is committed).
 - Optional for privileged tests: root, nftables and `libpcap` runtime.
 

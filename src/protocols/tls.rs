@@ -109,13 +109,15 @@ fn parse_client_hello(
     cur.take(session_id_len as usize)?;
 
     let cipher_len = cur.u16()? as usize;
-    if cipher_len % 2 != 0 {
+    if !cipher_len.is_multiple_of(2) {
         return None;
     }
     let cipher_bytes = cur.take(cipher_len)?;
     let cipher_suites: Vec<u16> = cipher_bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_be_bytes(*c))
         .collect();
 
     let compression_len = cur.u8()? as usize;
@@ -293,8 +295,10 @@ fn parse_u16_vec16(value: &[u8]) -> Vec<u16> {
     let Some(body) = cur.take(len.min(cur.remaining())) else {
         return Vec::new();
     };
-    body.chunks_exact(2)
-        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+    body.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_be_bytes(*c))
         .collect()
 }
 
@@ -306,8 +310,10 @@ fn parse_u16_vec8(value: &[u8]) -> Vec<u16> {
     let Some(body) = cur.take(len.min(cur.remaining())) else {
         return Vec::new();
     };
-    body.chunks_exact(2)
-        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+    body.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_be_bytes(*c))
         .collect()
 }
 

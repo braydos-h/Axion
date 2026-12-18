@@ -194,7 +194,7 @@
     <article class="kpi-card">
       <div class="kpi-label"><Shield size={13} /> Decisions</div>
       <div class="kpi-value">{percent(decisionCounts.share, 1)} <span class="muted" style="font-size: 13px">drop-path</span></div>
-      <div class="kpi-sub">{formatNumber(decisionCounts.dropPath)} drop-path · {formatNumber(decisionCounts.total)} retained flows</div>
+      <div class="kpi-sub">{formatNumber(decisionCounts.dropPath)} drop-path · {formatNumber(decisionCounts.total)} retained flow{decisionCounts.total === 1 ? '' : 's'}</div>
     </article>
     <article class="kpi-card">
       <div class="kpi-label"><SlidersHorizontal size={13} /> Enforcement</div>

@@ -28,7 +28,7 @@ jobs:
         run: cargo test --locked
       - name: Build release
         run: cargo build --release --locked
-      - name: Smoke test release binary and embedded dashboard
+      - name: Smoke test release binary and embedded console
         run: bash scripts/smoke-test.sh target/release/axion
       - name: Package executable and documentation
         env:
@@ -36,14 +36,15 @@ jobs:
         run: |
           set -euo pipefail
           version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "axion"))')
-          mkdir -p package/config package/docs package/scripts package/packaging dist
-          cp target/release/axion README.md LICENSE package/
+          mkdir -p package/config package/docs/assets package/scripts package/packaging dist
+          cp target/release/axion README.md LICENSE CHANGELOG.md package/
           cp config/*.toml package/config/
           cp docs/*.md package/docs/
+          cp -r docs/assets package/docs/
           cp scripts/install-nfqueue.sh package/scripts/
-          cp packaging/axion.service package/packaging/
+          cp packaging/axion.service packaging/axion.1 package/packaging/
           tar -C package -czf "dist/axion-v${version}-linux-${ARCH}.tar.gz" \
-            axion README.md LICENSE config docs scripts packaging
+            axion README.md LICENSE CHANGELOG.md config docs scripts packaging
           sha256sum "dist/axion-v${version}-linux-${ARCH}.tar.gz"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:

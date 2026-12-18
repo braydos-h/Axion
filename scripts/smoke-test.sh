@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Release-binary smoke test. Runs without root: API-only mode, offline pcap,
-# embedded dashboard and the status/rules CLI paths.
+# embedded console and the status/rules CLI paths.
 set -euo pipefail
 
 BIN="${1:-target/release/axion}"

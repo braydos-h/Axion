@@ -1,0 +1,34 @@
+name: Feature request
+description: Propose a detector, console improvement, deployment feature or developer-experience change.
+title: 'feat: '
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What operator or developer workflow is missing or painful?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: Describe behaviour, API/config changes and alternatives considered.
+    validations:
+      required: true
+  - type: dropdown
+    id: honesty
+    attributes:
+      label: Detection/scope check
+      options:
+        - Not a detection change
+        - Uses only observable metadata or decoded plaintext handshakes
+        - Requires decryption or guessing encrypted payloads (explain limits)
+    validations:
+      required: true
+  - type: textarea
+    id: testing
+    attributes:
+      label: Testing and risks
+      description: Fixtures, tests, security/enforcement impact or resource bounds.

@@ -25,6 +25,8 @@ log_level = "info"
 # auto | af_packet | libpcap | none
 backend = "auto"
 interface = "eth0"
+# Set pcap_file to replay a capture with `axion start` instead of live capture.
+# pcap_file = "/path/to/capture.pcap"
 # 2048 bytes covers normal Ethernet frames; raise for jumbo/truncated captures.
 snaplen = 2048
 buffer_bytes = 8388608
@@ -37,11 +39,19 @@ include_outgoing = true
 [api]
 enabled = true
 bind = "127.0.0.1:8787"
-# Optional bearer token. Required for non-loopback bind unless explicitly
-# allowed below. AXION_API_TOKEN overrides this value.
+# Optional management token. Required for non-loopback bind unless explicitly
+# allowed below. AXION_API_TOKEN overrides this value. Without a token the
+# console is served read-only (GET requests only).
 # token = "change-me"
 allow_insecure_remote = false
 request_body_limit = 65536
+# Extra Host header values accepted for cookie-authenticated browser sessions
+# (for example a reverse-proxy domain). Loopback and the bind IP are always
+# accepted.
+allowed_hosts = []
+# Set true when serving the console through TLS so the session cookie gets
+# the Secure attribute.
+cookie_secure = false
 
 [telemetry]
 sample_interval_ms = 1000

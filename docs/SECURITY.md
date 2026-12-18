@@ -2,25 +2,29 @@
 
 ## Threat model
 
-Axion consumes hostile packet data and exposes an optional local management API.
-It does not execute captured payloads, resolve names, or fetch external data.
+Axion consumes hostile packet data and exposes an optional local management API
+and operator console. It does not execute captured payloads, resolve names, or
+fetch external data unless an operator explicitly configures an alert webhook.
 The main risks are parser memory safety/DoS, accidental traffic black-holing,
-and unauthorized policy changes.
+unauthorized policy changes, credential disclosure through config/log
+responses, and browser-based localhost attacks (DNS rebinding/CSRF).
 
 ## Parser and memory safety
 
 - Input sizes are bounded at every layer (packet, fragment cache, reassembly
-  cap, parser caps, DNS/TLS/HTTP/DNS/quic frame counts).
+  cap, parser caps, DNS/TLS/HTTP/QUIC frame counts).
 - Parsers use slice indexing only after explicit length checks. IPv4 IHL/total
   length, IPv6 extension lengths, TCP data offset, UDP length, TLS handshake
   sizes, DNS pointers, HTTP header lengths and pcap record lengths are all
   validated.
 - No unsafe code is used in parsers/classifier/rules. Unsafe is confined to OS
-  FFI (AF_PACKET, libpcap dynamic loading, NFQUEUE netlink, `/proc` clock ticks)
-  with documented pointer/lifetime invariants.
+  FFI (AF_PACKET, libpcap dynamic loading, NFQUEUE netlink, diagnostics
+  interface/capability helpers, `/proc` clock ticks) with documented
+  pointer/lifetime invariants.
 - Fragment overlap conflicts discard the whole set; queued out-of-order TCP data
   is capped; parser loops have iteration limits.
-- Flow/event/rate/fragment/capture queues are bounded and evict or drop with
+- Flow/event/rate/fragment/capture queues, auth sessions, log/audit rings,
+  alerts/deliveries, PCAP jobs and diagnostics are bounded and evict/drop with
   counters rather than growing without limit.
 - The QUIC Initial decoder uses only public RFC 9001 keys and authenticated
   AES-GCM; authentication failure simply yields metadata-only classification.
@@ -30,44 +34,125 @@ and unauthorized policy changes.
 - Passive capture needs `CAP_NET_RAW` only.
 - Inline NFQUEUE needs `CAP_NET_ADMIN` (or root). This is a high-impact
   capability; use a dedicated service user plus systemd ambient capabilities.
-- The management API defaults to loopback and can require a bearer token;
-  non-loopback without a token is rejected unless explicitly overridden.
-- The dashboard/static assets contain no secrets or live data. `/api/*` data and
-  mutations are token-protected when configured.
+- The management API defaults to loopback and can require a management token;
+  non-loopback without a token is rejected unless `api.allow_insecure_remote =
+  true` is explicitly set.
+- The console/static assets contain no secrets or live data. `/api/*` data and
+  mutations are protected as described below.
+- `axion inspect --pcap FILE --serve` is always loopback-only, monitor-only and
+  read-only (loaded `api.token` is cleared, mutations rejected).
 - Do not expose the API directly to the Internet; use SSH tunneling or an
   authenticated reverse proxy with TLS. Axion's own HTTP server is plaintext.
-- Tokens are read from config/env and are not included in API status or logs.
-  The dashboard keeps tokens in `sessionStorage`, not local storage.
+  When serving via a reverse-proxy hostname, list it in `api.allowed_hosts` and
+  set `api.cookie_secure = true` behind TLS.
+
+## Authentication and browser protections
+
+- **Tokenless read-only mode:** without `api.token`, GET/HEAD endpoints and the
+  pure validation/simulation POSTs (`/api/v1/config/validate`,
+  `/api/v1/rules/lint`, `/api/v1/rules/simulate`) work; every state-changing
+  request (except isolated `/api/demo/*` on demo-enabled servers) returns
+  `403 read_only`.
+- **Token mode:** every other `/api/*` request needs `X-Axion-Token`,
+  `Authorization: Bearer`, or a valid `axion_session` cookie. Token comparison
+  is constant-time over SHA-256 digests.
+- **Browser sessions:** `POST /api/v1/session` exchanges the token for a random
+  256-bit `axion_session` cookie (`HttpOnly; SameSite=Strict; Path=/`, 8-hour
+  idle TTL, `Secure` when `api.cookie_secure = true`) and a random CSRF token.
+  The management token is never stored in browser storage. Unsafe cookie
+  requests require a matching `X-Axion-CSRF` header. Sessions are capped at 64
+  with LRU eviction; login is rate limited (10 failures/minute per peer).
+- **Host/Origin checks:** all data/control routes reject foreign `Host` headers
+  (loopback names, the bind IP, literal-IP hosts for wildcard binds, and
+  `api.allowed_hosts` are accepted), preventing DNS-rebinding reads even in
+  read-only mode. Cookie-authenticated unsafe requests and login require a
+  matching Origin when present. Bearer-token scripts are not subject to CSRF
+  but still need an allowed Host.
+- **Request limits/headers:** request body limit (`api.request_body_limit`),
+  dedicated 64 MiB streamed PCAP upload limit, no CORS headers, CSP without
+  inline scripts, `X-Frame-Options: DENY`, `nosniff`,
+  `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`,
+  `Cache-Control: no-store` on `/api/*`.
+- **Demo-only mode (`axion demo`):** default-deny for every non-GET/HEAD route
+  outside `/api/demo/*`, returning `403 demo_read_only`.
+- Tokens/secrets are redacted in config responses (`__AXION_REDACTED__`),
+  diagnostics bundles, alert config responses and log fields/messages.
+  Changing `api.token` through the console requires a process restart before
+  the new token is accepted; the current token remains active until then.
+
+## Config/policy write safety
+
+- Console/API mutations validate and compile the full config/rules before
+  writing. Config writes are atomic (private temp file + rename), refuse
+  symlinks, preserve file mode, and create an owner-only backup in the state
+  directory. Optimistic concurrency (`expected_version`) rejects stale writes.
+- Failed writes/compiles restore the previous file and keep the active policy.
+  If mode activation fails after a write, the previous file and snapshot are
+  restored. Rule CRUD captures the version before reading the candidate so
+  concurrent edits produce a conflict instead of a lost update.
+- `api.token` in the raw config editor is replaced by a placeholder and
+  restored from the config-file token (not an environment override) on save.
+  Backups can contain secrets and are created with owner-only permissions;
+  treat the state directory accordingly.
+- `SIGHUP`/legacy reload validates and swaps policy/rules/thresholds/mode/dry-run
+  through the runtime and audits the operation.
 
 ## Enforcement safety
 
-- Passive capture cannot enforce; status/dashboard make this explicit.
+- Passive capture cannot enforce; status/console make this explicit.
 - `mode = "enforce"` requires an NFQUEUE backend; Axion refuses to start if it
   cannot bind the queue.
+- Opening/binding NFQUEUE happens before stopping passive capture, so a missing
+  `CAP_NET_ADMIN`/queue error does not leave a running service with no data
+  path.
 - `dry_run` and monitor mode always accept while recording would-be decisions.
-- The kernel fail-open flag and nftables `bypass` are distinct; both are
-  documented in [DEPLOYMENT.md](DEPLOYMENT.md).
+  Turning dry-run off in enforce mode is confirmed in the console.
+- The kernel fail-open flag (`firewall.fail_open`) and nftables `bypass` are
+  distinct; see [DEPLOYMENT.md](DEPLOYMENT.md).
 - Management/loopback bypasses exist in policy and example nftables rules.
   Operators must still avoid queueing their own SSH/API path.
 - `reject` maps to DROP for NFQUEUE; no forged RST packets are emitted by Axion.
-- A broken verdict loop is visible through `enforcement_errors` and backend
-  status; the kernel/nftables fail mode governs traffic.
+- Every recoverable NFQUEUE packet ID receives a verdict; malformed packets are
+  failed immediately according to the configured fail mode and failed verdict
+  batches retry with bounded backoff.
+- A broken verdict loop is visible through `enforcement_errors`,
+  `axion doctor`, and backend status; the kernel/nftables fail mode governs
+  traffic.
 
 ## Management API hardening
 
-- Loopback default; token comparison is constant-time for equal-length inputs.
-- Request body limit (`api.request_body_limit`), no CORS headers, strict JSON
-  content type for mutations.
-- CSP (no inline scripts), `X-Frame-Options: DENY`, `nosniff`,
-  `Referrer-Policy: no-referrer`, restrictive Permissions-Policy.
-- Rule reload validates the full config and compiles CIDRs/rules before an
-  atomic swap; invalid files leave the previous policy in place.
-- No remote rule editing endpoint; the dashboard views and triggers reload of the
-  operator-managed file.
-- Live Demo endpoints accept only a static scenario ID and numeric speed. They
-  never accept paths or uploads, use no external commands, and create private
-  monitor-only engines. `axion demo` additionally rejects `/api/mode`,
-  `/api/dry-run` and `/api/rules/reload`. See [DEMOS.md](DEMOS.md).
+- Single-operator model; no multi-user RBAC. Put remote access behind a TLS
+  reverse proxy or SSH tunnel and list the proxy hostname in
+  `api.allowed_hosts`.
+- Consistent `{error, code, details}` errors; strict JSON content type on
+  JSON mutations.
+- Policy simulation, lint and config validation are side-effect-free and
+  bounded (max 1,000 flows evaluated, 200 items returned, 64 MiB uploads).
+- PCAP Lab streams uploads to owner-only paths inside the state directory (or
+  a private per-process temp directory), rejects malformed/truncated multipart
+  bodies, caps jobs (20 retained / 2 running / 1 hour), and removes temporary
+  files when a job finishes, fails, is cancelled or deleted.
+- Alert webhooks are strictly opt-in, do not follow redirects, have a 5-second
+  timeout, at most 3 attempts, bounded queues/history and optional HMAC-SHA256
+  signing. Webhook URLs are operator-configured outbound destinations; review
+  them like firewall rules (including loopback/link-local targets).
+- Audit trail is append-only JSONL (rotated at 10 MiB) plus an in-memory ring;
+  log ring and diagnostics bundle redact credential-like values. Diagnostics
+  omit tokens/webhook secrets but still contain addresses, SNI/DNS names and
+  evidence — treat them as sensitive operational data.
+- No remote shell/code execution or arbitrary path reads. File access is
+  limited to the configured config path, state directory backups (validated
+  names), and uploaded PCAP temp files.
+
+## Live Demo / workbench boundaries
+
+- Demo endpoints accept only a static scenario ID and numeric speed. They never
+  accept paths or uploads, use no external commands, and create private
+  monitor-only engines.
+- `axion demo` permits a public bind only for this demo-only runtime with
+  production controls denied; use a reverse proxy with TLS and rate limiting.
+- `axion inspect --serve` serves one capture read-only on loopback; it has no
+  capture socket, firewall access or outbound calls.
 
 ## Detection limits as security boundaries
 
@@ -83,22 +168,28 @@ Do not treat heuristic labels as cryptographic identification:
 ## Logging and privacy
 
 - Detection events include endpoints, ports, SNI/DNS names, evidence and rule
-  decision. Event history is in memory only unless the operator exports the API.
-- CLI/API access logs are minimal; Axion does not ship captured payloads to the
-  API or dashboard.
-- The dashboard displays flow/detection metadata, not payload bytes.
+  decision. Event history is in memory unless exported/exported or persisted in
+  alert state.
+- Axion does not ship captured payloads to the API/console; flows store
+  metadata, evidence and bounded handshake prefixes for classification, not a
+  replayable packet store.
+- Alert inbox/state and backups persist in the owner-only state directory
+  (`0700`). The sample systemd unit creates `/var/lib/axion` via
+  `StateDirectory=axion`.
 
 ## Reporting vulnerabilities
 
-Use the repository's GitHub Security Advisory feature rather than a public issue
-for memory-safety or privilege-escalation reports. Include a reproducer pcap if
-possible, the exact commit, configuration, kernel and privileges.
+Use the repository's GitHub Security Advisory feature (see root
+[SECURITY.md](../SECURITY.md)) rather than a public issue for memory-safety,
+auth bypass or privilege-escalation reports. Include a reproducer pcap if
+possible, the exact commit, configuration (redacted), kernel and privileges.
 
 ## Known hardening gaps
 
 - No seccomp/landlock profile in the sample systemd unit; add one for your
   environment after validating needed syscalls (AF_PACKET/netlink).
-- No TLS on the management API itself; terminate TLS in a local reverse proxy.
+- No TLS on the management API itself; terminate TLS in a local reverse proxy
+  and set `api.cookie_secure = true` plus `api.allowed_hosts`.
 - The classification code is not formally verified; fuzzing harnesses are a
   useful contribution.
 - NFQUEUE uses one verdict loop; sustained overload can increase latency and
@@ -106,3 +197,6 @@ possible, the exact commit, configuration, kernel and privileges.
 - Enforcement is per packet: early fragments/first payloads may be accepted
   before reassembly/classification completes. Strict fragment handling needs
   kernel-side defragmentation and explicit policy.
+- Console config editing requires `/etc/axion` writable by the service user;
+  the packaged unit leaves it read-only by default and documents the opt-in
+  `ReadWritePaths=/etc/axion` line.

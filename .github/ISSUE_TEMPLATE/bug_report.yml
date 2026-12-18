@@ -1,0 +1,55 @@
+name: Bug report
+description: Report incorrect behaviour, a crash, a regression or a documentation error.
+title: 'bug: '
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Do not include real secrets, production packet captures or personal traffic data.
+        Use the Security Advisory link for vulnerabilities.
+  - type: input
+    id: version
+    attributes:
+      label: Axion version / commit
+      placeholder: output of `axion --version` or git commit
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Capture / NFQUEUE enforcement
+        - Detection / parser / rules
+        - Operator console
+        - Management API / auth
+        - PCAP Lab / Demo Lab / inspect
+        - Config / packaging / CLI
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include expected vs observed behaviour and exact commands if possible.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS/kernel, arch, Rust/Node version, capture backend, browser if console-related. Redact secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: Minimal steps, config snippet (redacted), or synthetic fixture (see scripts/make-fixtures.py).
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / diagnostics
+      description: Redacted relevant output. Prefer the console's redacted diagnostics bundle or `axion doctor --json`.

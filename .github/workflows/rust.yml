@@ -31,7 +31,7 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Unit and integration tests
         run: cargo test --locked
-      - name: Embedded dashboard checks
+      - name: Embedded console checks
         run: node tests/web-ui.cjs
       - name: Console typecheck, unit tests and bundle reproducibility
         run: |

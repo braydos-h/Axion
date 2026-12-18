@@ -25,7 +25,7 @@ log_level = "info"
 [capture]
 backend = "auto"              # auto | af_packet | libpcap | none
 interface = "eth0"
-# pcap_file = "sample.pcap"   # start replays; inspect uses --pcap
+# pcap_file = "sample.pcap"   # start replays in monitor mode; inspect uses --pcap
 snaplen = 2048
 buffer_bytes = 8388608
 batch_size = 64
@@ -36,9 +36,11 @@ include_outgoing = true
 [api]
 enabled = true
 bind = "127.0.0.1:8787"
-# token = "change-me"         # AXION_API_TOKEN overrides
+# token = "change-me"         # AXION_API_TOKEN overrides; unset = read-only console
 allow_insecure_remote = false
 request_body_limit = 65536
+allowed_hosts = []            # extra Host values for cookie sessions/proxies
+cookie_secure = false         # Secure cookie when serving through TLS
 
 [telemetry]
 sample_interval_ms = 1000
@@ -81,6 +83,13 @@ Notes:
   backend).
 - `mode = "enforce"` with `pcap_file` is rejected; offline analysis is always
   monitor-only.
+- `api.token` is optional; without it the console/API are read-only (GET plus
+  validation/lint/simulation POSTs only). Non-loopback binds require a token
+  unless `allow_insecure_remote = true`.
+- `api.allowed_hosts` accepts additional `Host` header values (reverse-proxy
+  domains) for API/cookie requests; loopback and the bind IP are always allowed.
+- Alert rules, webhooks and the inbox live in the runtime state directory
+  (`alerts-state.json`), not in the TOML config.
 
 ## Actions
 
@@ -220,12 +229,21 @@ protocols = ["reality-suspected"]
 min_confidence = 0.2
 ```
 
-## Reload
+## Reload and console/API edits
 
-- `SIGHUP` or `POST /api/rules/reload` re-reads the same config path.
-- Validation/compilation errors return HTTP 400 and leave the old `Rules`
-  ArcSwap value untouched.
-- Reload covers `[[rules]]`, `[policy]`, `detection.enabled`,
-  `general.auto_block_confidence` and `general.monitor_confidence`. Runtime mode
-  switching is `POST /api/mode`; capture/API/telemetry changes require a restart.
+- `SIGHUP` or `POST /api/rules/reload` re-reads the same config path through
+  the runtime, validating and atomically swapping policy/rules/thresholds and
+  mode/dry-run. Validation/compilation errors return HTTP 400 and leave the old
+  policy untouched.
+- Console/API edits (`PUT /api/v1/config`, `PUT /api/v1/rules`,
+  `PUT /api/v1/policy`, individual rule CRUD, capture configure) validate and
+  compile first, check the optimistic policy version, back up the previous file
+  and write atomically. Invalid drafts keep the previous policy active; stale
+  concurrent edits return HTTP 409.
+- Reload/apply covers `[[rules]]`, `[policy]`, `detection.enabled`,
+  `general.auto_block_confidence`, `general.monitor_confidence`, `dry_run` and
+  `mode` (when supported by the active backend). Capture, firewall/queue, API,
+  telemetry sampling and engine-limit changes report as `restart_required`.
+- Legacy `POST /api/rules/reload`, `/api/mode`, `/api/dry-run` remain for
+  scripts and share the same auth/read-only rules.
 - `axion rules validate` performs the same compile without a daemon.

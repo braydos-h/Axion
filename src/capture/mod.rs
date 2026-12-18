@@ -157,6 +157,7 @@ pub struct CapturePipeline {
     source_name: String,
     capture_drops: Arc<AtomicU64>,
     finished: Arc<AtomicBool>,
+    last_error: Arc<Mutex<Option<String>>>,
 }
 
 impl CapturePipeline {
@@ -173,6 +174,7 @@ impl CapturePipeline {
         let running = Arc::new(AtomicBool::new(true));
         let capture_drops = Arc::new(AtomicU64::new(0));
         let finished = Arc::new(AtomicBool::new(false));
+        let last_error = Arc::new(Mutex::new(None));
         let (tx, rx) = bounded::<CapturedFrame>(queue_capacity);
 
         let mut workers = Vec::with_capacity(worker_count);
@@ -218,6 +220,7 @@ impl CapturePipeline {
         let capture_engine = Arc::clone(&engine);
         let capture_drops_thread = Arc::clone(&capture_drops);
         let capture_finished = Arc::clone(&finished);
+        let capture_last_error = Arc::clone(&last_error);
         let mut source = source;
         let capture_thread = std::thread::Builder::new()
             .name("axion-capture".to_string())
@@ -250,6 +253,7 @@ impl CapturePipeline {
                         }
                         Err(err) => {
                             tracing::error!(source = %source_name, error = %err, "capture read error");
+                            *capture_last_error.lock() = Some(err.to_string());
                             // A persistent permission/interface error should
                             // stop capture rather than spin.
                             break;
@@ -276,6 +280,7 @@ impl CapturePipeline {
             source_name,
             capture_drops,
             finished,
+            last_error,
         })
     }
 
@@ -304,6 +309,10 @@ impl CapturePipeline {
     /// True once a finite source (pcap file) or a failed live source ended.
     pub fn finished(&self) -> bool {
         self.finished.load(Ordering::Relaxed)
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().clone()
     }
 }
 

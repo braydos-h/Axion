@@ -1,0 +1,337 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { ArrowUpRight, Download, Filter, RefreshCw, Search } from '@lucide/svelte';
+  import { apiFetch } from '../lib/session.svelte';
+  import { status } from '../lib/status.svelte';
+  import { router } from '../lib/router.svelte';
+  import { downloadFile } from '../lib/api';
+  import { toasts } from '../lib/toasts.svelte';
+  import Drawer from '../lib/Drawer.svelte';
+  import EmptyState from '../lib/EmptyState.svelte';
+  import type { DetectionEvent, ListResponse } from '../lib/types';
+  import {
+    actionTone,
+    formatDateTime,
+    formatTime,
+    percent,
+    titleCase,
+  } from '../lib/format';
+
+  function fromQuery(query: Record<string, string>) {
+    return {
+      q: query.q ?? '',
+      action: query.action ?? '',
+      protocol: query.protocol ?? '',
+      category: query.category ?? '',
+      rule: query.rule ?? '',
+      min_confidence: query.min_confidence ?? '',
+      blocked: query.blocked ?? '',
+    };
+  }
+
+  let filters = $state(fromQuery(router.route.query));
+  let response = $state<ListResponse<DetectionEvent> | null>(null);
+  let loading = $state(true);
+  let error = $state<string | null>(null);
+  let lastKey = '';
+  let selectedId = $derived(router.route.query.event ? Number(router.route.query.event) : null);
+  let detailEvent = $state<DetectionEvent | null>(null);
+  let detailLoading = $state(false);
+  let detailError = $state<string | null>(null);
+
+  function paramsFrom(query: Record<string, string>): URLSearchParams {
+    const params = new URLSearchParams();
+    for (const key of ['q', 'action', 'protocol', 'category', 'rule', 'min_confidence', 'blocked']) {
+      if (query[key]) params.set(key, query[key]);
+    }
+    params.set('limit', query.limit ?? '200');
+    params.set('offset', query.offset ?? '0');
+    return params;
+  }
+
+  async function load(silent = false) {
+    if (!silent) loading = true;
+    try {
+      response = await apiFetch<ListResponse<DetectionEvent>>(`/api/v1/events?${paramsFrom(router.route.query).toString()}`);
+      error = null;
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Unable to load detections';
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    const query = router.route.query;
+    const key = JSON.stringify(query);
+    if (key === lastKey) return;
+    lastKey = key;
+    filters = fromQuery(query);
+    void load();
+  });
+
+  onMount(() => {
+    const timer = window.setInterval(() => {
+      if (!status.paused) void load(true);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  });
+
+  $effect(() => {
+    const id = selectedId;
+    detailEvent = null;
+    detailError = null;
+    if (!id) {
+      detailLoading = false;
+      return;
+    }
+    detailLoading = true;
+    let cancelled = false;
+    void apiFetch<{ event: DetectionEvent }>(`/api/v1/events/${id}`)
+      .then((detail) => {
+        if (!cancelled && selectedId === id) detailEvent = detail.event;
+      })
+      .catch((err) => {
+        if (!cancelled && selectedId === id) {
+          detailError = err instanceof Error ? err.message : 'Unable to load event detail';
+        }
+      })
+      .finally(() => {
+        if (!cancelled && selectedId === id) detailLoading = false;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  function rowKey(event: KeyboardEvent, run: () => void) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      run();
+    }
+  }
+
+  function apply(overrides: Record<string, string | number | undefined> = {}) {
+    const source = { ...filters, ...overrides };
+    const query: Record<string, string> = {};
+    for (const [key, value] of Object.entries(source)) {
+      if (value !== '' && value !== undefined && value !== null) query[key] = String(value);
+    }
+    router.navigate('detections', query, true);
+    lastKey = JSON.stringify(router.route.query);
+    void load();
+  }
+
+  function reset() {
+    filters = fromQuery({});
+    router.navigate('detections', {}, true);
+    lastKey = JSON.stringify(router.route.query);
+    void load();
+  }
+
+  function openEvent(id: number) {
+    router.setQuery({ event: id });
+  }
+
+  function closeEvent() {
+    router.setQuery({ event: undefined });
+  }
+
+  async function exportEvents(format: 'csv' | 'jsonl') {
+    const params = paramsFrom(router.route.query);
+    params.set('format', format);
+    params.delete('limit');
+    params.delete('offset');
+    try {
+      const result = await downloadFile(`/api/v1/export/events?${params.toString()}`, `axion-events.${format}`);
+      const exported = result.headers.get('x-axion-exported');
+      const total = result.headers.get('x-axion-total');
+      if (result.headers.get('x-axion-truncated') === 'true') {
+        toasts.warn(`Exported ${exported ?? 'the first 10,000'} of ${total ?? 'more'} matching events (export limit 10,000)`);
+      } else {
+        toasts.ok(`Exported ${exported ?? ''} detections as ${format.toUpperCase()}`.replace('  ', ' '));
+      }
+    } catch (err) {
+      toasts.error(err instanceof Error ? err.message : 'Export failed');
+    }
+  }
+
+  const items = $derived(response?.items ?? []);
+  const selected = $derived(
+    selectedId ? detailEvent ?? items.find((event) => event.id === selectedId) ?? null : null,
+  );
+  const total = $derived(response?.total ?? 0);
+  const offset = $derived(response?.offset ?? 0);
+  const limit = $derived(response?.limit ?? 200);
+  const protocolFacet = $derived(Object.keys(response?.facets.protocol ?? {}).sort());
+  const actionFacet = $derived(Object.keys(response?.facets.action ?? {}).sort());
+  const categoryFacet = $derived(Object.keys(response?.facets.category ?? {}).sort());
+  const ruleFacet = $derived(
+    Object.keys(response?.facets.rule ?? {}).sort(),
+  );
+
+  function page(delta: number) {
+    const query = { ...router.route.query };
+    const next = Math.max(0, Number(query.offset ?? 0) + delta * Number(query.limit ?? 200));
+    if (next === 0) delete query.offset;
+    else query.offset = String(next);
+    router.navigate('detections', query, true);
+  }
+
+  function openFlow(flowId: number) {
+    router.navigate('flows', { flow: flowId });
+  }
+</script>
+
+<div class="page-header">
+  <div>
+    <h2>Detections</h2>
+    <p>Every event carries the evidence and rule behind it. Confidence is a score over observed signals — not a threat label.</p>
+  </div>
+  <div class="page-actions">
+    <button class="btn" onclick={() => void load(true)}><RefreshCw size={14} /> Refresh</button>
+    <button class="btn" onclick={() => void exportEvents('csv')}><Download size={14} /> CSV</button>
+    <button class="btn" onclick={() => void exportEvents('jsonl')}><Download size={14} /> JSONL</button>
+  </div>
+</div>
+
+{#if error}
+  <div class="notice danger" style="margin-bottom: 14px"><span class="grow">{error}</span><button class="btn small" onclick={() => void load()}>Retry</button></div>
+{/if}
+
+<section class="panel">
+  <form class="toolbar" onsubmit={(event) => { event.preventDefault(); apply(); }}>
+    <div class="row grow" style="min-width: 220px">
+      <Search size={15} class="muted" />
+      <input class="input search" placeholder="Search host, SNI, DNS, evidence, rule…" bind:value={filters.q} aria-label="Search detections" />
+    </div>
+    <select class="select small" bind:value={filters.action} onchange={() => apply()} aria-label="Action">
+      <option value="">All actions</option>
+      {#each actionFacet as action}<option value={action}>{titleCase(action)}</option>{/each}
+      {#if filters.action && !actionFacet.includes(filters.action)}<option value={filters.action}>{filters.action}</option>{/if}
+    </select>
+    <select class="select small" bind:value={filters.protocol} onchange={() => apply()} aria-label="Protocol">
+      <option value="">All protocols</option>
+      {#each protocolFacet as protocol}<option value={protocol}>{protocol}</option>{/each}
+      {#if filters.protocol && !protocolFacet.includes(filters.protocol)}<option value={filters.protocol}>{filters.protocol}</option>{/if}
+    </select>
+    <select class="select small" bind:value={filters.category} onchange={() => apply()} aria-label="Category">
+      <option value="">All categories</option>
+      {#each categoryFacet as category}<option value={category}>{titleCase(category)}</option>{/each}
+      {#if filters.category && !categoryFacet.includes(filters.category)}<option value={filters.category}>{filters.category}</option>{/if}
+    </select>
+    <select class="select small" bind:value={filters.rule} onchange={() => apply()} aria-label="Matched rule">
+      <option value="">All rules</option>
+      {#each ruleFacet as rule}<option value={rule}>{rule}</option>{/each}
+      {#if filters.rule && !ruleFacet.includes(filters.rule)}<option value={filters.rule}>{filters.rule}</option>{/if}
+    </select>
+    <select class="select small" bind:value={filters.blocked} onchange={() => apply()} aria-label="Enforced">
+      <option value="">Any enforcement</option>
+      <option value="true">Enforced drop</option>
+      <option value="false">Not enforced</option>
+    </select>
+    <input class="input small" style="width: 120px" placeholder="Min conf. 0–1" bind:value={filters.min_confidence} aria-label="Minimum confidence" />
+    <button class="btn primary small" type="submit"><Filter size={13} /> Apply</button>
+    <button class="btn ghost small" type="button" onclick={reset}>Reset</button>
+  </form>
+
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr><th>Time</th><th>Flow</th><th>Findings</th><th>Evidence</th><th>Confidence</th><th>Action</th><th>Rule</th></tr>
+      </thead>
+      <tbody>
+        {#if loading && !response}
+          {#each Array(5) as _}<tr>{#each Array(7) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>{/each}
+        {:else if items.length === 0}
+          <tr><td colspan="7" class="empty-row">
+            <EmptyState
+              title={total === 0 ? 'No detections yet' : 'No detections match these filters'}
+              message={total === 0 ? 'Detections appear when the classifier scores a flow or a rule logs a decision. The Demo Lab is the fastest way to see this populate.' : 'Clear a filter or widen the confidence threshold.'}
+            />
+          </td></tr>
+        {:else}
+          {#each items as event (event.id)}
+            <tr
+              class="clickable {selectedId === event.id ? 'selected' : ''}"
+              tabindex="0"
+              role="link"
+              aria-label={`Open detection ${event.id}`}
+              onclick={() => openEvent(event.id)}
+              onkeydown={(keyEvent) => rowKey(keyEvent, () => openEvent(event.id))}
+            >
+              <td class="mono muted nowrap">{formatTime(event.ts_ms)}</td>
+              <td>
+                <div class="mono small">{event.src}:{event.src_port} → {event.dst}:{event.dst_port}</div>
+                <div class="muted small">flow #{event.flow_id} · {event.transport}</div>
+              </td>
+              <td>
+                {#each event.protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}
+                {#each event.categories.slice(0, 2) as category}<span class="pill heuristic">{category}</span>{/each}
+              </td>
+              <td style="max-width: 320px"><div class="truncate" title={event.evidence.join(' · ')}>{event.evidence[0] ?? '—'}</div></td>
+              <td class="num">{percent(event.confidence)}</td>
+              <td><span class="pill {event.action}">{event.action}</span>{#if event.blocked}<span class="badge danger" style="margin-left: 3px">enforced</span>{/if}</td>
+              <td class="mono small">{event.matched_rule ?? 'default'}</td>
+            </tr>
+          {/each}
+        {/if}
+      </tbody>
+    </table>
+  </div>
+  <div class="pagination">
+    <span>Showing {total === 0 ? 0 : offset + 1}–{Math.min(offset + limit, total)} of {total} events</span>
+    <div class="row">
+      <button class="btn small" disabled={offset === 0} onclick={() => page(-1)}>Previous</button>
+      <button class="btn small" disabled={offset + limit >= total} onclick={() => page(1)}>Next</button>
+    </div>
+  </div>
+</section>
+
+{#if selectedId}
+  <Drawer title={`Detection #${selectedId}`} subtitle={selected ? formatDateTime(selected.ts_ms) : 'Loading…'} onclose={closeEvent} width="wide">
+    {#if selected}
+      <div class="row wrap between">
+        <div class="row wrap">
+          <span class="pill {selected.action}" style="font-size: 12px; padding: 3px 9px">{titleCase(selected.action)}</span>
+          {#if selected.blocked}<span class="badge danger">enforced drop</span>{:else if ['drop', 'reject'].includes(selected.action)}<span class="badge warn">not enforced</span>{/if}
+          <span class="badge plain">{selected.mode}</span>
+        </div>
+        <button class="btn small" onclick={() => openFlow(selected.flow_id)}>Open flow trace <ArrowUpRight size={13} /></button>
+      </div>
+
+      <div class="section-title">Evidence</div>
+      <div class="stack tight">
+        {#each selected.evidence as item}
+          <div class="notice"><span class="mono small">›</span><span>{item}</span></div>
+        {/each}
+      </div>
+
+      <div class="section-title">Decision</div>
+      <div class="card">
+        <dl class="kv">
+          <dt>Action</dt><dd><span class="pill {selected.action}">{selected.action}</span></dd>
+          <dt>Matched rule</dt><dd class="mono">{selected.matched_rule ?? 'none (default)'}</dd>
+          <dt>Confidence</dt><dd class="mono">{percent(selected.confidence, 1)}</dd>
+          <dt>Direct proxy score</dt><dd class="mono">{selected.proxy_score.toFixed(2)}</dd>
+          <dt>Flow</dt><dd class="mono">{selected.src}:{selected.src_port} → {selected.dst}:{selected.dst_port}</dd>
+          <dt>Protocols</dt><dd>{#each selected.protocols as p}<span class="pill">{p}</span>{:else}<span class="muted">none</span>{/each}</dd>
+          <dt>Categories</dt><dd>{#each selected.categories as c}<span class="pill heuristic">{c}</span>{:else}<span class="muted">none</span>{/each}</dd>
+          {#if selected.sni}<dt>SNI</dt><dd class="mono">{selected.sni}</dd>{/if}
+          {#if selected.dns_names.length}<dt>DNS</dt><dd class="mono">{selected.dns_names.join(', ')}</dd>{/if}
+        </dl>
+      </div>
+
+      <div class="section-title">What this does not prove</div>
+      <ul class="stack tight small muted">
+        <li>The payload inside TLS/QUIC was not decrypted; findings come from observable metadata and decoded handshakes.</li>
+        <li>A heuristic category is scored evidence, not cryptographic proof of the application.</li>
+        <li>In monitor mode or dry-run, the action is a policy outcome and no packet was dropped.</li>
+      </ul>
+    {:else if detailLoading && !detailError}
+      <div class="stack"><div class="skeleton" style="height: 34px"></div><div class="skeleton" style="height: 140px"></div></div>
+    {:else}
+      <div class="notice info">{detailError ?? 'This event is no longer in the bounded recent buffer.'} <a href="#/detections" onclick={closeEvent}>Return to the inbox</a>.</div>
+    {/if}
+  </Drawer>
+{/if}

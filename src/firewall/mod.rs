@@ -37,6 +37,11 @@ pub fn spawn(
                 fail_open = queue.fail_open(),
                 "NFQUEUE enforcement loop started"
             );
+            let malformed_verdict = if queue.fail_open() {
+                Verdict::Accept
+            } else {
+                Verdict::Drop
+            };
             loop {
                 if worker_shutdown.load(Ordering::Relaxed) {
                     break;
@@ -48,28 +53,66 @@ pub fn spawn(
                         }
                         let mut verdicts = Vec::with_capacity(packets.len());
                         for packet in packets {
-                            let result = engine.process_l3_frame(&packet.payload, packet.timestamp);
-                            verdicts.push((
-                                packet.id,
-                                if result.blocked {
-                                    Verdict::Drop
-                                } else {
-                                    Verdict::Accept
-                                },
-                            ));
+                            match packet.payload {
+                                Some(payload) => {
+                                    let result =
+                                        engine.process_l3_frame(&payload, packet.timestamp);
+                                    verdicts.push((
+                                        packet.id,
+                                        if result.blocked {
+                                            Verdict::Drop
+                                        } else {
+                                            Verdict::Accept
+                                        },
+                                    ));
+                                }
+                                None => {
+                                    // Every packet with a recoveryable id gets a verdict.
+                                    // Otherwise an unparseable packet can sit until the
+                                    // kernel queue timeout or exhaust the queue.
+                                    engine.telemetry().metrics.record_enforcement_error();
+                                    engine
+                                        .telemetry()
+                                        .metrics
+                                        .record_verdict(matches!(malformed_verdict, Verdict::Drop));
+                                    verdicts.push((packet.id, malformed_verdict));
+                                }
+                            }
                         }
-                        if let Err(err) = queue.send_verdicts(&verdicts) {
-                            engine.telemetry().metrics.record_enforcement_error();
-                            tracing::error!(
-                                error = %err,
-                                queue = queue_num,
-                                "failed to send NFQUEUE verdicts"
-                            );
+                        let mut delivered = false;
+                        for attempt in 0..4 {
+                            match queue.send_verdicts(&verdicts) {
+                                Ok(()) => {
+                                    delivered = true;
+                                    break;
+                                }
+                                Err(err) => {
+                                    engine.telemetry().metrics.record_enforcement_error();
+                                    tracing::error!(
+                                        error = %err,
+                                        queue = queue_num,
+                                        attempt,
+                                        "failed to send NFQUEUE verdicts"
+                                    );
+                                    if attempt < 3 {
+                                        std::thread::sleep(Duration::from_millis(
+                                            10 * (attempt as u64 + 1),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        if !delivered {
+                            // The kernel owns these packets now; avoid a hot error
+                            // loop, but surface the failure instead of spinning.
                             std::thread::sleep(Duration::from_millis(50));
                         }
                     }
                     Err(err) => {
                         engine.telemetry().metrics.record_enforcement_error();
+                        if err.raw_os_error() == Some(libc::ENOBUFS) {
+                            engine.telemetry().metrics.record_queue_drop();
+                        }
                         tracing::error!(
                             error = %err,
                             queue = queue_num,

@@ -168,6 +168,12 @@ pub struct ApiConfig {
     pub token: Option<String>,
     pub allow_insecure_remote: bool,
     pub request_body_limit: usize,
+    /// Extra Host header values accepted for cookie-authenticated requests
+    /// (for example a reverse-proxy domain). Loopback and the bind IP are
+    /// always accepted.
+    pub allowed_hosts: Vec<String>,
+    /// Mark the session cookie Secure when the console is served through TLS.
+    pub cookie_secure: bool,
 }
 
 impl Default for ApiConfig {
@@ -180,6 +186,8 @@ impl Default for ApiConfig {
             token: None,
             allow_insecure_remote: false,
             request_body_limit: 64 * 1024,
+            allowed_hosts: Vec::new(),
+            cookie_secure: false,
         }
     }
 }
@@ -341,13 +349,21 @@ pub struct MatchConfig {
     pub min_duration_ms: Option<u64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ValidationIssue {
+    pub field: String,
+    pub message: String,
+}
+
 impl Config {
+    /// Parse a TOML string and apply environment overrides, validating the
+    /// effective configuration. Used for on-disk loading and API candidates.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("read config {}", path.display()))?;
         let mut cfg: Config =
             toml::from_str(&text).with_context(|| format!("parse config {}", path.display()))?;
-        cfg.apply_env();
+        cfg.apply_env()?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -357,21 +373,63 @@ impl Config {
             Self::load(path)
         } else {
             let mut cfg = Self::default();
-            cfg.apply_env();
+            cfg.apply_env()?;
             cfg.validate()?;
             Ok(cfg)
         }
     }
 
-    fn apply_env(&mut self) {
+    /// Parse a candidate TOML document without reading files or applying
+    /// process environment overrides.
+    pub fn from_toml(text: &str) -> Result<Self> {
+        let cfg: Config = toml::from_str(text).context("parse configuration")?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Validate an operator-supplied TOML document exactly as it would run,
+    /// including process environment overrides, and return every issue.
+    pub fn validate_toml(text: &str) -> std::result::Result<Self, Vec<ValidationIssue>> {
+        let mut cfg: Config = match toml::from_str(text) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                return Err(vec![ValidationIssue {
+                    field: "toml".to_string(),
+                    message: err.to_string(),
+                }]);
+            }
+        };
+        if let Err(err) = cfg.apply_env() {
+            return Err(vec![ValidationIssue {
+                field: "environment".to_string(),
+                message: format!("{err:#}"),
+            }]);
+        }
+        let issues = cfg.issues();
+        if issues.is_empty() {
+            Ok(cfg)
+        } else {
+            Err(issues)
+        }
+    }
+
+    /// Serialize the default configuration as a commented example is not
+    /// possible with serde; callers needing comments use `EXAMPLE_CONFIG`.
+    pub fn to_toml(&self) -> Result<String> {
+        toml::to_string_pretty(self).context("serialize configuration")
+    }
+
+    fn apply_env(&mut self) -> Result<()> {
         if let Ok(token) = std::env::var("AXION_API_TOKEN") {
             if !token.is_empty() {
                 self.api.token = Some(token);
             }
         }
         if let Ok(bind) = std::env::var("AXION_API_BIND") {
-            if let Ok(addr) = bind.parse() {
-                self.api.bind = addr;
+            if !bind.is_empty() {
+                self.api.bind = bind.parse().with_context(|| {
+                    format!("AXION_API_BIND is not a valid socket address: {bind:?}")
+                })?;
             }
         }
         if let Ok(iface) = std::env::var("AXION_INTERFACE") {
@@ -379,102 +437,260 @@ impl Config {
                 self.capture.interface = iface;
             }
         }
+        Ok(())
     }
 
-    pub fn validate(&self) -> Result<()> {
-        let mut errors = Vec::new();
+    pub fn issues(&self) -> Vec<ValidationIssue> {
+        fn push(
+            issues: &mut Vec<ValidationIssue>,
+            field: impl Into<String>,
+            message: impl Into<String>,
+        ) {
+            issues.push(ValidationIssue {
+                field: field.into(),
+                message: message.into(),
+            });
+        }
+        let mut issues = Vec::new();
         if !(0.0..=1.0).contains(&self.general.auto_block_confidence) {
-            errors.push("general.auto_block_confidence must be in [0, 1]".to_string());
+            push(
+                &mut issues,
+                "general.auto_block_confidence",
+                "must be in [0, 1]",
+            );
         }
         if !(0.0..=1.0).contains(&self.general.monitor_confidence) {
-            errors.push("general.monitor_confidence must be in [0, 1]".to_string());
+            push(
+                &mut issues,
+                "general.monitor_confidence",
+                "must be in [0, 1]",
+            );
         }
-        if self.general.max_flows < 16 {
-            errors.push("general.max_flows must be at least 16".to_string());
+        if self.general.max_flows < 16 || self.general.max_flows > 10_000_000 {
+            push(
+                &mut issues,
+                "general.max_flows",
+                "must be in [16, 10000000]",
+            );
+        }
+        if self.general.flow_idle_timeout_seconds < 1
+            || self.general.flow_idle_timeout_seconds > 7 * 86400
+        {
+            push(
+                &mut issues,
+                "general.flow_idle_timeout_seconds",
+                "must be in [1, 604800]",
+            );
+        }
+        if self.general.fragment_timeout_seconds < 1 || self.general.fragment_timeout_seconds > 3600
+        {
+            push(
+                &mut issues,
+                "general.fragment_timeout_seconds",
+                "must be in [1, 3600]",
+            );
         }
         if self.general.worker_threads > 256 {
-            errors.push("general.worker_threads must be <= 256".to_string());
+            push(&mut issues, "general.worker_threads", "must be <= 256");
         }
         if !(1024..=16 * 1024 * 1024).contains(&self.general.max_reassembly_bytes) {
-            errors.push("general.max_reassembly_bytes must be in [1024, 16777216]".to_string());
+            push(
+                &mut issues,
+                "general.max_reassembly_bytes",
+                "must be in [1024, 16777216]",
+            );
         }
-        if self.general.max_fragment_bytes < 65535 {
-            errors.push("general.max_fragment_bytes must be at least 65535".to_string());
+        if self.general.log_level.trim().is_empty()
+            || self.general.log_level.len() > 64
+            || self.general.log_level.chars().any(char::is_control)
+        {
+            push(
+                &mut issues,
+                "general.log_level",
+                "must be a non-empty tracing filter up to 64 printable characters",
+            );
         }
-        if self.general.max_fragment_sets < 1 {
-            errors.push("general.max_fragment_sets must be at least 1".to_string());
+        if self.general.max_fragment_bytes < 65535
+            || self.general.max_fragment_bytes > 1024 * 1024 * 1024
+        {
+            push(
+                &mut issues,
+                "general.max_fragment_bytes",
+                "must be in [65535, 1073741824]",
+            );
         }
-        if self.general.event_capacity < 16 {
-            errors.push("general.event_capacity must be at least 16".to_string());
+        if self.general.max_fragment_sets < 1 || self.general.max_fragment_sets > 1_000_000 {
+            push(
+                &mut issues,
+                "general.max_fragment_sets",
+                "must be in [1, 1000000]",
+            );
+        }
+        if self.general.event_capacity < 16 || self.general.event_capacity > 1_000_000 {
+            push(
+                &mut issues,
+                "general.event_capacity",
+                "must be in [16, 1000000]",
+            );
         }
         if self.capture.snaplen < 64 || self.capture.snaplen > 65535 {
-            errors.push("capture.snaplen must be in [64, 65535]".to_string());
+            push(&mut issues, "capture.snaplen", "must be in [64, 65535]");
+        }
+        if self.capture.buffer_bytes < 64 * 1024 || self.capture.buffer_bytes > 1024 * 1024 * 1024 {
+            push(
+                &mut issues,
+                "capture.buffer_bytes",
+                "must be in [65536, 1073741824]",
+            );
         }
         if self.capture.batch_size == 0 || self.capture.batch_size > 1024 {
-            errors.push("capture.batch_size must be in [1, 1024]".to_string());
+            push(&mut issues, "capture.batch_size", "must be in [1, 1024]");
         }
         if self.capture.queue_capacity < 64 || self.capture.queue_capacity > 1_000_000 {
-            errors.push("capture.queue_capacity must be in [64, 1000000]".to_string());
+            push(
+                &mut issues,
+                "capture.queue_capacity",
+                "must be in [64, 1000000]",
+            );
+        }
+        if self.capture.pcap_file.is_none()
+            && self.capture.backend != CaptureBackend::None
+            && self.capture.interface.trim().is_empty()
+        {
+            push(&mut issues, "capture.interface", "must not be empty");
         }
         if self.api.bind.port() == 0 {
-            errors.push("api.bind port must not be 0".to_string());
+            push(&mut issues, "api.bind", "port must not be 0");
         }
         if self.api.token.as_deref().is_some_and(str::is_empty) {
-            errors.push("api.token must not be empty when set".to_string());
+            push(&mut issues, "api.token", "must not be empty when set");
+        }
+        if let Some(token) = &self.api.token {
+            if token.len() > 1024 || token.chars().any(char::is_control) {
+                push(
+                    &mut issues,
+                    "api.token",
+                    "must be at most 1024 characters and contain no control characters",
+                );
+            }
+        }
+        for host in &self.api.allowed_hosts {
+            if host.trim().is_empty()
+                || host.len() > 255
+                || host
+                    .chars()
+                    .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '/')
+            {
+                push(
+                    &mut issues,
+                    "api.allowed_hosts",
+                    format!("invalid allowed host {host:?}"),
+                );
+            }
         }
         if !self.api.bind.ip().is_loopback()
             && self.api.token.as_deref().unwrap_or("").is_empty()
             && !self.api.allow_insecure_remote
         {
-            errors.push(
-                "api.bind is not loopback and api.token is empty; set a token or \
-                 api.allow_insecure_remote = true explicitly"
-                    .to_string(),
+            push(
+                &mut issues,
+                "api.token",
+                "api.bind is not loopback and api.token is empty; set a token or api.allow_insecure_remote = true explicitly",
             );
         }
-        if self.api.request_body_limit < 1024 {
-            errors.push("api.request_body_limit must be at least 1024".to_string());
+        if self.api.request_body_limit < 1024 || self.api.request_body_limit > 16 * 1024 * 1024 {
+            push(
+                &mut issues,
+                "api.request_body_limit",
+                "must be in [1024, 16777216]",
+            );
+        }
+        if self.telemetry.sample_interval_ms < 100 || self.telemetry.sample_interval_ms > 60_000 {
+            push(
+                &mut issues,
+                "telemetry.sample_interval_ms",
+                "must be in [100, 60000]",
+            );
+        }
+        if self.telemetry.history_seconds < 10 || self.telemetry.history_seconds > 86_400 {
+            push(
+                &mut issues,
+                "telemetry.history_seconds",
+                "must be in [10, 86400]",
+            );
         }
         if self.general.mode == Mode::Enforce && self.capture.pcap_file.is_some() {
-            errors.push("enforce mode cannot replay a pcap file".to_string());
+            push(
+                &mut issues,
+                "general.mode",
+                "enforce mode cannot replay a pcap file",
+            );
         }
         if self.firewall.reject_emulation != "drop" {
-            errors.push("firewall.reject_emulation currently only supports \"drop\"".to_string());
+            push(
+                &mut issues,
+                "firewall.reject_emulation",
+                "currently only supports \"drop\"",
+            );
         }
         if self.firewall.batch_size == 0 || self.firewall.batch_size > 1024 {
-            errors.push("firewall.batch_size must be in [1, 1024]".to_string());
+            push(&mut issues, "firewall.batch_size", "must be in [1, 1024]");
         }
-        for cidr in self
-            .policy
-            .allowlist_cidrs
-            .iter()
-            .chain(self.policy.blocklist_cidrs.iter())
-            .chain(self.firewall.bypass_cidrs.iter())
-        {
-            if let Err(err) = cidr.parse::<ipnet::IpNet>() {
-                errors.push(format!("invalid CIDR {cidr:?}: {err}"));
+        if self.firewall.queue_max_len < 1 || self.firewall.queue_max_len > 1_000_000 {
+            push(
+                &mut issues,
+                "firewall.queue_max_len",
+                "must be in [1, 1000000]",
+            );
+        }
+        for (field, cidrs) in [
+            ("policy.allowlist_cidrs", &self.policy.allowlist_cidrs),
+            ("policy.blocklist_cidrs", &self.policy.blocklist_cidrs),
+            ("firewall.bypass_cidrs", &self.firewall.bypass_cidrs),
+        ] {
+            for cidr in cidrs {
+                if let Err(err) = cidr.parse::<ipnet::IpNet>() {
+                    push(&mut issues, field, format!("invalid CIDR {cidr:?}: {err}"));
+                }
             }
         }
         let mut names = std::collections::HashSet::new();
-        for rule in &self.rules {
+        for (index, rule) in self.rules.iter().enumerate() {
+            let base = format!("rules[{index}]");
             if rule.name.trim().is_empty() {
-                errors.push("rule name must not be empty".to_string());
+                push(
+                    &mut issues,
+                    format!("{base}.name"),
+                    "rule name must not be empty",
+                );
+            } else if rule.name.len() > 128 || rule.name.chars().any(char::is_control) {
+                push(
+                    &mut issues,
+                    format!("{base}.name"),
+                    "rule name must be at most 128 characters and contain no control characters",
+                );
             }
             if !names.insert(rule.name.clone()) {
-                errors.push(format!("duplicate rule name {:?}", rule.name));
+                push(
+                    &mut issues,
+                    format!("{base}.name"),
+                    format!("duplicate rule name {:?}", rule.name),
+                );
             }
             if !(0.0..=1.0).contains(&rule.matcher.min_confidence) {
-                errors.push(format!(
-                    "rule {:?}: min_confidence must be in [0, 1]",
-                    rule.name
-                ));
+                push(
+                    &mut issues,
+                    format!("{base}.match.min_confidence"),
+                    "must be in [0, 1]",
+                );
             }
             if let Some(max) = rule.matcher.max_confidence {
                 if !(0.0..=1.0).contains(&max) || max < rule.matcher.min_confidence {
-                    errors.push(format!(
-                        "rule {:?}: max_confidence must be in [min_confidence, 1]",
-                        rule.name
-                    ));
+                    push(
+                        &mut issues,
+                        format!("{base}.match.max_confidence"),
+                        "must be in [min_confidence, 1]",
+                    );
                 }
             }
             for cidr in rule
@@ -484,23 +700,35 @@ impl Config {
                 .chain(rule.matcher.dst_cidrs.iter())
             {
                 if let Err(err) = cidr.parse::<ipnet::IpNet>() {
-                    errors.push(format!(
-                        "rule {:?}: invalid CIDR {cidr:?}: {err}",
-                        rule.name
-                    ));
+                    push(
+                        &mut issues,
+                        format!("{base}.match"),
+                        format!("invalid CIDR {cidr:?}: {err}"),
+                    );
                 }
             }
             for transport in &rule.matcher.transports {
                 if !matches!(transport.as_str(), "tcp" | "udp" | "icmp" | "icmpv6") {
-                    errors.push(format!(
-                        "rule {:?}: unsupported transport {transport:?}",
-                        rule.name
-                    ));
+                    push(
+                        &mut issues,
+                        format!("{base}.match.transports"),
+                        format!("unsupported transport {transport:?}"),
+                    );
                 }
             }
         }
-        if !errors.is_empty() {
-            anyhow::bail!("configuration is invalid:\n  - {}", errors.join("\n  - "));
+        issues
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let issues = self.issues();
+        if !issues.is_empty() {
+            let details = issues
+                .iter()
+                .map(|issue| format!("{}: {}", issue.field, issue.message))
+                .collect::<Vec<_>>()
+                .join("\n  - ");
+            anyhow::bail!("configuration is invalid:\n  - {details}");
         }
         Ok(())
     }

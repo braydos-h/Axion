@@ -16,7 +16,7 @@ fn af_packet_loopback_captures_udp() {
 
     let receiver = UdpSocket::bind("127.0.0.1:0").expect("bind receiver");
     receiver
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(Duration::from_millis(200)))
         .unwrap();
     let target = receiver.local_addr().unwrap();
     let mut config = Config::default();
@@ -46,7 +46,7 @@ fn af_packet_loopback_captures_udp() {
         let _ = receiver.recv_from(&mut buf);
     });
 
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + Duration::from_secs(6);
     let mut captured = 0usize;
     while Instant::now() < deadline && captured == 0 {
         let frames = source.next_batch(&pool, 8).expect("capture batch");
@@ -69,7 +69,7 @@ fn libpcap_loopback_captures_udp() {
 
     let receiver = UdpSocket::bind("127.0.0.1:0").expect("bind receiver");
     receiver
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(Duration::from_millis(200)))
         .unwrap();
     let target = receiver.local_addr().unwrap();
     let mut config = Config::default();
@@ -91,13 +91,18 @@ fn libpcap_loopback_captures_udp() {
     };
     let pool = BufferPool::new(32, 2048);
     let sender = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(100));
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-        sock.send_to(b"axion-libpcap-capture", target).unwrap();
         let mut buf = [0u8; 64];
-        let _ = receiver.recv_from(&mut buf);
+        // Send a short train rather than a single datagram so buffered
+        // capture implementations and slow CI runners cannot miss the probe.
+        for _ in 0..40 {
+            sock.send_to(b"axion-libpcap-capture", target).unwrap();
+            let _ = receiver.recv_from(&mut buf);
+            std::thread::sleep(Duration::from_millis(25));
+        }
     });
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + Duration::from_secs(6);
     let mut captured = 0usize;
     while Instant::now() < deadline && captured == 0 {
         captured = source

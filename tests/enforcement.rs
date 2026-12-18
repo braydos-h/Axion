@@ -127,7 +127,7 @@ fn nfqueue_allows_and_drops_real_tcp() {
     let script = format!(
         "add table inet {table}\n\
          add chain inet {table} output {{ type filter hook output priority 0; policy accept; }}\n\
-         add rule inet {table} output tcp dport {{ {allowed_port}, {blocked_port} }} queue num {queue_num}\n"
+         add rule inet {table} output tcp dport {{ {allowed_port}, {blocked_port} }} counter queue num {queue_num}\n"
     );
     let mut child = Command::new("nft")
         .arg("-f")
@@ -181,6 +181,19 @@ fn nfqueue_allows_and_drops_real_tcp() {
             snapshot.enforcement_errors,
             enforcement.is_running(),
         );
+        if let Ok(output) = Command::new("nft")
+            .args(["list", "table", "inet", &table])
+            .output()
+        {
+            eprintln!(
+                "nft table:\n{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        if let Ok(proc_text) = std::fs::read_to_string("/proc/net/netfilter/nfnetlink_queue") {
+            eprintln!("nfnetlink_queue proc:\n{proc_text}");
+        }
     }
     assert!(
         allowed_conn.is_ok(),

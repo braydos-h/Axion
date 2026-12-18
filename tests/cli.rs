@@ -449,6 +449,118 @@ fn demo_command_serves_isolated_playback_without_privileges() {
     assert_eq!(json["capture_source"], "demo:no-capture");
 }
 
+#[test]
+#[cfg(target_os = "linux")]
+fn inspect_serve_is_a_read_only_loopback_workbench() {
+    let port = free_port();
+    let dir = std::env::temp_dir().join(format!("axion-inspect-serve-{}-{port}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("axion.toml");
+    // Even when the loaded config has a token, the workbench explicitly clears
+    // it and serves a read-only console on loopback.
+    write_api_config(&config_path, port);
+    let pcap = fixture("proxy_socks5.pcap");
+
+    let mut child = ChildGuard(
+        Command::new(bin())
+            .arg("--config")
+            .arg(&config_path)
+            .arg("inspect")
+            .arg("--pcap")
+            .arg(&pcap)
+            .arg("--serve")
+            .arg("--bind")
+            .arg(format!("127.0.0.1:{port}"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn axion inspect --serve"),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut ready = false;
+    while Instant::now() < deadline {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            panic!("inspect --serve exited early with {status}");
+        }
+        if let Ok((status, _)) = try_http_request(port, "GET", "/api/health", None, None) {
+            if status == 200 {
+                ready = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(ready, "inspect workbench API did not become ready");
+
+    let (status, body) = http_request(port, "GET", "/api/v1/session", None, None);
+    assert_eq!(status, 200);
+    let session: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(session["authenticated"], false);
+    assert_eq!(session["read_only"], true);
+    assert_eq!(session["auth_required"], false);
+    assert_eq!(session["demo_enabled"], false);
+
+    let (status, body) = http_request(port, "GET", "/api/v1/overview", None, None);
+    assert_eq!(status, 200);
+    let overview: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(overview["mode"], "monitor");
+    assert_eq!(overview["can_enforce"], false);
+    assert_eq!(overview["recent_flows"][0]["detected_protocols"][0], "socks5");
+    assert_eq!(overview["recent_events"][0]["blocked"], false);
+
+    let (status, body) = http_request(
+        port,
+        "POST",
+        "/api/v1/enforcement/mode",
+        None,
+        Some(r#"{"mode":"enforce"}"#),
+    );
+    assert_eq!(status, 403, "workbench must reject mutations: {body}");
+    let error: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(error["code"], "read_only");
+
+    let (status, dashboard) = http_request(port, "GET", "/", None, None);
+    assert_eq!(status, 200);
+    assert!(dashboard.contains("Axion Console"));
+
+    let _ = unsafe {
+        libc::kill(child.0.id() as i32, libc::SIGTERM);
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.0.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            panic!("inspect workbench did not stop after SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn inspect_serve_rejects_non_loopback_bind() {
+    let pcap = fixture("proxy_socks5.pcap");
+    let output = run(&[
+        "inspect",
+        "--pcap",
+        pcap.to_str().unwrap(),
+        "--serve",
+        "--bind",
+        "0.0.0.0:8787",
+    ]);
+    assert!(
+        !output.status.success(),
+        "inspect --serve must refuse a non-loopback bind"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("only binds loopback"),
+        "unexpected stderr: {stderr}"
+    );
+}
+
 fn base_api_config(port: u16) -> String {
     format!(
         r#"

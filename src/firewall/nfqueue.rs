@@ -18,9 +18,13 @@ const NFQNL_MSG_CONFIG: u16 = 2;
 const NFQNL_CFG_CMD_BIND: u8 = 1;
 const NFQNL_CFG_CMD_UNBIND: u8 = 2;
 const NFQNL_COPY_PACKET: u8 = 2;
+// Attribute numbers are defined by the kernel UAPI
+// (include/uapi/linux/netfilter/nfnetlink_queue.h). Note that NFQA_HWADDR (9)
+// sits between NFQA_TIMESTAMP (4) and NFQA_PAYLOAD (10); using the wrong
+// number silently drops the packet payload on real queues.
 const NFQA_PACKET_HDR: u16 = 1;
-const NFQA_TIMESTAMP: u16 = 3;
-const NFQA_PAYLOAD: u16 = 9;
+const NFQA_TIMESTAMP: u16 = 4;
+const NFQA_PAYLOAD: u16 = 10;
 const NFQA_CFG_CMD: u16 = 1;
 const NFQA_CFG_PARAMS: u16 = 2;
 const NFQA_CFG_QUEUE_MAXLEN: u16 = 3;
@@ -551,5 +555,19 @@ mod tests {
     #[test]
     fn rejects_short_message() {
         assert!(parse_packet(&[0u8; 16]).is_none());
+    }
+
+    #[test]
+    fn kernel_attribute_numbers_match_uapi() {
+        // Guard against regressions in the ABI constants above. Values come
+        // from include/uapi/linux/netfilter/nfnetlink_queue.h.
+        assert_eq!(NFQA_PACKET_HDR, 1);
+        assert_eq!(NFQA_TIMESTAMP, 4);
+        assert_eq!(NFQA_PAYLOAD, 10);
+        assert_eq!(NFQA_CFG_CMD, 1);
+        assert_eq!(NFQA_CFG_PARAMS, 2);
+        assert_eq!(NFQA_CFG_QUEUE_MAXLEN, 3);
+        assert_eq!(NFQA_CFG_MASK, 4);
+        assert_eq!(NFQA_CFG_FLAGS, 5);
     }
 }

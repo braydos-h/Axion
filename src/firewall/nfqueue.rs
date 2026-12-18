@@ -23,6 +23,7 @@ const NFQNL_COPY_PACKET: u8 = 2;
 // sits between NFQA_TIMESTAMP (4) and NFQA_PAYLOAD (10); using the wrong
 // number silently drops the packet payload on real queues.
 const NFQA_PACKET_HDR: u16 = 1;
+const NFQA_VERDICT_HDR: u16 = 2;
 const NFQA_TIMESTAMP: u16 = 4;
 const NFQA_PAYLOAD: u16 = 10;
 const NFQA_CFG_CMD: u16 = 1;
@@ -360,23 +361,7 @@ impl NfQueue {
         let mut msg = Vec::with_capacity(verdicts.len() * 32);
         let seq = self.next_seq();
         for (id, verdict) in verdicts {
-            let start = msg.len();
-            msg.resize(start + 16, 0); // nlmsghdr
-            msg.extend_from_slice(&[libc::AF_UNSPEC as u8, 0]);
-            msg.extend_from_slice(&self.queue_num.to_be_bytes());
-            msg.extend_from_slice(&verdict.value().to_be_bytes());
-            msg.extend_from_slice(&id.to_be_bytes());
-            fill_nlmsg(
-                &mut msg[start..],
-                (NFNL_SUBSYS_QUEUE << 8) | NFQNL_MSG_VERDICT,
-                NLM_F_REQUEST,
-                seq,
-            );
-            let len = msg.len() - start;
-            let aligned = align4(len);
-            if aligned > len {
-                msg.resize(start + aligned, 0);
-            }
+            encode_verdict(&mut msg, self.queue_num, *id, *verdict, seq);
         }
         self.send_raw(&msg)
     }
@@ -484,6 +469,30 @@ fn align4(value: usize) -> usize {
     (value + 3) & !3
 }
 
+/// Append one NFQNL_MSG_VERDICT nlmsg:
+/// nlmsghdr (16) + nfgenmsg (4) + NFQA_VERDICT_HDR attr (4 + 8).
+fn encode_verdict(out: &mut Vec<u8>, queue_num: u16, id: u32, verdict: Verdict, seq: u32) {
+    let start = out.len();
+    out.resize(start + 16, 0); // nlmsghdr placeholder
+    out.extend_from_slice(&[libc::AF_UNSPEC as u8, 0]);
+    out.extend_from_slice(&queue_num.to_be_bytes());
+    let mut hdr = [0u8; 8];
+    hdr[..4].copy_from_slice(&verdict.value().to_be_bytes());
+    hdr[4..].copy_from_slice(&id.to_be_bytes());
+    put_attr(out, NFQA_VERDICT_HDR, &hdr);
+    fill_nlmsg(
+        &mut out[start..],
+        (NFNL_SUBSYS_QUEUE << 8) | NFQNL_MSG_VERDICT,
+        NLM_F_REQUEST,
+        seq,
+    );
+    let len = out.len() - start;
+    let aligned = align4(len);
+    if aligned > len {
+        out.resize(start + aligned, 0);
+    }
+}
+
 /// Parse and classify an NFQUEUE payload as a raw L3 packet. Exposed for tests.
 pub fn parse_queue_payload(payload: &[u8]) -> packet::ParseOutcome<'_> {
     packet::parse_l3(payload, None)
@@ -504,14 +513,29 @@ mod tests {
 
     #[test]
     fn builds_verdict_batch_shape() {
-        // Build one verdict message in the same layout used by send_verdicts.
-        let mut msg = vec![0u8; 16 + 4 + 8];
-        fill_nlmsg(&mut msg, 0x301, NLM_F_REQUEST, 7);
+        let mut msg = Vec::new();
+        encode_verdict(&mut msg, 65001, 42, Verdict::Accept, 7);
+        assert_eq!(msg.len(), 32);
         assert_eq!(&msg[0..4], &(msg.len() as u32).to_ne_bytes());
         assert_eq!(
             u16::from_ne_bytes(msg[4..6].try_into().unwrap()),
             (NFNL_SUBSYS_QUEUE << 8) | NFQNL_MSG_VERDICT
         );
+        assert_eq!(u32::from_ne_bytes(msg[8..12].try_into().unwrap()), 7);
+        // nfgenmsg at 16: family AF_UNSPEC, version 0, res_id queue number (be16).
+        assert_eq!(msg[16], libc::AF_UNSPEC as u8);
+        assert_eq!(u16::from_be_bytes(msg[18..20].try_into().unwrap()), 65001);
+        // NFQA_VERDICT_HDR attribute: len=12, type=2, verdict be32, id be32.
+        assert_eq!(u16::from_ne_bytes(msg[20..22].try_into().unwrap()), 12);
+        assert_eq!(
+            u16::from_ne_bytes(msg[22..24].try_into().unwrap()),
+            NFQA_VERDICT_HDR
+        );
+        assert_eq!(
+            u32::from_be_bytes(msg[24..28].try_into().unwrap()),
+            NF_ACCEPT
+        );
+        assert_eq!(u32::from_be_bytes(msg[28..32].try_into().unwrap()), 42);
     }
 
     #[test]
@@ -562,6 +586,7 @@ mod tests {
         // Guard against regressions in the ABI constants above. Values come
         // from include/uapi/linux/netfilter/nfnetlink_queue.h.
         assert_eq!(NFQA_PACKET_HDR, 1);
+        assert_eq!(NFQA_VERDICT_HDR, 2);
         assert_eq!(NFQA_TIMESTAMP, 4);
         assert_eq!(NFQA_PAYLOAD, 10);
         assert_eq!(NFQA_CFG_CMD, 1);

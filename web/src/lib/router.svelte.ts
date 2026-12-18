@@ -35,10 +35,12 @@ class Router {
     if (hash === this.hash) return;
     if (replace) {
       history.replaceState(null, '', hash);
-      this.hash = hash;
     } else {
       window.location.hash = hash;
     }
+    // Keep the reactive route in sync synchronously so callers can chain
+    // setQuery()/navigate() operations without waiting for hashchange.
+    this.hash = hash;
   }
 
   setQuery(updates: Record<string, string | number | null | undefined>, replace = true) {

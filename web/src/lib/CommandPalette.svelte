@@ -28,7 +28,11 @@
         icon: item.icon,
         run: () => router.navigate(item.id),
       })))
-      .filter((item) => !session.demoOnly || item.id === 'nav-demos' || item.id === 'nav-reference');
+      .filter((item) => {
+        if (session.demoOnly) return item.id === 'nav-demos' || item.id === 'nav-reference';
+        if (!session.demoEnabled && item.id === 'nav-demos') return false;
+        return true;
+      });
     const extra: Action[] = [
       {
         id: 'theme',
@@ -58,7 +62,10 @@
         label: 'Sign out of this session',
         hint: 'Account',
         icon: RefreshCw,
-        run: () => void session.logout(),
+        run: () => {
+          status.stop();
+          void session.logout().then(() => window.location.reload());
+        },
       });
     }
     const needle = query.trim().toLowerCase();
@@ -120,11 +127,15 @@
           bind:value={query}
           placeholder="Jump to a screen or run an action…"
           aria-label="Command palette search"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="command-palette-list"
+          aria-activedescendant={actions[selected] ? `palette-${actions[selected].id}` : undefined}
           oninput={() => (selected = 0)}
         />
         <span class="badge plain hide-sm"><Command size={11} /> K</span>
       </div>
-      <div class="palette-list" role="listbox" aria-label="Commands">
+      <div id="command-palette-list" class="palette-list" role="listbox" aria-label="Commands">
         {#if actions.length === 0}
           <div class="empty-state" style="padding: 24px">
             <p>No matching commands.</p>
@@ -133,6 +144,7 @@
         {#each actions as action, index (action.id)}
           {@const Icon = action.icon}
           <button
+            id={`palette-${action.id}`}
             class="palette-item {index === selected ? 'active' : ''}"
             role="option"
             aria-selected={index === selected}

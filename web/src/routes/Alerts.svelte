@@ -93,11 +93,36 @@
     clearSecret = false;
   }
 
-  async function load(silent = false) {
+  function formMatchesConfig(): boolean {
+    if (!payload) return true;
+    if (enabled !== payload.config.enabled) return false;
+    if (Number(defaultCooldown) !== payload.config.default_cooldown_seconds) return false;
+    if (rules.length !== payload.config.rules.length) return false;
+    for (let index = 0; index < rules.length; index++) {
+      if (JSON.stringify(rules[index]) !== JSON.stringify(editable(payload.config.rules[index]))) {
+        return false;
+      }
+    }
+    return (
+      !webhookUrl.trim() &&
+      !webhookSecret.trim() &&
+      !clearWebhook &&
+      !clearSecret
+    );
+  }
+
+  const formDirty = $derived(!formMatchesConfig());
+
+  async function load(silent = false, force = false) {
     if (!silent) loading = true;
     try {
       const data = await apiFetch<AlertsPayload>('/api/v1/alerts');
-      apply(data);
+      // Background refreshes must not wipe edits being typed into the form.
+      if (!formDirty || force) {
+        apply(data);
+      } else {
+        payload = data;
+      }
       error = null;
     } catch (err) {
       error = err instanceof Error ? err.message : 'Unable to load alerts';
@@ -159,7 +184,7 @@
       if (webhookSecret.trim()) body.webhook_secret = webhookSecret.trim();
       await apiFetch('/api/v1/alerts/config', { method: 'PUT', body: JSON.stringify(body) });
       toasts.ok('Alert configuration saved');
-      await load(true);
+      await load(true, true);
     } catch (err) {
       toasts.error(err instanceof Error ? err.message : 'Could not save alert configuration');
     } finally {
@@ -211,7 +236,7 @@
     <p>Route noteworthy detections to an in-app inbox and, only if you configure a destination, a signed webhook. No outbound network call happens otherwise.</p>
   </div>
   <div class="page-actions">
-    <button class="btn" onclick={() => void load()}><RefreshCw size={14} /> Refresh</button>
+    <button class="btn" onclick={() => void load(false, true)}><RefreshCw size={14} /> Refresh</button>
     <button class="btn" onclick={() => void sendTest()} disabled={!canManage || testing}>
       {#if testing}<span class="spinner"></span>{:else}<Send size={14} />{/if} Send test
     </button>
@@ -219,7 +244,7 @@
 </div>
 
 {#if error}
-  <div class="notice danger" style="margin-bottom: 14px"><span class="grow">{error}</span><button class="btn small" onclick={() => void load()}>Retry</button></div>
+  <div class="notice danger" style="margin-bottom: 14px"><span class="grow">{error}</span><button class="btn small" onclick={() => void load(false, true)}>Retry</button></div>
 {/if}
 {#if !canManage}
   <div class="notice info" style="margin-bottom: 14px"><TriangleAlert size={15} /><span>Alerts are read-only in this session. Unlock management to edit destinations, rules or acknowledgements.</span></div>
@@ -293,32 +318,32 @@
                 <input class="input small" style="width: 230px" bind:value={rule.name} aria-label="Alert rule name" disabled={!canManage} />
                 <span class="mono faint small">{rule.id}</span>
               </div>
-              <button class="btn ghost icon small" title="Remove alert rule" onclick={() => removeRule(rule.id)} disabled={!canManage}><Trash2 size={13} /></button>
+              <button class="btn ghost icon small" title="Remove alert rule" aria-label={`Remove alert rule ${rule.name}`} onclick={() => removeRule(rule.id)} disabled={!canManage}><Trash2 size={13} /></button>
             </div>
             <div class="form-grid mt-12">
               <div class="field">
                 <span class="label">Actions <span class="faint">(comma separated, empty = any)</span></span>
-                <input class="input mono small" bind:value={rule.actions} placeholder="drop, reject" disabled={!canManage} />
+                <input class="input mono small" bind:value={rule.actions} placeholder="drop, reject" aria-label={`${rule.name} actions`} disabled={!canManage} />
               </div>
               <div class="field">
                 <span class="label">Categories</span>
-                <input class="input mono small" bind:value={rule.categories} placeholder="proxy" disabled={!canManage} />
+                <input class="input mono small" bind:value={rule.categories} placeholder="proxy" aria-label={`${rule.name} categories`} disabled={!canManage} />
               </div>
               <div class="field">
                 <span class="label">Protocols</span>
-                <input class="input mono small" bind:value={rule.protocols} placeholder="socks5, http-connect" disabled={!canManage} />
+                <input class="input mono small" bind:value={rule.protocols} placeholder="socks5, http-connect" aria-label={`${rule.name} protocols`} disabled={!canManage} />
               </div>
               <div class="field">
                 <span class="label">Matched rule names</span>
-                <input class="input mono small" bind:value={rule.rule_names} placeholder="builtin:auto-block-proxy" disabled={!canManage} />
+                <input class="input mono small" bind:value={rule.rule_names} placeholder="builtin:auto-block-proxy" aria-label={`${rule.name} matched rule names`} disabled={!canManage} />
               </div>
               <div class="field">
                 <span class="label">Minimum confidence</span>
-                <input class="input small" type="number" min="0" max="1" step="0.01" bind:value={rule.min_confidence} disabled={!canManage} />
+                <input class="input small" type="number" min="0" max="1" step="0.01" bind:value={rule.min_confidence} aria-label={`${rule.name} minimum confidence`} disabled={!canManage} />
               </div>
               <div class="field">
                 <span class="label">Cooldown seconds <span class="faint">(blank = default)</span></span>
-                <input class="input small" type="number" min="0" max="86400" bind:value={rule.cooldown} placeholder={String(defaultCooldown)} disabled={!canManage} />
+                <input class="input small" type="number" min="0" max="86400" bind:value={rule.cooldown} placeholder={String(defaultCooldown)} aria-label={`${rule.name} cooldown seconds`} disabled={!canManage} />
               </div>
             </div>
           </div>

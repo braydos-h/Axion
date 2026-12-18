@@ -39,8 +39,8 @@
   let metric = $state<'bps' | 'pps'>('bps');
   let refreshedAt = $state(0);
 
-  async function load(silent = false) {
-    if (status.paused) return;
+  async function load(silent = false, manual = false) {
+    if (status.paused && !manual) return;
     if (!silent) loading = true;
     try {
       data = await apiFetch<StatusData>('/api/v1/overview');
@@ -54,8 +54,10 @@
   }
 
   onMount(() => {
-    void load();
-    const timer = window.setInterval(() => void load(true), 3000);
+    void load(false, true);
+    const timer = window.setInterval(() => {
+      if (!status.paused) void load(true);
+    }, 3000);
     return () => window.clearInterval(timer);
   });
 
@@ -81,11 +83,14 @@
     Object.entries(data?.flow_actions ?? {})
       .map(([action, count]) => ({ label: titleCase(action), value: count, action })),
   );
-  const evidenceScore = $derived.by(() => {
-    const m = metrics;
-    if (!m) return 0;
-    const total = m.allowed_packets + m.dropped_packets;
-    return total > 0 ? m.dropped_packets / total : 0;
+  const decisionCounts = $derived.by(() => {
+    let dropPath = 0;
+    let total = 0;
+    for (const [action, count] of Object.entries(data?.flow_actions ?? {})) {
+      total += count;
+      if (action === 'drop' || action === 'reject') dropPath += count;
+    }
+    return { dropPath, total, share: total > 0 ? dropPath / total : 0 };
   });
   const attention = $derived.by(() => {
     const items: { tone: 'warn' | 'danger' | 'info'; title: string; detail: string; link?: string }[] = [];
@@ -112,7 +117,7 @@
       items.push({
         tone: 'info',
         title: 'Configuration is read-only',
-        detail: 'Edits from Settings will be rejected until the config file is writable by the service.',
+        detail: 'Edits from System will be rejected until the config file is writable by the service.',
         link: 'system',
       });
     }
@@ -123,6 +128,13 @@
   function openFlow(id: number) {
     router.navigate('flows', { flow: id });
   }
+
+  function rowKey(event: KeyboardEvent, run: () => void) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      run();
+    }
+  }
 </script>
 
 <div class="page-header">
@@ -132,7 +144,7 @@
   </div>
   <div class="page-actions">
     <span class="muted small">Updated {refreshedAt ? formatTime(refreshedAt) : '—'}</span>
-    <button class="btn" type="button" onclick={() => void load()} disabled={loading}>
+    <button class="btn" type="button" onclick={() => void load(false, true)} disabled={loading}>
       <RefreshCw size={14} /> Refresh
     </button>
   </div>
@@ -142,7 +154,7 @@
   <div class="notice danger" style="margin-bottom: 14px">
     <TriangleAlert size={15} />
     <div class="grow">{error}</div>
-    <button class="btn small" onclick={() => void load()}>Retry</button>
+    <button class="btn small" onclick={() => void load(false, true)}>Retry</button>
   </div>
 {/if}
 
@@ -181,8 +193,8 @@
     </article>
     <article class="kpi-card">
       <div class="kpi-label"><Shield size={13} /> Decisions</div>
-      <div class="kpi-value">{percent(evidenceScore, 1)} <span class="muted" style="font-size: 13px">drop-path</span></div>
-      <div class="kpi-sub">{formatNumber(metrics?.dropped_packets)} drop-path · {formatNumber(metrics?.allowed_packets)} allow-path packets</div>
+      <div class="kpi-value">{percent(decisionCounts.share, 1)} <span class="muted" style="font-size: 13px">drop-path</span></div>
+      <div class="kpi-sub">{formatNumber(decisionCounts.dropPath)} drop-path · {formatNumber(decisionCounts.total)} retained flows</div>
     </article>
     <article class="kpi-card">
       <div class="kpi-label"><SlidersHorizontal size={13} /> Enforcement</div>
@@ -213,11 +225,13 @@
       </div>
       <div class="panel-body">
         <div class="grid three">
-          <div class="card">
-            <div class="kpi-label"><CirclePlay size={13} /> Learn with real data</div>
-            <p class="small muted mt-8">Replay embedded captures through the real parser, DPI and rule engine without touching the network.</p>
-            <a class="btn mt-12" href="#/demos">Open Demo Lab <ArrowUpRight size={13} /></a>
-          </div>
+          {#if data.demo_enabled}
+            <div class="card">
+              <div class="kpi-label"><CirclePlay size={13} /> Learn with real data</div>
+              <p class="small muted mt-8">Replay embedded captures through the real parser, DPI and rule engine without touching the network.</p>
+              <a class="btn mt-12" href="#/demos">Open Demo Lab <ArrowUpRight size={13} /></a>
+            </div>
+          {/if}
           <div class="card">
             <div class="kpi-label"><SlidersHorizontal size={13} /> Review policy</div>
             <p class="small muted mt-8">See which rules are compiled, their priorities and how auto-block thresholds interact.</p>
@@ -291,10 +305,17 @@
           <thead><tr><th>Time</th><th>Flow</th><th>Evidence</th><th>Action</th><th>Rule</th></tr></thead>
           <tbody>
             {#if (data.recent_events ?? []).length === 0}
-              <tr><td colspan="5" class="empty-row">No detections yet. Try the Demo Lab or wait for classified traffic.</td></tr>
+              <tr><td colspan="5" class="empty-row">{data.demo_enabled ? 'No detections yet. Try the Demo Lab or wait for classified traffic.' : 'No detections yet. Traffic appears here after capture starts.'}</td></tr>
             {:else}
               {#each data.recent_events ?? [] as event (event.id)}
-                <tr class="clickable" onclick={() => router.navigate('detections', { event: event.id })}>
+                <tr
+                  class="clickable"
+                  tabindex="0"
+                  role="link"
+                  aria-label={`Open detection ${event.id}`}
+                  onclick={() => router.navigate('detections', { event: event.id })}
+                  onkeydown={(keyEvent) => rowKey(keyEvent, () => router.navigate('detections', { event: event.id }))}
+                >
                   <td class="mono muted nowrap">{formatTime(event.ts_ms)}</td>
                   <td>
                     <div class="mono small">{event.src}:{event.src_port} → {event.dst}:{event.dst_port}</div>
@@ -333,11 +354,18 @@
         <tbody>
           {#if (data.recent_flows ?? []).length === 0}
             <tr><td colspan="7" class="empty-row">
-              <EmptyState title="No flows yet" message="Start passive capture or open the Demo Lab to see real parser output." />
+              <EmptyState title="No flows yet" message={data.demo_enabled ? 'Start passive capture or open the Demo Lab to see real parser output.' : 'Start passive capture or inspect a capture with PCAP Lab to see parser output.'} />
             </td></tr>
           {:else}
             {#each data.recent_flows ?? [] as flow (flow.id)}
-              <tr class="clickable" onclick={() => openFlow(flow.id)}>
+              <tr
+                class="clickable"
+                tabindex="0"
+                role="link"
+                aria-label={`Open flow ${flow.id}`}
+                onclick={() => openFlow(flow.id)}
+                onkeydown={(keyEvent) => rowKey(keyEvent, () => openFlow(flow.id))}
+              >
                 <td class="mono small">{flow.client}</td>
                 <td class="mono small">{flow.server}</td>
                 <td>{#each flow.detected_protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}</td>

@@ -51,6 +51,8 @@
   let selectedScenarioId = $state('');
   let viewedSessionId = $state<string | null>(null);
   let detail = $state<DemoSessionDetail | null>(null);
+  let detailError = $state<string | null>(null);
+  let detailRequest = 0;
   let speed = $state(1);
   let loading = $state(true);
   let busy = $state<string | null>(null);
@@ -60,15 +62,19 @@
   const selectedScenario = $derived(scenarios.find((scenario) => scenario.id === selectedScenarioId) ?? null);
   const viewedSession = $derived(sessions.find((session) => session.id === viewedSessionId) ?? null);
   const sessionForSelected = $derived(sessions.find((session) => session.scenario_id === selectedScenarioId) ?? null);
-  const atLimit = $derived(sessions.length >= maxSessions);
+  const activeSessions = $derived(sessions.filter((session) => session.state === 'playing' || session.state === 'paused').length);
+  const atLimit = $derived(activeSessions >= maxSessions);
   const playingCount = $derived(sessions.filter((session) => session.state === 'playing').length);
 
   function applySelectedScenario(id: string, switchSession: boolean) {
     selectedScenarioId = id;
     if (switchSession) {
       const match = sessions.find((session) => session.scenario_id === id);
+      if (match?.id !== viewedSessionId) {
+        detail = null;
+        detailError = null;
+      }
       viewedSessionId = match?.id ?? null;
-      if (!match) detail = null;
     }
     router.setQuery({ scenario: id });
   }
@@ -106,10 +112,18 @@
 
   async function loadDetail() {
     if (!viewedSessionId) return;
+    const target = viewedSessionId;
+    const request = ++detailRequest;
     try {
-      detail = await apiFetch<DemoSessionDetail>(`/api/demo/sessions/${viewedSessionId}`);
-    } catch {
-      // session may have expired; the next list poll will reconcile
+      const data = await apiFetch<DemoSessionDetail>(`/api/demo/sessions/${target}`);
+      if (request === detailRequest && viewedSessionId === target) {
+        detail = data;
+        detailError = null;
+      }
+    } catch (err) {
+      if (request === detailRequest && viewedSessionId === target) {
+        detailError = err instanceof Error ? err.message : 'Unable to load session detail';
+      }
     }
   }
 
@@ -177,6 +191,10 @@
   }
 
   function viewSession(session: DemoSessionSummary) {
+    if (viewedSessionId !== session.id) {
+      detail = null;
+      detailError = null;
+    }
     viewedSessionId = session.id;
     selectedScenarioId = session.scenario_id;
     void loadDetail();
@@ -185,6 +203,22 @@
   function selectScenario(id: string) {
     applySelectedScenario(id, true);
     if (viewedSessionId) void loadDetail();
+  }
+
+  async function applySpeedToSession() {
+    const target = viewedSessionId ?? sessionForSelected?.id;
+    if (!target || !viewedSession || !['playing', 'paused'].includes(viewedSession.state)) return;
+    try {
+      const updated = await apiFetch<DemoSessionDetail>(`/api/demo/sessions/${target}/speed`, {
+        method: 'POST',
+        body: JSON.stringify({ speed }),
+      });
+      if (viewedSessionId === target) detail = updated;
+      await loadSessions();
+      toasts.ok(`Playback speed set to ${speed}×`);
+    } catch (err) {
+      toasts.error(err instanceof Error ? err.message : 'Could not change speed');
+    }
   }
 
   const canStart = $derived(!!selectedScenario && !atLimit && busy === null);
@@ -229,7 +263,7 @@
         <h3>Choose a demonstration</h3>
         <div class="sub">Seven scenarios share the same real analysis pipeline. Pick one, then start playback.</div>
       </div>
-      <span class="muted small">{sessions.length}/{maxSessions} sessions · {playingCount} playing</span>
+      <span class="muted small">{activeSessions}/{maxSessions} active slots · {playingCount} playing</span>
     </div>
     <div class="panel-body">
       <div class="scenario-grid">
@@ -274,14 +308,14 @@
         {#if selectedScenario}
           <div class="row wrap">
             <label class="label" for="demo-speed">Speed</label>
-            <select id="demo-speed" class="select small" style="width: 90px" bind:value={speed} disabled={busy !== null}>
+            <select id="demo-speed" class="select small" style="width: 90px" bind:value={speed} onchange={() => void applySpeedToSession()} disabled={busy !== null}>
               <option value={0.5}>0.5×</option>
               <option value={1}>1×</option>
               <option value={2}>2×</option>
               <option value={4}>4×</option>
               <option value={8}>8×</option>
             </select>
-            <button class="btn primary" onclick={() => void startDemo()} disabled={!canStart || viewedSession?.state === 'playing'} title={viewedSession?.state === 'playing' ? 'Pause or stop the current session before starting another' : atLimit ? 'Session limit reached — stop an existing session' : ''}>
+            <button class="btn primary" onclick={() => void startDemo()} disabled={!canStart || viewedSession?.state === 'playing'} title={viewedSession?.state === 'playing' ? 'Pause or stop the current session before starting another' : atLimit ? 'All session slots are active — stop or wait for a session to finish' : ''}>
               {#if busy === 'start'}<span class="spinner"></span>{:else}<CirclePlay size={15} />{/if}
               {sessionForSelected ? 'Start new session' : 'Start demo'}
             </button>
@@ -296,8 +330,11 @@
             {/if}
           </div>
         {/if}
-        {#if atLimit && !viewedSession}
-          <div class="notice warn small">Session limit ({maxSessions}) reached. Stop a session chip below to start another.</div>
+        {#if atLimit}
+          <div class="notice warn small">All {maxSessions} active session slots are in use. Stop or complete a session to start another.</div>
+        {/if}
+        {#if detailError}
+          <div class="notice danger small"><TriangleAlert size={14} /><span>{detailError}</span></div>
         {/if}
 
         <div>

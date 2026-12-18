@@ -34,6 +34,7 @@ impl AuditLog {
     pub fn new(state_dir: Option<&Path>, capacity: usize) -> Arc<Self> {
         let file = state_dir.and_then(|dir| {
             let path = dir.join("audit.jsonl");
+            rotate_if_large(&path);
             match open_private_append(&path) {
                 Ok(file) => Some(Mutex::new(file)),
                 Err(err) => {
@@ -101,6 +102,22 @@ impl AuditLog {
     }
 }
 
+const MAX_AUDIT_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+fn rotate_if_large(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.file_type().is_file() || meta.len() <= MAX_AUDIT_FILE_BYTES {
+        return;
+    }
+    let rotated = path.with_extension("jsonl.1");
+    let _ = std::fs::remove_file(&rotated);
+    if std::fs::rename(path, rotated).is_err() {
+        tracing::warn!(path = %path.display(), "could not rotate audit log");
+    }
+}
+
 fn open_private_append(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).append(true);
@@ -108,8 +125,17 @@ fn open_private_append(path: &Path) -> std::io::Result<File> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
+        // Refuse to follow a symlink placed at the audit log path.
+        options.custom_flags(libc::O_NOFOLLOW);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "audit log path is not a regular file",
+        ));
+    }
+    Ok(file)
 }
 
 fn now_ms() -> u64 {

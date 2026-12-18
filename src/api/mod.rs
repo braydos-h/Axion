@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Result;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -386,17 +386,36 @@ async fn rules(State(state): State<ApiState>) -> impl IntoResponse {
     })
 }
 
-async fn reload_rules(State(state): State<ApiState>) -> Result<Json<serde_json::Value>, ApiError> {
-    let store = Arc::clone(state.engine.rules());
-    let result = tokio::task::spawn_blocking(move || store.reload()).await;
-    match result {
-        Ok(Ok(count)) => {
-            tracing::info!(rules = count, "rules hot-reloaded through API");
-            Ok(Json(json!({"reloaded": true, "rules": count})))
+async fn reload_rules(
+    State(state): State<ApiState>,
+    Extension(auth): Extension<AuthInfo>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let result = if let Some(runtime) = state.runtime.clone() {
+        let runtime_for_task = Arc::clone(&runtime);
+        let outcome =
+            tokio::task::spawn_blocking(move || runtime_for_task.reload_policy_from_disk())
+                .await
+                .map_err(|err| ApiError::internal(format!("reload task failed: {err}")))?;
+        if let Ok(count) = &outcome {
+            runtime.audit.record(
+                &auth.actor,
+                "rules.reload",
+                "config",
+                format!("reloaded policy from disk ({count} rules)"),
+                "ok",
+                auth.remote.clone(),
+            );
         }
-        Ok(Err(err)) => Err(ApiError::bad_request(format!("{err:#}"))),
-        Err(err) => Err(ApiError::internal(format!("reload task failed: {err}"))),
-    }
+        outcome.map_err(|err| ApiError::bad_request(format!("{err:#}")))?
+    } else {
+        let store = Arc::clone(state.engine.rules());
+        tokio::task::spawn_blocking(move || store.reload())
+            .await
+            .map_err(|err| ApiError::internal(format!("reload task failed: {err}")))?
+            .map_err(|err| ApiError::bad_request(format!("{err:#}")))?
+    };
+    tracing::info!(rules = result, "rules hot-reloaded through API");
+    Ok(Json(json!({"reloaded": true, "rules": result})))
 }
 
 #[derive(Deserialize)]
@@ -406,6 +425,7 @@ struct ModeRequest {
 
 async fn set_mode(
     State(state): State<ApiState>,
+    Extension(auth): Extension<AuthInfo>,
     Json(request): Json<ModeRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mode = match request.mode.to_ascii_lowercase().as_str() {
@@ -413,11 +433,22 @@ async fn set_mode(
         "enforce" => crate::config::Mode::Enforce,
         other => return Err(ApiError::bad_request(format!("unknown mode {other:?}"))),
     };
+    let before = state.engine.mode();
     state.engine.set_mode(mode).map_err(|err| {
         ApiError::conflict(format!(
             "{err}; start with --inline (NFQUEUE) to enable runtime enforcement"
         ))
     })?;
+    if let Some(runtime) = &state.runtime {
+        runtime.audit.record(
+            &auth.actor,
+            "enforcement.mode",
+            "mode",
+            format!("mode changed from {before} to {mode}"),
+            "ok",
+            auth.remote.clone(),
+        );
+    }
     tracing::warn!(mode = %mode, "enforcement mode changed through API");
     Ok(Json(json!({
         "mode": mode.to_string(),
@@ -432,9 +463,21 @@ struct DryRunRequest {
 
 async fn set_dry_run(
     State(state): State<ApiState>,
+    Extension(auth): Extension<AuthInfo>,
     Json(request): Json<DryRunRequest>,
 ) -> impl IntoResponse {
+    let before = state.engine.dry_run();
     state.engine.set_dry_run(request.enabled);
+    if let Some(runtime) = &state.runtime {
+        runtime.audit.record(
+            &auth.actor,
+            "enforcement.dry_run",
+            "dry_run",
+            format!("dry-run changed from {before} to {}", request.enabled),
+            "ok",
+            auth.remote.clone(),
+        );
+    }
     tracing::warn!(dry_run = request.enabled, "dry-run changed through API");
     Json(json!({
         "dry_run": state.engine.dry_run(),
@@ -722,6 +765,22 @@ async fn auth_middleware(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0.ip().to_string());
     let headers = request.headers().clone();
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
+    // Reject foreign Host values on every data/control route, including
+    // anonymous GETs in read-only mode, to block browser DNS rebinding.
+    if !host_is_allowed(
+        host,
+        state.auth_config.bind,
+        &state.auth_config.allowed_hosts,
+    ) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "Host header is not allowed for the management API",
+            "bad_host",
+        );
+    }
     let resolved = resolve_auth(&state, &headers, remote.clone());
     if state.token.is_some() && resolved.is_none() {
         return error_response(
@@ -742,7 +801,11 @@ async fn auth_middleware(
     }
 
     let safe = is_safe_method(&method);
-    if state.token.is_none() && !safe && !path.starts_with("/api/demo/") {
+    if state.token.is_none()
+        && !safe
+        && !path.starts_with("/api/demo/")
+        && !is_read_only_post(&path)
+    {
         return error_response(
             StatusCode::FORBIDDEN,
             "management API is read-only: configure api.token to enable changes",
@@ -750,9 +813,6 @@ async fn auth_middleware(
         );
     }
 
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok());
     let origin = headers
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok());
@@ -766,17 +826,6 @@ async fn auth_middleware(
 
     if let Some(resolved) = &resolved {
         if resolved.via_cookie && !safe {
-            if !host_is_allowed(
-                host,
-                state.auth_config.bind,
-                &state.auth_config.allowed_hosts,
-            ) {
-                return error_response(
-                    StatusCode::FORBIDDEN,
-                    "Host header is not allowed for cookie-authenticated management requests",
-                    "bad_host",
-                );
-            }
             let supplied = headers
                 .get("x-axion-csrf")
                 .and_then(|value| value.to_str().ok())
@@ -806,6 +855,15 @@ fn demo_only_mutation(method: &Method, path: &str) -> bool {
         return false;
     }
     !path.starts_with("/api/demo/")
+}
+
+/// POST endpoints that only validate or simulate and never mutate runtime or
+/// on-disk state. They remain available in tokenless read-only mode.
+fn is_read_only_post(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/v1/config/validate" | "/api/v1/rules/lint" | "/api/v1/rules/simulate"
+    )
 }
 
 fn error_response(status: StatusCode, message: &str, code: &str) -> Response {
@@ -1545,6 +1603,74 @@ mod tests {
         assert_eq!(json["demo_only"], true);
         assert_eq!(json["demo_enabled"], true);
         assert_eq!(json["enforcement_active"], false);
+    }
+
+    #[tokio::test]
+    async fn foreign_host_headers_are_rejected_for_api_reads() {
+        let app = router(state(None), 4096);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/status")
+                    .header("host", "attacker.example:8787")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let json = body_json(response).await;
+        assert_eq!(json["code"], "bad_host");
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/status")
+                    .header("host", "127.0.0.1:8787")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn read_only_allows_validation_and_simulation_posts_only() {
+        let mut api_state = state(None);
+        let runtime = crate::runtime::Runtime::new(
+            Arc::clone(&api_state.engine),
+            "test.toml".into(),
+            None,
+            Arc::new(crate::logbuf::LogBuffer::new(64)),
+        )
+        .unwrap();
+        api_state.runtime = Some(runtime);
+        let app = router(api_state, 4096);
+
+        let response = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/config/validate",
+                r#"{"raw":"[general]\nmode = \"monitor\"\n"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = body_json(response).await;
+        assert_eq!(json["valid"], true);
+
+        let response = app
+            .oneshot(post_json(
+                "/api/v1/enforcement/mode",
+                r#"{"mode":"monitor"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let json = body_json(response).await;
+        assert_eq!(json["code"], "read_only");
     }
 
     #[tokio::test]

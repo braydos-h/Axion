@@ -74,7 +74,7 @@
   let loading = $state(true);
   let error = $state<string | null>(null);
   let busy = $state<string | null>(null);
-  let confirm = $state<'enforce' | 'disarm' | 'stop-enforcement' | null>(null);
+  let confirm = $state<'enforce' | 'disarm' | 'stop-enforcement' | 'dry-run-off' | null>(null);
   let selectedInterface = $state('');
   let selectedBackend = $state('auto');
   let selectionInitialized = $state(false);
@@ -134,11 +134,24 @@
 
   function toggleDryRun() {
     if (!enforcement) return;
+    if (enforcement.state.dry_run && enforcement.state.mode === 'enforce') {
+      // Turning dry-run off while mode is already enforce arms packet drops.
+      confirm = 'dry-run-off';
+      return;
+    }
     const enabled = !enforcement.state.dry_run;
     return run(
       'dry-run',
       () => apiFetch('/api/v1/enforcement/dry-run', { method: 'POST', body: JSON.stringify({ enabled }) }),
       enabled ? 'Dry-run enabled: policy evaluated, packets accepted' : 'Dry-run disabled',
+    );
+  }
+
+  function disarmDryRun() {
+    return run(
+      'dry-run',
+      () => apiFetch('/api/v1/enforcement/dry-run', { method: 'POST', body: JSON.stringify({ enabled: false }) }),
+      'Dry-run disabled: enforcement is now active',
     );
   }
 
@@ -182,6 +195,8 @@
       );
     } else if (action === 'stop-enforcement') {
       await run('stop-enf', () => apiFetch('/api/v1/enforcement/stop', { method: 'POST' }), 'NFQUEUE enforcement stopped');
+    } else if (action === 'dry-run-off') {
+      await disarmDryRun();
     }
   }
 
@@ -397,7 +412,7 @@
             Bind Axion to a queue installed by nftables, for example:
             <div class="row mt-8">
               <code class="code-inline wrap-any">{nftExample}</code>
-              <button class="btn small ghost" onclick={() => void copyText(nftExample, 'nftables rule')}><Copy size={12} /></button>
+              <button class="btn small ghost" aria-label="Copy nftables rule" title="Copy nftables rule" onclick={() => void copyText(nftExample, 'nftables rule')}><Copy size={12} /></button>
             </div>
             <div class="mt-8">Use <span class="code-inline">scripts/install-nfqueue.sh</span> for fail-open/fail-closed setup and management bypasses.</div>
           </div>
@@ -508,6 +523,33 @@
       <div class="row between">
         <button class="btn" onclick={() => (confirm = null)} disabled={!!busy}>Cancel</button>
         <button class="btn danger" onclick={() => void confirmAction()} disabled={!!busy}>Stop and return to monitor</button>
+      </div>
+    </div>
+  </Modal>
+{/if}
+
+{#if confirm === 'dry-run-off' && enforcement && impact}
+  <Modal title="Disable dry-run and start dropping?" onclose={() => (confirm = null)}>
+    <div class="stack">
+      <div class="notice danger">
+        <TriangleAlert size={15} />
+        <div>
+          <strong>Enforcement is already in enforce mode.</strong> Turning dry-run off immediately makes blocking rules drop packets on the attached NFQUEUE {enforcement.state.queue_num}. Inline verdicts are per packet; early packets or fragments may already have passed.
+        </div>
+      </div>
+      <div class="card">
+        <dl class="kv">
+          <dt>Current mode</dt><dd>{titleCase(enforcement.state.mode)}</dd>
+          <dt>Dry-run</dt><dd>on — packets are still accepted</dd>
+          <dt>Observed impact</dt><dd>{impact.would_drop} of {impact.sampled_flows} retained flows evaluate to blocking actions</dd>
+        </dl>
+      </div>
+      <p class="muted small">Confirm your nftables rules bypass SSH and the console port before arming drops. Emergency disarm returns to monitor + dry-run at any time.</p>
+      <div class="row between">
+        <button class="btn" onclick={() => (confirm = null)} disabled={!!busy}>Cancel</button>
+        <button class="btn danger" onclick={() => void confirmAction()} disabled={!!busy}>
+          {#if busy}<span class="spinner"></span>{/if} Disable dry-run and arm enforcement
+        </button>
       </div>
     </div>
   </Modal>

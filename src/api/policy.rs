@@ -1,6 +1,7 @@
 //! Configuration and policy endpoints: validated writes, rule CRUD, backups,
 //! catalog and draft-policy simulation.
 
+use anyhow::Context;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ use crate::flow::FlowSnapshot;
 use crate::rules::{Decision, RuleStatView, Rules};
 use crate::runtime::{ConfigApplyError, Runtime};
 
-use super::query::rule_context_from_flow;
+use super::query::select_rule_context;
 use super::{ApiError, ApiState, AuthInfo};
 
 const REDACTED: &str = "__AXION_REDACTED__";
@@ -63,47 +64,95 @@ pub(crate) fn map_apply_error(err: ConfigApplyError) -> ApiError {
         ConfigApplyError::ReadOnly => ApiError::forbidden(
             "the configuration file is not writable by this process; console edits are read-only",
         ),
+        ConfigApplyError::BadRequest(message) => ApiError::bad_request(message),
         ConfigApplyError::Io(message) => ApiError::internal(message),
         ConfigApplyError::Runtime(message) => ApiError::internal(message),
     }
 }
 
-fn redact_config_text(raw: &str) -> String {
-    match raw.parse::<DocumentMut>() {
-        Ok(mut doc) => {
-            if let Some(api) = doc.get_mut("api").and_then(Item::as_table_mut) {
-                if api.get("token").is_some() {
-                    api["token"] = toml_edit::value(REDACTED);
-                }
+fn redact_config_text(raw: &str) -> anyhow::Result<String> {
+    let mut doc = raw
+        .parse::<DocumentMut>()
+        .context("parse configuration file for redaction")?;
+    let Some(api) = doc.get_mut("api") else {
+        return Ok(doc.to_string());
+    };
+    match api {
+        Item::Table(table) => {
+            if table.get("token").is_some() {
+                table["token"] = toml_edit::value(REDACTED);
             }
-            doc.to_string()
         }
-        Err(_) => raw.to_string(),
+        Item::Value(toml_edit::Value::InlineTable(table)) if table.get("token").is_some() => {
+            table.insert("token", toml_edit::Value::from(REDACTED));
+        }
+        _ => {}
+    }
+    Ok(doc.to_string())
+}
+
+fn file_token_in_doc(doc: &DocumentMut) -> Option<String> {
+    let api = doc.get("api")?;
+    match api {
+        Item::Table(table) => table
+            .get("token")
+            .and_then(Item::as_str)
+            .map(str::to_string),
+        Item::Value(toml_edit::Value::InlineTable(table)) => table
+            .get("token")
+            .and_then(toml_edit::Value::as_str)
+            .map(str::to_string),
+        _ => None,
     }
 }
 
-fn unredact_config_text(raw: &str, current_token: Option<&str>) -> String {
-    match raw.parse::<DocumentMut>() {
-        Ok(mut doc) => {
-            if let Some(api) = doc.get_mut("api").and_then(Item::as_table_mut) {
-                if api.get("token").and_then(Item::as_str) == Some(REDACTED) {
-                    match current_token {
-                        Some(token) => api["token"] = toml_edit::value(token),
-                        None => {
-                            api.remove("token");
-                        }
+/// Token stored in the config file itself (ignoring environment overrides).
+fn file_config_token(runtime: &Runtime) -> Option<String> {
+    std::fs::read_to_string(&runtime.config_path)
+        .ok()
+        .and_then(|raw| raw.parse::<DocumentMut>().ok())
+        .and_then(|doc| file_token_in_doc(&doc))
+}
+
+fn unredact_config_text(raw: &str, file_token: Option<&str>) -> String {
+    let Ok(mut doc) = raw.parse::<DocumentMut>() else {
+        return raw.to_string();
+    };
+    let Some(api) = doc.get_mut("api") else {
+        return doc.to_string();
+    };
+    match api {
+        Item::Table(table) => {
+            if table.get("token").and_then(Item::as_str) == Some(REDACTED) {
+                match file_token {
+                    Some(token) => table["token"] = toml_edit::value(token),
+                    None => {
+                        table.remove("token");
                     }
                 }
             }
-            doc.to_string()
         }
-        Err(_) => raw.to_string(),
+        Item::Value(toml_edit::Value::InlineTable(table))
+            if table.get("token").and_then(toml_edit::Value::as_str) == Some(REDACTED) =>
+        {
+            match file_token {
+                Some(token) => {
+                    table.insert("token", toml_edit::Value::from(token));
+                }
+                None => {
+                    table.remove("token");
+                }
+            }
+        }
+        _ => {}
     }
+    doc.to_string()
 }
 
 async fn get_config(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
     let raw = runtime.raw_config_text().map_err(ApiError::from_anyhow)?;
+    let redacted = redact_config_text(&raw).map_err(ApiError::from_anyhow)?;
     let current = runtime.engine.config();
     let token_configured = current.api.token.is_some();
     let mut clean = (*current).clone();
@@ -117,7 +166,7 @@ async fn get_config(State(state): State<ApiState>) -> Result<Json<Value>, ApiErr
         "path": runtime.config_path.display().to_string(),
         "writable": runtime.config_writable,
         "state_dir": runtime.state_dir.as_ref().map(|p| p.display().to_string()),
-        "raw": redact_config_text(&raw),
+        "raw": redacted,
         "config": clean,
         "token_configured": token_configured,
         "environment_overrides": env_sources,
@@ -136,8 +185,8 @@ fn validate_candidate(
     runtime: &Runtime,
     raw: &str,
 ) -> std::result::Result<Config, Vec<ValidationIssue>> {
-    let current_token = runtime.engine.config().api.token.clone();
-    let effective = unredact_config_text(raw, current_token.as_deref());
+    let file_token = file_config_token(runtime);
+    let effective = unredact_config_text(raw, file_token.as_deref());
     let config = Config::validate_toml(&effective)?;
     if let Err(err) = Rules::from_config(&config) {
         return Err(vec![ValidationIssue {
@@ -165,8 +214,8 @@ async fn put_config(
     Json(request): Json<ConfigRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
-    let current_token = runtime.engine.config().api.token.clone();
-    let effective = unredact_config_text(&request.raw, current_token.as_deref());
+    let file_token = file_config_token(&runtime);
+    let effective = unredact_config_text(&request.raw, file_token.as_deref());
     let outcome = runtime
         .apply_config_text(
             &effective,
@@ -273,6 +322,7 @@ async fn create_rule(
     Json(rule): Json<RuleConfig>,
 ) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
+    let expected_version = runtime.config_revision();
     let mut config = (*runtime.engine.config()).clone();
     if config
         .rules
@@ -290,7 +340,7 @@ async fn create_rule(
     let outcome = runtime
         .apply_config_text(
             &doc.to_string(),
-            Some(runtime.config_revision()),
+            Some(expected_version),
             &auth.actor,
             auth.remote.clone(),
         )
@@ -321,6 +371,7 @@ async fn replace_rules(
     Json(request): Json<BulkRulesRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
+    let expected_version = runtime.config_revision();
     let mut doc = current_document(&runtime)?;
     set_rules_in_doc(&mut doc, &request.rules)?;
     if let Some(policy) = &request.policy {
@@ -356,7 +407,7 @@ async fn replace_rules(
     let outcome = runtime
         .apply_config_text(
             &doc.to_string(),
-            request.expected_version.or(Some(runtime.config_revision())),
+            request.expected_version.or(Some(expected_version)),
             &auth.actor,
             auth.remote.clone(),
         )
@@ -385,6 +436,7 @@ async fn update_rule(
     Json(rule): Json<RuleConfig>,
 ) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
+    let expected_version = runtime.config_revision();
     let mut config = (*runtime.engine.config()).clone();
     let Some(index) = config.rules.iter().position(|r| r.name == name) else {
         return Err(ApiError::not_found(format!("rule {name:?} not found")));
@@ -401,7 +453,7 @@ async fn update_rule(
     let outcome = runtime
         .apply_config_text(
             &doc.to_string(),
-            Some(runtime.config_revision()),
+            Some(expected_version),
             &auth.actor,
             auth.remote.clone(),
         )
@@ -417,6 +469,7 @@ async fn delete_rule(
     Path(name): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
+    let expected_version = runtime.config_revision();
     let mut config = (*runtime.engine.config()).clone();
     let before = config.rules.len();
     config.rules.retain(|rule| rule.name != name);
@@ -428,7 +481,7 @@ async fn delete_rule(
     let outcome = runtime
         .apply_config_text(
             &doc.to_string(),
-            Some(runtime.config_revision()),
+            Some(expected_version),
             &auth.actor,
             auth.remote.clone(),
         )
@@ -450,6 +503,7 @@ async fn toggle_rule(
     Json(request): Json<ToggleRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
+    let expected_version = runtime.config_revision();
     let mut config = (*runtime.engine.config()).clone();
     let Some(rule) = config.rules.iter_mut().find(|rule| rule.name == name) else {
         return Err(ApiError::not_found(format!("rule {name:?} not found")));
@@ -460,7 +514,7 @@ async fn toggle_rule(
     let outcome = runtime
         .apply_config_text(
             &doc.to_string(),
-            Some(runtime.config_revision()),
+            Some(expected_version),
             &auth.actor,
             auth.remote.clone(),
         )
@@ -489,6 +543,7 @@ async fn update_policy(
     Json(request): Json<PolicyUpdateRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
+    let expected_version = runtime.config_revision();
     let mut doc = current_document(&runtime)?;
     let serialized = toml::to_string(&PolicyDoc {
         policy: &request.policy,
@@ -523,7 +578,7 @@ async fn update_policy(
     let outcome = runtime
         .apply_config_text(
             &doc.to_string(),
-            request.expected_version.or(Some(runtime.config_revision())),
+            request.expected_version.or(Some(expected_version)),
             &auth.actor,
             auth.remote.clone(),
         )
@@ -618,6 +673,8 @@ struct SimulateRequest {
     auto_block_confidence: Option<f32>,
     #[serde(default)]
     monitor_confidence: Option<f32>,
+    #[serde(default)]
+    detection_enabled: Option<bool>,
     /// recent_flows | fixture | pcap_job
     #[serde(default)]
     source: Option<String>,
@@ -639,7 +696,7 @@ fn summarize_decision(decision: &Decision) -> Value {
 }
 
 fn simulate_flow(flow: &FlowSnapshot, active: &Rules, candidate: &Rules) -> Option<Value> {
-    let ctx = rule_context_from_flow(flow).ok()?;
+    let ctx = select_rule_context(flow, active).ok()?;
     let current = active.evaluate_with_trace(&ctx);
     let proposed = candidate.evaluate_with_trace(&ctx);
     let changed = current.decision.action != proposed.decision.action;
@@ -688,6 +745,9 @@ async fn simulate(
         if let Some(value) = request.monitor_confidence {
             candidate_config.general.monitor_confidence = value;
         }
+        if let Some(value) = request.detection_enabled {
+            candidate_config.detection.enabled = value;
+        }
         let issues = candidate_config.issues();
         if !issues.is_empty() {
             return Err(ApiError::unprocessable(
@@ -699,6 +759,11 @@ async fn simulate(
             .map_err(|err| ApiError::unprocessable("draft policy could not compile", json!({"issues": [{"field": "rules", "message": format!("{err:#}")}]})))?;
         let active_rules = engine.rules().snapshot().rules.clone();
         let source = request.source.unwrap_or_else(|| "recent_flows".to_string());
+        if !matches!(source.as_str(), "recent_flows" | "fixture" | "pcap_job") {
+            return Err(ApiError::bad_request(format!(
+                "unknown simulation source {source:?}; expected recent_flows, fixture or pcap_job"
+            )));
+        }
         let limit = request.limit.unwrap_or(200).clamp(1, 1_000);
         let flows: Vec<FlowSnapshot> = match source.as_str() {
             "fixture" => {
@@ -813,3 +878,41 @@ fn _response_placeholder(_: Response, _: StatusCode) {}
 
 #[allow(dead_code)]
 fn _item_placeholder(_: Item, _: TomlValue) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_table_and_inline_table_tokens() {
+        let table = "[api]\ntoken = \"super-secret\"\n";
+        let redacted = redact_config_text(table).unwrap();
+        assert!(!redacted.contains("super-secret"));
+        assert!(redacted.contains(REDACTED));
+
+        let inline = "api = { token = \"super-secret\", bind = \"127.0.0.1:8787\" }\n";
+        let redacted = redact_config_text(inline).unwrap();
+        assert!(!redacted.contains("super-secret"));
+        assert!(redacted.contains(REDACTED));
+    }
+
+    #[test]
+    fn unredacts_with_file_token_not_effective_env_token() {
+        let raw = "[api]\ntoken = \"__AXION_REDACTED__\"\nbind = \"127.0.0.1:8787\"\n";
+        let restored = unredact_config_text(raw, Some("file-secret"));
+        assert!(restored.contains("file-secret"));
+        assert!(!restored.contains(REDACTED));
+
+        let inline = "api = { token = \"__AXION_REDACTED__\" }\n";
+        let restored = unredact_config_text(inline, Some("file-secret"));
+        assert!(restored.contains("file-secret"));
+
+        let removed = unredact_config_text(raw, None);
+        assert!(!removed.contains("token"));
+    }
+
+    #[test]
+    fn invalid_toml_fails_closed_when_redacting() {
+        assert!(redact_config_text("[api\ntoken = \"secret\"").is_err());
+    }
+}

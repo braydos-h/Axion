@@ -163,6 +163,19 @@
     void loadAbout();
   });
 
+  $effect(() => {
+    const requested = router.route.query.tab;
+    const next: TabId = ['config', 'logs', 'audit', 'backups', 'diagnostics'].includes(requested ?? '')
+      ? (requested as TabId)
+      : 'config';
+    if (next === tab) return;
+    tab = next;
+    if (next === 'logs') void loadLogs();
+    if (next === 'audit') void loadAudit();
+    if (next === 'backups') void loadBackups();
+    if (next === 'diagnostics') void loadAbout();
+  });
+
   async function validateConfig() {
     configBusy = 'validate';
     try {
@@ -238,8 +251,10 @@
       const anchor = document.createElement('a');
       anchor.href = url;
       anchor.download = `axion-diagnostics-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
+      document.body.appendChild(anchor);
       anchor.click();
-      URL.revokeObjectURL(url);
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
       toasts.ok('Redacted diagnostics bundle downloaded');
     } catch (err) {
       toasts.error(err instanceof Error ? err.message : 'Diagnostics download failed');
@@ -271,7 +286,7 @@
 {#if tab === 'config'}
   <div class="stack mt-16">
     {#if !session.canManage}
-      <div class="notice info"><TriangleAlert size={15} /><span>Configuration is read-only in this session. Unlock management to edit and apply changes.</span></div>
+      <div class="notice info"><TriangleAlert size={15} /><span>Configuration is read-only in this session. You can validate the loaded file; unlock management to edit, apply or restore changes.</span></div>
     {:else if config && !config.writable}
       <div class="notice warn"><TriangleAlert size={15} /><span>The configuration file is not writable by the Axion process. Edits from the console will be rejected. Make the file/directory writable to the service user or edit it on the host.</span></div>
     {/if}
@@ -376,7 +391,7 @@
     <div class="panel-head">
       <div><h3>Audit trail</h3><div class="sub">Management mutations with actor, target and result. Persisted to the state directory when available.</div></div>
       <div class="row">
-        <input class="input small" style="width: 190px" placeholder="Filter action (e.g. config.apply)" bind:value={auditAction} onkeydown={(event) => { if (event.key === 'Enter') void loadAudit(); }} />
+        <input class="input small" style="width: 190px" placeholder="Filter action (e.g. config.apply)" aria-label="Filter audit action" bind:value={auditAction} onkeydown={(event) => { if (event.key === 'Enter') void loadAudit(); }} />
         <button class="btn small" onclick={() => void loadAudit()}><RefreshCw size={13} /> Load</button>
       </div>
     </div>

@@ -166,21 +166,69 @@ impl FieldVisitor {
 /// Best-effort redaction for bearer tokens and credential-like key/value text.
 fn redact(text: &str) -> String {
     let mut out: Vec<String> = Vec::new();
-    let mut redact_next = false;
+    let mut skip_next = 0usize;
     for word in text.split_whitespace() {
-        if redact_next {
-            redact_next = false;
+        if skip_next > 0 {
+            skip_next -= 1;
             continue;
         }
         let lower = word.to_ascii_lowercase();
-        if lower == "bearer" || lower == "token" || lower == "password" {
-            out.push("[redacted]".to_string());
-            redact_next = lower == "bearer";
-        } else if lower.contains("token=")
+        let trimmed = lower.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+        let sensitive_word = matches!(
+            trimmed,
+            "bearer"
+                | "token"
+                | "password"
+                | "secret"
+                | "authorization"
+                | "proxy-authorization"
+                | "cookie"
+                | "set-cookie"
+                | "x-axion-token"
+                | "api_token"
+                | "api-token"
+        );
+        let contains_credential = lower.contains("token=")
+            || lower.contains("token:")
             || lower.contains("password=")
+            || lower.contains("password:")
+            || lower.contains("secret=")
+            || lower.contains("secret:")
+            || lower.contains("authorization=")
+            || lower.contains("authorization:")
             || lower.contains("x-axion-token:")
-        {
+            || lower.contains("x-axion-token=");
+        if sensitive_word {
             out.push("[redacted]".to_string());
+            skip_next = if trimmed == "bearer"
+                || trimmed == "token"
+                || trimmed == "password"
+                || trimmed == "secret"
+                || trimmed == "x-axion-token"
+                || trimmed == "api_token"
+                || trimmed == "api-token"
+            {
+                1
+            } else if lower.ends_with(':')
+                || trimmed == "authorization"
+                || trimmed == "proxy-authorization"
+                || trimmed == "cookie"
+                || trimmed == "set-cookie"
+            {
+                // Authorization: Basic ... / Bearer ... has two credential parts.
+                2
+            } else {
+                1
+            };
+        } else if contains_credential {
+            out.push("[redacted]".to_string());
+            if lower.ends_with(':') || lower.ends_with('=') {
+                skip_next = if lower.contains("authorization") {
+                    2
+                } else {
+                    1
+                };
+            }
         } else {
             out.push(word.to_string());
         }
@@ -198,6 +246,11 @@ mod tests {
         let mut visitor = FieldVisitor::default();
         // Exercise the redaction helper directly (no global subscriber in tests).
         assert_eq!(redact("Bearer abc123"), "[redacted]");
+        assert_eq!(redact("token abc123"), "[redacted]");
+        assert_eq!(redact("password hunter2"), "[redacted]");
+        assert_eq!(redact("Authorization: Basic dXNlcjpwYXNz"), "[redacted]");
+        assert_eq!(redact("x-axion-token=abc123"), "[redacted]");
+        assert_eq!(redact("normal log line"), "normal log line");
         let _ = &mut visitor;
         for i in 0..100u64 {
             buffer.push(LogEntry {

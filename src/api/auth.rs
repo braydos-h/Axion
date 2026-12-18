@@ -118,8 +118,10 @@ pub fn cookie_value(headers: &axum::http::HeaderMap, name: &str) -> Option<Strin
     let header = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
     for part in header.split(';') {
         let part = part.trim();
-        let (key, value) = part.split_once('=')?;
-        if key == name {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        if key.trim() == name {
             return Some(value.to_string());
         }
     }
@@ -158,19 +160,25 @@ pub fn host_is_allowed(
     };
     let host_lower = host_header.to_ascii_lowercase();
     let host_no_port = strip_port(&host_lower);
+    let host_name = host_no_port.trim_matches(['[', ']']);
     let bind_ip = bind.ip();
-    let is_loopback_name = matches!(
-        host_no_port.as_str(),
-        "localhost" | "127.0.0.1" | "::1" | "[::1]"
-    );
+    let is_loopback_name = matches!(host_name, "localhost" | "127.0.0.1" | "::1");
     let is_bind_ip =
-        !bind_ip.is_unspecified() && host_no_port == bind_ip.to_string().trim_matches(['[', ']']);
-    if is_loopback_name || is_bind_ip {
+        !bind_ip.is_unspecified() && host_name == bind_ip.to_string().trim_matches(['[', ']']);
+    // When bound to a wildcard address, accept literal IP hosts (for example
+    // http://192.168.1.10:8787/). Domain names still require allowed_hosts, so
+    // DNS-rebinding requests from attacker domains are rejected.
+    let is_literal_ip = bind_ip.is_unspecified() && host_name.parse::<std::net::IpAddr>().is_ok();
+    if is_loopback_name || is_bind_ip || is_literal_ip {
         return true;
     }
+    let host_without_brackets = host_lower.trim_matches(['[', ']']);
     allowed_hosts.iter().any(|allowed| {
         let allowed = allowed.to_ascii_lowercase();
-        allowed == host_lower || allowed == host_no_port
+        allowed == host_lower
+            || allowed == host_no_port
+            || allowed.trim_matches(['[', ']']) == host_name
+            || host_without_brackets == allowed
     })
 }
 
@@ -217,6 +225,7 @@ mod tests {
         let bind: SocketAddr = "127.0.0.1:8787".parse().unwrap();
         assert!(host_is_allowed(Some("localhost:8787"), bind, &[]));
         assert!(host_is_allowed(Some("127.0.0.1:8787"), bind, &[]));
+        assert!(host_is_allowed(Some("[::1]:8787"), bind, &[]));
         assert!(!host_is_allowed(Some("evil.example:8787"), bind, &[]));
         assert!(host_is_allowed(
             Some("axion.example:443"),
@@ -231,6 +240,39 @@ mod tests {
             Some("https://evil.example"),
             Some("localhost:8787")
         ));
+
+        // Non-loopback IPv6 bind must accept its own bracketed host form.
+        let bind6: SocketAddr = "[fd00::1]:8787".parse().unwrap();
+        assert!(host_is_allowed(Some("[fd00::1]:8787"), bind6, &[]));
+        assert!(host_is_allowed(Some("localhost:8787"), bind6, &[]));
+        assert!(!host_is_allowed(Some("evil.example:8787"), bind6, &[]));
+
+        // Wildcard binds accept literal-IP hosts but still reject foreign names.
+        let wildcard: SocketAddr = "0.0.0.0:8787".parse().unwrap();
+        assert!(host_is_allowed(Some("192.168.1.10:8787"), wildcard, &[]));
+        assert!(!host_is_allowed(
+            Some("attacker.example:8787"),
+            wildcard,
+            &[]
+        ));
+        assert!(host_is_allowed(
+            Some("attacker.example:8787"),
+            wildcard,
+            &["attacker.example".to_string()]
+        ));
+    }
+
+    #[test]
+    fn cookie_parser_skips_malformed_parts() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_static("broken; axion_session=abc123; other=1"),
+        );
+        assert_eq!(
+            cookie_value(&headers, SESSION_COOKIE).as_deref(),
+            Some("abc123")
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@ export function formatBytes(bytes: number | null | undefined, digits?: number): 
     value /= 1024;
     index++;
   }
-  const places = digits ?? (value >= 100 ? 0 : value >= 10 ? 1 : 2);
+  const places = digits ?? (index === 0 ? 0 : value >= 100 ? 0 : value >= 10 ? 1 : 2);
   return `${value.toFixed(places)} ${units[index]}`;
 }
 

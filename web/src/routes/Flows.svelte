@@ -79,10 +79,17 @@
 
   onMount(() => {
     const timer = window.setInterval(() => {
-      if (!status.paused && !error) void load(true);
+      if (!status.paused) void load(true);
     }, 4000);
     return () => window.clearInterval(timer);
   });
+
+  function rowKey(event: KeyboardEvent, run: () => void) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      run();
+    }
+  }
 
   function applyFilters(overrides: Record<string, string | number | undefined> = {}) {
     const query: Record<string, string> = {};
@@ -132,8 +139,14 @@
     params.delete('limit');
     params.delete('offset');
     try {
-      await downloadFile(`/api/v1/export/flows?${params.toString()}`, `axion-flows.${format}`);
-      toasts.ok(`Exported flows as ${format.toUpperCase()}`);
+      const result = await downloadFile(`/api/v1/export/flows?${params.toString()}`, `axion-flows.${format}`);
+      const exported = result.headers.get('x-axion-exported');
+      const total = result.headers.get('x-axion-total');
+      if (result.headers.get('x-axion-truncated') === 'true') {
+        toasts.warn(`Exported ${exported ?? 'the first 10,000'} of ${total ?? 'more'} matching flows (export limit 10,000)`);
+      } else {
+        toasts.ok(`Exported ${exported ?? ''} flows as ${format.toUpperCase()}`.replace('  ', ' '));
+      }
     } catch (err) {
       toasts.error(err instanceof Error ? err.message : 'Export failed');
     }
@@ -228,7 +241,14 @@
           </td></tr>
         {:else}
           {#each items as flow (flow.id)}
-            <tr class="clickable {flowParam === flow.id ? 'selected' : ''}" onclick={() => openFlow(flow.id)}>
+            <tr
+              class="clickable {flowParam === flow.id ? 'selected' : ''}"
+              tabindex="0"
+              role="link"
+              aria-label={`Open flow ${flow.id}`}
+              onclick={() => openFlow(flow.id)}
+              onkeydown={(keyEvent) => rowKey(keyEvent, () => openFlow(flow.id))}
+            >
               <td class="mono">#{flow.id}</td>
               <td class="mono muted nowrap">{formatTime(flow.last_seen_ms)}</td>
               <td class="mono small">{flow.client}</td>

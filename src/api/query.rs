@@ -59,6 +59,7 @@ pub(crate) struct EventQuery {
     pub action: Option<String>,
     pub blocked: Option<bool>,
     pub protocol: Option<String>,
+    pub category: Option<String>,
     pub rule: Option<String>,
     pub min_confidence: Option<f32>,
     pub max_confidence: Option<f32>,
@@ -340,6 +341,15 @@ fn sort_flows(flows: &mut [FlowSnapshot], key: &str, ascending: bool) {
 }
 
 fn select_flows(flows: Vec<FlowSnapshot>, query: &FlowQuery) -> ListResponse<FlowSnapshot> {
+    select_flows_with(flows, query, 100, 1_000)
+}
+
+fn select_flows_with(
+    flows: Vec<FlowSnapshot>,
+    query: &FlowQuery,
+    default_limit: usize,
+    max_limit: usize,
+) -> ListResponse<FlowSnapshot> {
     let mut facets: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
     let mut filtered: Vec<FlowSnapshot> = Vec::new();
     for flow in flows {
@@ -370,7 +380,10 @@ fn select_flows(flows: Vec<FlowSnapshot>, query: &FlowQuery) -> ListResponse<Flo
     let ascending = query.order.as_deref() == Some("asc");
     sort_flows(&mut filtered, sort_key, ascending);
     let total = filtered.len();
-    let limit = query.limit.unwrap_or(100).clamp(1, 1_000);
+    let limit = query
+        .limit
+        .unwrap_or(default_limit)
+        .clamp(1, max_limit.max(1));
     let offset = query.offset.unwrap_or(0).min(total);
     let items = filtered.into_iter().skip(offset).take(limit).collect();
     ListResponse {
@@ -406,17 +419,10 @@ struct FlowDetail {
     rule_context_error: Option<String>,
 }
 
-pub(crate) fn rule_context_from_flow<'a>(
+pub(crate) fn rule_context_from_flow_direction<'a>(
     flow: &'a FlowSnapshot,
+    direction: Direction,
 ) -> Result<RuleContext<'a>, String> {
-    let src = flow
-        .client_ip
-        .parse()
-        .map_err(|_| format!("invalid client IP {:?}", flow.client_ip))?;
-    let dst = flow
-        .server_ip
-        .parse()
-        .map_err(|_| format!("invalid server IP {:?}", flow.server_ip))?;
     let transport = match flow.protocol.as_str() {
         "tcp" => IpProtocol::TCP,
         "udp" => IpProtocol::UDP,
@@ -424,13 +430,33 @@ pub(crate) fn rule_context_from_flow<'a>(
         "icmpv6" => IpProtocol::ICMPV6,
         other => IpProtocol(other.parse().unwrap_or(0)),
     };
+    let (src_text, dst_text, src_port, dst_port) = match direction {
+        Direction::ClientToServer => (
+            &flow.client_ip,
+            &flow.server_ip,
+            flow.client_port,
+            flow.server_port,
+        ),
+        Direction::ServerToClient => (
+            &flow.server_ip,
+            &flow.client_ip,
+            flow.server_port,
+            flow.client_port,
+        ),
+    };
+    let src = src_text
+        .parse()
+        .map_err(|_| format!("invalid source IP {src_text:?}"))?;
+    let dst = dst_text
+        .parse()
+        .map_err(|_| format!("invalid destination IP {dst_text:?}"))?;
     Ok(RuleContext {
         src,
         dst,
-        src_port: flow.client_port,
-        dst_port: flow.server_port,
+        src_port,
+        dst_port,
         transport,
-        direction: Direction::ClientToServer,
+        direction,
         protocols: &flow.detected_protocols,
         categories: &flow.categories,
         confidence: flow.confidence,
@@ -452,6 +478,29 @@ pub(crate) fn rule_context_from_flow<'a>(
     })
 }
 
+/// Pick the packet direction whose evaluation against the active rules matches
+/// the verdict recorded on the flow. This makes directional rules visible in
+/// decision traces and policy simulation while preserving the stored verdict
+/// as the tie-breaker when policy has changed since the flow was recorded.
+pub(crate) fn select_rule_context<'a>(
+    flow: &'a FlowSnapshot,
+    active: &crate::rules::Rules,
+) -> Result<RuleContext<'a>, String> {
+    let matches_recorded = |decision: &crate::rules::Decision| {
+        decision.action.to_string() == flow.action && decision.matched_rule == flow.matched_rule
+    };
+    let client_ctx = rule_context_from_flow_direction(flow, Direction::ClientToServer)?;
+    if matches_recorded(&active.evaluate_with_trace(&client_ctx).decision) {
+        return Ok(client_ctx);
+    }
+    if let Ok(server_ctx) = rule_context_from_flow_direction(flow, Direction::ServerToClient) {
+        if matches_recorded(&active.evaluate_with_trace(&server_ctx).decision) {
+            return Ok(server_ctx);
+        }
+    }
+    Ok(client_ctx)
+}
+
 async fn flow_detail(
     State(state): State<ApiState>,
     Path(id): Path<u64>,
@@ -463,7 +512,7 @@ async fn flow_detail(
             .snapshot_by_id(id)
             .ok_or_else(|| ApiError::not_found(format!("flow {id} is no longer in the recent table")))?;
         let policy = engine.rules().snapshot();
-        let (trace, error) = match rule_context_from_flow(&flow) {
+        let (trace, error) = match select_rule_context(&flow, &policy.rules) {
             Ok(ctx) => (Some(policy.rules.evaluate_with_trace(&ctx)), None),
             Err(err) => (None, Some(err)),
         };
@@ -534,6 +583,15 @@ fn event_matches(event: &DetectionEvent, query: &EventQuery) -> bool {
             return false;
         }
     }
+    if let Some(category) = &query.category {
+        if !event
+            .categories
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(category))
+        {
+            return false;
+        }
+    }
     if let Some(rule) = &query.rule {
         if event.matched_rule.as_deref() != Some(rule.as_str()) {
             return false;
@@ -563,6 +621,15 @@ fn event_matches(event: &DetectionEvent, query: &EventQuery) -> bool {
 }
 
 fn select_events(events: Vec<DetectionEvent>, query: &EventQuery) -> ListResponse<DetectionEvent> {
+    select_events_with(events, query, 200, 1_000)
+}
+
+fn select_events_with(
+    events: Vec<DetectionEvent>,
+    query: &EventQuery,
+    default_limit: usize,
+    max_limit: usize,
+) -> ListResponse<DetectionEvent> {
     let mut facets: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
     let mut filtered: Vec<DetectionEvent> = Vec::new();
     for event in events.into_iter().rev() {
@@ -588,10 +655,20 @@ fn select_events(events: Vec<DetectionEvent>, query: &EventQuery) -> ListRespons
                 .entry(category.clone())
                 .or_default() += 1;
         }
+        if let Some(rule) = &event.matched_rule {
+            *facets
+                .entry("rule".to_string())
+                .or_default()
+                .entry(rule.clone())
+                .or_default() += 1;
+        }
         filtered.push(event);
     }
     let total = filtered.len();
-    let limit = query.limit.unwrap_or(200).clamp(1, 1_000);
+    let limit = query
+        .limit
+        .unwrap_or(default_limit)
+        .clamp(1, max_limit.max(1));
     let offset = query.offset.unwrap_or(0).min(total);
     let items = filtered.into_iter().skip(offset).take(limit).collect();
     ListResponse {
@@ -649,10 +726,16 @@ async fn event_detail(
 }
 
 fn csv_escape(value: &str) -> String {
+    // Neutralise spreadsheet formula injection in exported metadata fields.
+    let value = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    };
     if value.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
-        value.to_string()
+        value
     }
 }
 
@@ -661,8 +744,11 @@ async fn export_flows(
     Query(query): Query<FlowQuery>,
 ) -> Result<Response, ApiError> {
     let engine = state.engine.clone();
-    let (format, body) = tokio::task::spawn_blocking(move || {
-        let flows = select_flows(engine.flows().snapshots_all(), &query).items;
+    let (format, body, exported, total) = tokio::task::spawn_blocking(move || {
+        let selected = select_flows_with(engine.flows().snapshots_all(), &query, 10_000, 10_000);
+        let total = selected.total;
+        let flows = selected.items;
+        let exported = flows.len();
         let format = query.format.clone().unwrap_or_else(|| "jsonl".to_string());
         let body = if format == "csv" {
             let mut out = String::from(
@@ -699,7 +785,7 @@ async fn export_flows(
             }
             out
         };
-        (format, body)
+        (format, body, exported, total)
     })
     .await
     .map_err(|err| ApiError::internal(format!("export failed: {err}")))?;
@@ -709,22 +795,42 @@ async fn export_flows(
         "application/x-ndjson; charset=utf-8"
     };
     let extension = if format == "csv" { "csv" } else { "jsonl" };
-    Ok((
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
-            (
-                header::CONTENT_DISPOSITION,
-                HeaderValue::from_str(&format!(
-                    "attachment; filename=\"axion-flows.{}\"",
-                    extension
-                ))
-                .unwrap_or(HeaderValue::from_static("attachment")),
-            ),
-        ],
-        body,
-    )
-        .into_response())
+    let mut headers = vec![
+        (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+        (
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_str(&format!(
+                "attachment; filename=\"axion-flows.{}\"",
+                extension
+            ))
+            .unwrap_or(HeaderValue::from_static("attachment")),
+        ),
+        (
+            header::HeaderName::from_static("x-axion-exported"),
+            HeaderValue::from_str(&exported.to_string())
+                .unwrap_or_else(|_| HeaderValue::from_static("0")),
+        ),
+        (
+            header::HeaderName::from_static("x-axion-total"),
+            HeaderValue::from_str(&total.to_string())
+                .unwrap_or_else(|_| HeaderValue::from_static("0")),
+        ),
+        (
+            header::HeaderName::from_static("x-axion-truncated"),
+            HeaderValue::from_static(if exported < total { "true" } else { "false" }),
+        ),
+    ];
+    if exported < total {
+        headers.push((
+            header::HeaderName::from_static("x-axion-export-limit"),
+            HeaderValue::from_static("10000"),
+        ));
+    }
+    let mut response = (StatusCode::OK, body).into_response();
+    for (name, value) in headers {
+        response.headers_mut().insert(name, value);
+    }
+    Ok(response)
 }
 
 async fn export_events(
@@ -732,8 +838,11 @@ async fn export_events(
     Query(query): Query<EventQuery>,
 ) -> Result<Response, ApiError> {
     let engine = state.engine.clone();
-    let (format, body) = tokio::task::spawn_blocking(move || {
-        let events = select_events(engine.telemetry().events.all(), &query).items;
+    let (format, body, exported, total) = tokio::task::spawn_blocking(move || {
+        let selected = select_events_with(engine.telemetry().events.all(), &query, 10_000, 10_000);
+        let total = selected.total;
+        let events = selected.items;
+        let exported = events.len();
         let format = query.format.clone().unwrap_or_else(|| "jsonl".to_string());
         let body = if format == "csv" {
             let mut out = String::from(
@@ -771,7 +880,7 @@ async fn export_events(
             }
             out
         };
-        (format, body)
+        (format, body, exported, total)
     })
     .await
     .map_err(|err| ApiError::internal(format!("export failed: {err}")))?;
@@ -781,20 +890,53 @@ async fn export_events(
         "application/x-ndjson; charset=utf-8"
     };
     let extension = if format == "csv" { "csv" } else { "jsonl" };
-    Ok((
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
-            (
-                header::CONTENT_DISPOSITION,
-                HeaderValue::from_str(&format!(
-                    "attachment; filename=\"axion-events.{}\"",
-                    extension
-                ))
-                .unwrap_or(HeaderValue::from_static("attachment")),
-            ),
-        ],
-        body,
-    )
-        .into_response())
+    let mut headers = vec![
+        (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+        (
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_str(&format!(
+                "attachment; filename=\"axion-events.{}\"",
+                extension
+            ))
+            .unwrap_or(HeaderValue::from_static("attachment")),
+        ),
+        (
+            header::HeaderName::from_static("x-axion-exported"),
+            HeaderValue::from_str(&exported.to_string())
+                .unwrap_or_else(|_| HeaderValue::from_static("0")),
+        ),
+        (
+            header::HeaderName::from_static("x-axion-total"),
+            HeaderValue::from_str(&total.to_string())
+                .unwrap_or_else(|_| HeaderValue::from_static("0")),
+        ),
+        (
+            header::HeaderName::from_static("x-axion-truncated"),
+            HeaderValue::from_static(if exported < total { "true" } else { "false" }),
+        ),
+    ];
+    if exported < total {
+        headers.push((
+            header::HeaderName::from_static("x-axion-export-limit"),
+            HeaderValue::from_static("10000"),
+        ));
+    }
+    let mut response = (StatusCode::OK, body).into_response();
+    for (name, value) in headers {
+        response.headers_mut().insert(name, value);
+    }
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_escape_neutralises_formula_injection_and_quotes() {
+        assert_eq!(csv_escape("example.com"), "example.com");
+        assert_eq!(csv_escape("=cmd|' /C calc'!A0"), "'=cmd|' /C calc'!A0");
+        assert_eq!(csv_escape("@SUM(A1)"), "'@SUM(A1)");
+        assert_eq!(csv_escape("a,b\"c"), "\"a,b\"\"c\"");
+    }
 }

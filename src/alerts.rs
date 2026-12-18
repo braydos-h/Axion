@@ -266,8 +266,12 @@ impl AlertManager {
                 Some(trimmed)
             };
         }
+        let previous = state.config.clone();
         state.config = next.clone();
-        persist(&state, self.path.as_deref());
+        if let Err(err) = persist(&state, self.path.as_deref()) {
+            state.config = previous;
+            return Err(format!("could not persist alert configuration: {err}"));
+        }
         Ok(next)
     }
 
@@ -304,7 +308,7 @@ impl AlertManager {
             }
         }
         if changed {
-            persist(&state, self.path.as_deref());
+            persist_best_effort(&state, self.path.as_deref());
         }
         changed
     }
@@ -321,7 +325,7 @@ impl AlertManager {
             }
         }
         if count > 0 {
-            persist(&state, self.path.as_deref());
+            persist_best_effort(&state, self.path.as_deref());
         }
         count
     }
@@ -394,7 +398,7 @@ impl AlertManager {
                 body: webhook_body(&alert, true),
             });
         }
-        persist(&state, self.path.as_deref());
+        persist_best_effort(&state, self.path.as_deref());
         drop(state);
         if let Some(job) = job {
             if self.delivery_tx.try_send(job.clone()).is_err() {
@@ -408,7 +412,7 @@ impl AlertManager {
                     delivery.finished_ms = Some(now_ms());
                     delivery.last_error = Some("webhook delivery queue full".to_string());
                 }
-                persist(&state, self.path.as_deref());
+                persist_best_effort(&state, self.path.as_deref());
             }
         }
         Ok(alert)
@@ -426,7 +430,7 @@ impl EventObserver for AlertManager {
 fn alert_worker(
     rx: Receiver<DetectionEvent>,
     state: Arc<Mutex<PersistedState>>,
-    cooldowns: Arc<Mutex<HashMap<String, u64>>>,
+    cooldowns: Arc<Mutex<HashMap<String, (u64, u64)>>>,
     _delivery_tx: Sender<DeliveryJob>,
     path: Option<PathBuf>,
 ) {
@@ -440,7 +444,7 @@ fn alert_worker(
                 continue;
             }
             let mut cooldown_guard = cooldowns.lock();
-            cooldown_guard.retain(|_, ts| now.saturating_sub(*ts) < 86_400_000);
+            cooldown_guard.retain(|_, (_, expires)| *expires > now);
             for rule in &config.rules {
                 if !rule.enabled || !rule_matches(rule, &event) {
                     continue;
@@ -453,11 +457,16 @@ fn alert_worker(
                 if cooldown_ms > 0
                     && cooldown_guard
                         .get(&key)
-                        .is_some_and(|last| now.saturating_sub(*last) < cooldown_ms)
+                        .is_some_and(|(_, expires)| *expires > now)
                 {
                     continue;
                 }
-                cooldown_guard.insert(key, now);
+                if cooldown_ms > 0 {
+                    if cooldown_guard.len() >= 16_384 {
+                        cooldown_guard.clear();
+                    }
+                    cooldown_guard.insert(key, (now, now.saturating_add(cooldown_ms)));
+                }
                 batch.push(AlertRecord {
                     id: 0,
                     ts_ms: now,
@@ -503,7 +512,7 @@ fn alert_worker(
                     });
                 }
             }
-            persist(&state_guard, path.as_deref());
+            persist_best_effort(&state_guard, path.as_deref());
         }
         for job in jobs {
             let delivery_id = job.delivery_id.clone();
@@ -518,7 +527,7 @@ fn alert_worker(
                     delivery.finished_ms = Some(now_ms());
                     delivery.last_error = Some("webhook delivery queue full".to_string());
                 }
-                persist(&state_guard, path.as_deref());
+                persist_best_effort(&state_guard, path.as_deref());
             }
         }
     }
@@ -579,7 +588,7 @@ fn delivery_worker(
             delivery.last_error = last_error;
         }
         let _ = job.alert_id;
-        persist(&state_guard, path.as_deref());
+        persist_best_effort(&state_guard, path.as_deref());
     }
 }
 
@@ -687,14 +696,17 @@ fn trim_deliveries(state: &mut PersistedState) {
     }
 }
 
-fn persist(state: &PersistedState, path: Option<&Path>) {
+fn persist(state: &PersistedState, path: Option<&Path>) -> Result<(), String> {
     let Some(path) = path else {
-        return;
+        return Ok(());
     };
-    if let Ok(json) = serde_json::to_vec_pretty(state) {
-        if let Err(err) = atomic_write_private(path, &json) {
-            tracing::warn!(error = %err, "could not persist alert state");
-        }
+    let json = serde_json::to_vec_pretty(state).map_err(|err| err.to_string())?;
+    atomic_write_private(path, &json).map_err(|err| err.to_string())
+}
+
+fn persist_best_effort(state: &PersistedState, path: Option<&Path>) {
+    if let Err(err) = persist(state, path) {
+        tracing::warn!(error = %err, "could not persist alert state");
     }
 }
 

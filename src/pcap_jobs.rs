@@ -78,7 +78,14 @@ impl PcapManager {
         let dir = state_dir
             .map(|dir| dir.join("pcap-jobs"))
             .unwrap_or_else(|| {
-                std::env::temp_dir().join(format!("axion-pcap-{}", std::process::id()))
+                // No persistent state directory: use an unpredictable,
+                // owner-only per-process directory rather than a shared
+                // predictable path.
+                std::env::temp_dir().join(format!(
+                    "axion-pcap-{}-{}",
+                    std::process::id(),
+                    random_hex(6)
+                ))
             });
         std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         #[cfg(unix)]
@@ -139,13 +146,17 @@ impl PcapManager {
             progress: Arc::new(AtomicU64::new(0)),
             path,
         });
-        jobs.insert(id.clone(), Arc::clone(&handle));
-        drop(jobs);
         let summary = summary_of(&handle);
-        std::thread::Builder::new()
+        let worker_handle = Arc::clone(&handle);
+        if let Err(err) = std::thread::Builder::new()
             .name(format!("axion-pcap-{id}"))
-            .spawn(move || run_job(handle, config, MAX_FLOWS))
-            .context("spawn pcap worker")?;
+            .spawn(move || run_job(worker_handle, config, MAX_FLOWS))
+        {
+            let _ = std::fs::remove_file(&handle.path);
+            return Err(err).context("spawn pcap worker");
+        }
+        jobs.insert(id, Arc::clone(&handle));
+        drop(jobs);
         Ok(summary)
     }
 
@@ -210,14 +221,17 @@ fn run_job(handle: Arc<JobHandle>, config: Config, limit: usize) {
         info.started_ms = Some(now_ms());
     }
     let path = handle.path.clone();
+    let job_path = path.clone();
     let cancel = Arc::clone(&handle.cancel);
     let progress = Arc::clone(&handle.progress);
     let result = std::panic::catch_unwind(move || {
-        inspect_with(&path, config, limit, |records| {
+        inspect_with(&job_path, config, limit, |records| {
             progress.store(records, Ordering::Relaxed);
             !cancel.load(Ordering::Relaxed)
         })
     });
+    // The report is kept in memory; the uploaded capture is no longer needed.
+    let _ = std::fs::remove_file(&path);
     let mut info = handle.info.lock();
     info.finished_ms = Some(now_ms());
     match result {

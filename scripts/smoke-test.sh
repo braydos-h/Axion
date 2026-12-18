@@ -111,6 +111,26 @@ assert status["metrics"]["packets_total"] == 0, status
 print("[smoke] API status valid")
 PY
 
+curl -fsS "http://127.0.0.1:$PORT/api/v1/session" > "$TMP/session.json"
+curl -fsS "http://127.0.0.1:$PORT/api/v1/overview" > "$TMP/overview.json"
+python3 - "$TMP/session.json" "$TMP/overview.json" <<'PY'
+import json, sys
+session = json.load(open(sys.argv[1]))
+overview = json.load(open(sys.argv[2]))
+assert session["read_only"] is True, session
+assert session["authenticated"] is False, session
+assert overview["mode"] == "monitor", overview
+assert overview["runtime"]["available"] is True, overview
+print("[smoke] read-only console API session/overview valid")
+PY
+if curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  -d '{"mode":"enforce"}' "http://127.0.0.1:$PORT/api/v1/enforcement/mode" | grep -q '^403$'; then
+  echo "[smoke] tokenless mutations rejected with 403"
+else
+  echo "[smoke] tokenless mutation was not rejected" >&2
+  exit 1
+fi
+
 echo "[smoke] CLI status / rules list"
 "$BIN" --config "$TMP/axion.toml" status > "$TMP/cli-status.txt"
 grep -q "mode=monitor" "$TMP/cli-status.txt"

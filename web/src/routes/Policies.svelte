@@ -31,6 +31,7 @@
     TraceStep,
   } from '../lib/types';
   import { actionTone, formatDateTime, percent, titleCase } from '../lib/format';
+  import { reorderRules } from '../lib/rules';
 
   interface SimItem {
     flow: {
@@ -89,12 +90,16 @@
   let editor = $state<{ rule: Rule; isNew: boolean } | null>(null);
   let confirmApply = $state(false);
   let sim = $state<SimResult | null>(null);
-  let simSource = $state<'recent_flows' | 'fixture' | 'pcap_job'>('recent_flows');
+  let simSource = $state<'recent_flows' | 'fixture' | 'pcap_job'>(
+    router.route.query.job ? 'pcap_job' : 'recent_flows',
+  );
   let simSample = $state('benign-tls');
-  let simJob = $state('');
+  let simJob = $state(router.route.query.job ?? '');
   let simOnlyChanged = $state(true);
   let selectedSim = $state<SimItem | null>(null);
   let lintWarnings = $state<{ rule: string; severity: string; message: string }[]>([]);
+  let simKey = $state('');
+  let lintKey = $state('');
   let lastOutcome = $state<RulesPayload['outcome'] | null>(null);
 
   function cleanRule(rule: Rule): Rule {
@@ -137,7 +142,10 @@
     });
   }
 
-  const dirty = $derived(server !== null && serializeDraft() !== baseline);
+  const draftKey = $derived(serializeDraft());
+  const dirty = $derived(server !== null && draftKey !== baseline);
+  const simStale = $derived(sim !== null && simKey !== draftKey);
+  const lintStale = $derived(lintWarnings.length > 0 && lintKey !== draftKey);
 
   function applyServer(payload: RulesPayload) {
     server = payload;
@@ -175,6 +183,8 @@
     if (server) applyServer(server);
     sim = null;
     lintWarnings = [];
+    simKey = '';
+    lintKey = '';
   }
 
   function newRule(): Rule {
@@ -208,9 +218,7 @@
   }
 
   function addRule() {
-    const rule = newRule();
-    draftRules = [...draftRules, rule];
-    editor = { rule, isNew: true };
+    editor = { rule: newRule(), isNew: true };
   }
 
   function editRule(rule: Rule) {
@@ -219,15 +227,20 @@
 
   function saveEditor(updated: Rule) {
     if (!editor) return;
-    const exists = draftRules.some((rule) => rule.name === updated.name && rule.name !== editor!.rule.name);
+    const originalName = editor.rule.name;
+    const exists = draftRules.some(
+      (rule) => rule.name === updated.name && (editor!.isNew || rule.name !== originalName),
+    );
     if (exists) {
       toasts.error(`A rule named ${updated.name} already exists in the draft.`);
       return;
     }
     if (editor.isNew) {
-      draftRules = draftRules.map((rule) => (rule.name === editor!.rule.name ? updated : rule));
+      draftRules = [...draftRules, cleanRule(updated)];
     } else {
-      draftRules = draftRules.map((rule) => (rule === editor!.rule || rule.name === editor!.rule.name ? updated : rule));
+      draftRules = draftRules.map((rule) =>
+        rule.name === originalName ? cleanRule(updated) : rule,
+      );
     }
     editor = null;
   }
@@ -253,20 +266,7 @@
   }
 
   function moveRule(name: string, direction: number) {
-    const sorted = [...draftRules].sort((a, b) => b.priority - a.priority);
-    const index = sorted.findIndex((rule) => rule.name === name);
-    const target = index + direction;
-    if (index < 0 || target < 0 || target >= sorted.length) return;
-    const priorities = sorted.map((rule) => rule.priority);
-    // Swap the priority values only when adjacent priorities differ; otherwise
-    // nudge them so the intended order takes effect.
-    const [a, b] = [sorted[index], sorted[target]];
-    if (a.priority === b.priority) {
-      a.priority += direction;
-    } else {
-      [a.priority, b.priority] = [b.priority, a.priority];
-    }
-    draftRules = draftRules.map((rule) => ({ ...rule }));
+    draftRules = reorderRules(draftRules, name, direction);
   }
 
   function matchSummary(rule: Rule): string[] {
@@ -310,6 +310,7 @@
           policy: policyFromDraft(),
           auto_block_confidence: autoBlock,
           monitor_confidence: monitor,
+          detection_enabled: detectionEnabled,
           source: simSource,
           sample_id: simSource === 'fixture' ? simSample : undefined,
           job_id: simSource === 'pcap_job' ? simJob.trim() : undefined,
@@ -317,7 +318,9 @@
         }),
       });
       sim = result;
+      simKey = draftKey;
       lintWarnings = result.lint;
+      lintKey = draftKey;
     } catch (err) {
       const apiErr = err as { message?: string; details?: { issues?: unknown[] } };
       const details = apiErr.details?.issues;
@@ -338,6 +341,7 @@
         { method: 'POST', body: JSON.stringify({ rules: draftRules.map(cleanRule), allow_overrides: allowOverrides }) },
       );
       lintWarnings = result.warnings;
+      lintKey = draftKey;
       toasts.ok(result.warnings.length ? `${result.warnings.length} lint warning(s)` : 'No lint warnings');
     } catch (err) {
       toasts.error(err instanceof Error ? err.message : 'Lint failed');
@@ -426,8 +430,8 @@
       </div>
       <div class="row wrap">
         <button class="btn small" onclick={resetDraft} disabled={!dirty || saving}><RotateCcw size={13} /> Reset</button>
-        <button class="btn small" onclick={() => void runLint()} disabled={!session.canManage || saving}><ShieldAlert size={13} /> Lint</button>
-        <button class="btn small" onclick={() => void simulate()} disabled={simulating || !session.canManage} title={!session.canManage ? 'Unlock management to simulate' : ''}>
+        <button class="btn small" onclick={() => void runLint()} disabled={saving} title="Validate draft rules without writing anything"><ShieldAlert size={13} /> Lint</button>
+        <button class="btn small" onclick={() => void simulate()} disabled={simulating} title="Evaluate the draft in isolation without writing anything">
           {#if simulating}<span class="spinner"></span>{:else}<FlaskConical size={13} />{/if} Simulate
         </button>
         <button class="btn primary small" onclick={() => (confirmApply = true)} disabled={!dirty || saving || !session.canManage}>
@@ -542,8 +546,14 @@
 
   {#if lintWarnings.length > 0}
     <section class="panel mt-16">
-      <div class="panel-head"><h3>Lint warnings</h3><span class="muted small">{lintWarnings.length}</span></div>
+      <div class="panel-head">
+        <h3>Lint warnings</h3>
+        <span class="muted small">{lintWarnings.length}{#if lintStale} · draft changed{/if}</span>
+      </div>
       <div class="panel-body stack tight">
+        {#if lintStale}
+          <div class="notice info"><TriangleAlert size={14} /><span>Draft changed since lint ran. Run Lint again for current warnings.</span></div>
+        {/if}
         {#each lintWarnings as warning, index (warning.rule + index)}
           <div class="notice {warning.severity === 'warning' ? 'warn' : 'info'}">
             <TriangleAlert size={14} />
@@ -560,7 +570,7 @@
         <h3>Stimulate before applying</h3>
         <div class="sub">Run the draft over retained flows, an embedded fixture or a completed PCAP Lab job. Nothing is written.</div>
       </div>
-      <button class="btn primary small" onclick={() => void simulate()} disabled={simulating || !session.canManage}>
+      <button class="btn primary small" onclick={() => void simulate()} disabled={simulating}>
         {#if simulating}<span class="spinner"></span>{/if} Run simulation
       </button>
     </div>
@@ -601,6 +611,12 @@
         {/if}
       </div>
       {#if sim}
+        {#if simStale}
+          <div class="notice warn mt-16">
+            <TriangleAlert size={14} />
+            <span>Draft changed since this simulation ran. Run simulation again to compare the current draft.</span>
+          </div>
+        {/if}
         <div class="notice info mt-16">
           Evaluated <strong>{sim.evaluated}</strong> flows · <strong>{sim.changed}</strong> action changes · <strong>{sim.rule_changed}</strong> rule changes
           {#if sim.truncated}<span> · showing the first 200</span>{/if}

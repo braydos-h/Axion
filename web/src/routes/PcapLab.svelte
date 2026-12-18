@@ -7,6 +7,7 @@
     Play,
     RefreshCw,
     Trash2,
+    TriangleAlert,
     Upload,
     X,
   } from '@lucide/svelte';
@@ -15,6 +16,7 @@
   import { router } from '../lib/router.svelte';
   import { toasts } from '../lib/toasts.svelte';
   import EmptyState from '../lib/EmptyState.svelte';
+  import Modal from '../lib/Modal.svelte';
   import type {
     DetectionEvent,
     Flow,
@@ -42,6 +44,11 @@
   let uploading = $state(false);
   let dragActive = $state(false);
   let error = $state<string | null>(null);
+  let samplesError = $state<string | null>(null);
+  let jobsLoaded = $state(false);
+  let samplesLoading = $state(true);
+  let deleteTarget = $state<PcapJobSummary | null>(null);
+  let deleting = $state(false);
   let fileInput: HTMLInputElement | undefined = $state();
   let startingSample = $state<string | null>(null);
 
@@ -52,15 +59,21 @@
       error = null;
     } catch (err) {
       error = err instanceof Error ? err.message : 'Unable to list PCAP jobs';
+    } finally {
+      jobsLoaded = true;
     }
   }
 
   async function loadSamples() {
+    samplesLoading = true;
     try {
       const payload = await apiFetch<{ samples: SampleSummary[] }>('/api/v1/samples');
       samples = payload.samples;
-    } catch {
-      // catalog is optional on older servers
+      samplesError = null;
+    } catch (err) {
+      samplesError = err instanceof Error ? err.message : 'Unable to load embedded samples';
+    } finally {
+      samplesLoading = false;
     }
   }
 
@@ -157,16 +170,21 @@
   }
 
   async function cancelJob(job: PcapJobSummary) {
+    if (!session.canManage) return;
     try {
       await apiFetch(`/api/v1/pcap/jobs/${job.id}/cancel`, { method: 'POST' });
       toasts.ok('Cancellation requested');
       await loadJobs();
+      if (selectedId === job.id) await loadDetail(job.id);
     } catch (err) {
       toasts.error(err instanceof Error ? err.message : 'Cancel failed');
     }
   }
 
-  async function deleteJob(job: PcapJobSummary) {
+  async function deleteJob() {
+    const job = deleteTarget;
+    if (!job || deleting) return;
+    deleting = true;
     try {
       await apiFetch(`/api/v1/pcap/jobs/${job.id}`, { method: 'DELETE' });
       toasts.ok('Job and temporary capture removed');
@@ -174,9 +192,19 @@
         selectedId = null;
         detail = null;
       }
+      deleteTarget = null;
       await loadJobs();
     } catch (err) {
       toasts.error(err instanceof Error ? err.message : 'Delete failed');
+    } finally {
+      deleting = false;
+    }
+  }
+
+  function rowKey(event: KeyboardEvent, run: () => void) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      run();
     }
   }
 
@@ -196,8 +224,10 @@
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = `${detail.name.replace(/\.[^.]+$/, '')}-axion-report.json`;
+    document.body.appendChild(anchor);
     anchor.click();
-    URL.revokeObjectURL(url);
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
 
   const report = $derived(detail?.report ?? null);
@@ -246,7 +276,12 @@
         ondragleave={() => (dragActive = false)}
         ondrop={onDrop}
         onclick={() => session.canManage && fileInput?.click()}
-        onkeydown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && session.canManage) fileInput?.click(); }}
+        onkeydown={(event) => {
+          if ((event.key === 'Enter' || event.key === ' ') && session.canManage) {
+            event.preventDefault();
+            fileInput?.click();
+          }
+        }}
       >
         <Upload size={22} class="muted" />
         <div class="strong mt-8">Drop a capture here</div>
@@ -256,7 +291,14 @@
 
       <div>
         <div class="section-title">Embedded samples</div>
+        {#if samplesError}
+          <div class="notice danger small"><TriangleAlert size={14} /><span>{samplesError}</span><button class="btn small" onclick={() => void loadSamples()}>Retry</button></div>
+        {/if}
         <div class="stack tight">
+          {#if samplesLoading && samples.length === 0}
+            <div class="skeleton" style="height: 54px"></div>
+            <div class="skeleton" style="height: 54px"></div>
+          {/if}
           {#each samples as sample (sample.id)}
             <div class="card" style="padding: 10px 12px">
               <div class="row between top">
@@ -283,13 +325,22 @@
       <table class="data">
         <thead><tr><th>Capture</th><th>Status</th><th class="right">Frames</th><th class="right">Flows</th><th class="right">Events</th><th>Created</th><th></th></tr></thead>
         <tbody>
-          {#if jobs.length === 0}
+          {#if !jobsLoaded && jobs.length === 0}
+            <tr>{#each Array(4) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>
+          {:else if jobs.length === 0}
             <tr><td colspan="7" class="empty-row">
               <EmptyState title="No capture analyses yet" message="Upload a pcap/pcapng or run an embedded sample to inspect it with the real engine." />
             </td></tr>
           {:else}
             {#each jobs as job (job.id)}
-              <tr class="clickable {selectedId === job.id ? 'selected' : ''}" onclick={() => selectJob(job.id)}>
+              <tr
+                class="clickable {selectedId === job.id ? 'selected' : ''}"
+                tabindex="0"
+                role="link"
+                aria-label={`Open capture analysis ${job.name}`}
+                onclick={() => selectJob(job.id)}
+                onkeydown={(keyEvent) => rowKey(keyEvent, () => selectJob(job.id))}
+              >
                 <td>
                   <div class="strong small">{job.name}</div>
                   <div class="mono faint small">{job.id}</div>
@@ -305,9 +356,9 @@
                 <td>
                   <div class="row" style="justify-content: flex-end">
                     {#if ['queued', 'running'].includes(job.status)}
-                      <button class="btn ghost icon small" title="Cancel job" onclick={(event) => { event.stopPropagation(); void cancelJob(job); }}><X size={13} /></button>
+                      <button class="btn ghost icon small" title="Cancel job" aria-label={`Cancel job ${job.name}`} disabled={!session.canManage} onclick={(event) => { event.stopPropagation(); void cancelJob(job); }}><X size={13} /></button>
                     {/if}
-                    <button class="btn ghost icon small" title="Delete job and capture" onclick={(event) => { event.stopPropagation(); void deleteJob(job); }}><Trash2 size={13} /></button>
+                    <button class="btn ghost icon small" title="Delete job and capture" aria-label={`Delete job ${job.name}`} disabled={!session.canManage} onclick={(event) => { event.stopPropagation(); deleteTarget = job; }}><Trash2 size={13} /></button>
                   </div>
                 </td>
               </tr>
@@ -334,7 +385,7 @@
       <div class="row wrap">
         {#if detail?.report}
           <button class="btn small" onclick={() => void copyJobId(detail!.id)}><Copy size={13} /> Copy job ID</button>
-          <button class="btn small" onclick={() => router.navigate('policies')}><FlaskConical size={13} /> Open Policy Studio</button>
+          <button class="btn small" onclick={() => router.navigate('policies', { job: detail!.id })}><FlaskConical size={13} /> Open Policy Studio</button>
           <button class="btn small" onclick={exportReport}><Download size={13} /> Export report</button>
         {/if}
         <button class="btn ghost small" onclick={() => { selectedId = null; detail = null; }}><X size={13} /> Close</button>
@@ -345,6 +396,8 @@
       <div class="panel-body"><div class="skeleton" style="height: 180px"></div></div>
     {:else if detail?.status === 'failed'}
       <div class="panel-body"><div class="notice danger"><strong>Analysis failed.</strong> {detail.error ?? 'Unknown error'}</div></div>
+    {:else if detail?.status === 'cancelled'}
+      <div class="panel-body"><div class="notice warn"><strong>Analysis cancelled.</strong> {formatNumber(detail.progress_records)} frame(s) had been processed before cancellation. The temporary upload is removed.</div></div>
     {:else if detail && !detail.report}
       <div class="panel-body">
         <div class="notice info"><span class="spinner"></span> <span>Analysis is {detail.status}. Frames processed: {formatNumber(detail.progress_records)}. This view refreshes automatically.</span></div>
@@ -378,7 +431,14 @@
                     <tr><td colspan="6" class="empty-row">No flows decoded from this capture.</td></tr>
                   {/if}
                   {#each report.flows as flow (flow.id)}
-                    <tr class="clickable {selectedFlow?.id === flow.id ? 'selected' : ''}" onclick={() => (selectedFlow = flow)}>
+                    <tr
+                      class="clickable {selectedFlow?.id === flow.id ? 'selected' : ''}"
+                      tabindex="0"
+                      role="link"
+                      aria-label={`Inspect flow ${flow.id}`}
+                      onclick={() => (selectedFlow = flow)}
+                      onkeydown={(keyEvent) => rowKey(keyEvent, () => (selectedFlow = flow))}
+                    >
                       <td class="mono small">{flow.client}</td>
                       <td class="mono small">{flow.server}</td>
                       <td>{#each flow.detected_protocols.slice(0, 2) as protocol}<span class="pill">{protocol}</span>{/each}</td>
@@ -426,7 +486,14 @@
                     <tr><td colspan="5" class="empty-row">No detection events were emitted for this capture.</td></tr>
                   {/if}
                   {#each report.events as event (event.id)}
-                    <tr class="clickable {selectedEvent?.id === event.id ? 'selected' : ''}" onclick={() => (selectedEvent = event)}>
+                    <tr
+                      class="clickable {selectedEvent?.id === event.id ? 'selected' : ''}"
+                      tabindex="0"
+                      role="link"
+                      aria-label={`Inspect detection ${event.id}`}
+                      onclick={() => (selectedEvent = event)}
+                      onkeydown={(keyEvent) => rowKey(keyEvent, () => (selectedEvent = event))}
+                    >
                       <td class="mono small">{event.src}:{event.src_port} → {event.dst}:{event.dst_port}</td>
                       <td>{#each event.protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}</td>
                       <td class="num">{percent(event.confidence)}</td>
@@ -454,4 +521,18 @@
       </div>
     {/if}
   </section>
+{/if}
+
+{#if deleteTarget}
+  <Modal title="Delete capture analysis?" onclose={() => (deleteTarget = null)}>
+    <div class="stack">
+      <p>Delete <strong>{deleteTarget.name}</strong> and its temporary upload/report from this Axion instance? This cannot be undone.</p>
+      <div class="row between">
+        <button class="btn" onclick={() => (deleteTarget = null)} disabled={deleting}>Cancel</button>
+        <button class="btn danger" onclick={() => void deleteJob()} disabled={deleting}>
+          {#if deleting}<span class="spinner"></span>{/if} Delete analysis
+        </button>
+      </div>
+    </div>
+  </Modal>
 {/if}

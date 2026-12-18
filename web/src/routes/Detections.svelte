@@ -22,6 +22,7 @@
       q: query.q ?? '',
       action: query.action ?? '',
       protocol: query.protocol ?? '',
+      category: query.category ?? '',
       rule: query.rule ?? '',
       min_confidence: query.min_confidence ?? '',
       blocked: query.blocked ?? '',
@@ -34,10 +35,13 @@
   let error = $state<string | null>(null);
   let lastKey = '';
   let selectedId = $derived(router.route.query.event ? Number(router.route.query.event) : null);
+  let detailEvent = $state<DetectionEvent | null>(null);
+  let detailLoading = $state(false);
+  let detailError = $state<string | null>(null);
 
   function paramsFrom(query: Record<string, string>): URLSearchParams {
     const params = new URLSearchParams();
-    for (const key of ['q', 'action', 'protocol', 'rule', 'min_confidence', 'blocked']) {
+    for (const key of ['q', 'action', 'protocol', 'category', 'rule', 'min_confidence', 'blocked']) {
       if (query[key]) params.set(key, query[key]);
     }
     params.set('limit', query.limit ?? '200');
@@ -68,10 +72,44 @@
 
   onMount(() => {
     const timer = window.setInterval(() => {
-      if (!status.paused && !error) void load(true);
+      if (!status.paused) void load(true);
     }, 4000);
     return () => window.clearInterval(timer);
   });
+
+  $effect(() => {
+    const id = selectedId;
+    detailEvent = null;
+    detailError = null;
+    if (!id) {
+      detailLoading = false;
+      return;
+    }
+    detailLoading = true;
+    let cancelled = false;
+    void apiFetch<{ event: DetectionEvent }>(`/api/v1/events/${id}`)
+      .then((detail) => {
+        if (!cancelled && selectedId === id) detailEvent = detail.event;
+      })
+      .catch((err) => {
+        if (!cancelled && selectedId === id) {
+          detailError = err instanceof Error ? err.message : 'Unable to load event detail';
+        }
+      })
+      .finally(() => {
+        if (!cancelled && selectedId === id) detailLoading = false;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  function rowKey(event: KeyboardEvent, run: () => void) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      run();
+    }
+  }
 
   function apply(overrides: Record<string, string | number | undefined> = {}) {
     const source = { ...filters, ...overrides };
@@ -105,15 +143,23 @@
     params.delete('limit');
     params.delete('offset');
     try {
-      await downloadFile(`/api/v1/export/events?${params.toString()}`, `axion-events.${format}`);
-      toasts.ok(`Exported detections as ${format.toUpperCase()}`);
+      const result = await downloadFile(`/api/v1/export/events?${params.toString()}`, `axion-events.${format}`);
+      const exported = result.headers.get('x-axion-exported');
+      const total = result.headers.get('x-axion-total');
+      if (result.headers.get('x-axion-truncated') === 'true') {
+        toasts.warn(`Exported ${exported ?? 'the first 10,000'} of ${total ?? 'more'} matching events (export limit 10,000)`);
+      } else {
+        toasts.ok(`Exported ${exported ?? ''} detections as ${format.toUpperCase()}`.replace('  ', ' '));
+      }
     } catch (err) {
       toasts.error(err instanceof Error ? err.message : 'Export failed');
     }
   }
 
   const items = $derived(response?.items ?? []);
-  const selected = $derived(selectedId ? items.find((event) => event.id === selectedId) ?? null : null);
+  const selected = $derived(
+    selectedId ? detailEvent ?? items.find((event) => event.id === selectedId) ?? null : null,
+  );
   const total = $derived(response?.total ?? 0);
   const offset = $derived(response?.offset ?? 0);
   const limit = $derived(response?.limit ?? 200);
@@ -121,7 +167,7 @@
   const actionFacet = $derived(Object.keys(response?.facets.action ?? {}).sort());
   const categoryFacet = $derived(Object.keys(response?.facets.category ?? {}).sort());
   const ruleFacet = $derived(
-    Array.from(new Set(items.map((event) => event.matched_rule).filter(Boolean) as string[])).sort(),
+    Object.keys(response?.facets.rule ?? {}).sort(),
   );
 
   function page(delta: number) {
@@ -169,6 +215,11 @@
       {#each protocolFacet as protocol}<option value={protocol}>{protocol}</option>{/each}
       {#if filters.protocol && !protocolFacet.includes(filters.protocol)}<option value={filters.protocol}>{filters.protocol}</option>{/if}
     </select>
+    <select class="select small" bind:value={filters.category} onchange={() => apply()} aria-label="Category">
+      <option value="">All categories</option>
+      {#each categoryFacet as category}<option value={category}>{titleCase(category)}</option>{/each}
+      {#if filters.category && !categoryFacet.includes(filters.category)}<option value={filters.category}>{filters.category}</option>{/if}
+    </select>
     <select class="select small" bind:value={filters.rule} onchange={() => apply()} aria-label="Matched rule">
       <option value="">All rules</option>
       {#each ruleFacet as rule}<option value={rule}>{rule}</option>{/each}
@@ -201,7 +252,14 @@
           </td></tr>
         {:else}
           {#each items as event (event.id)}
-            <tr class="clickable {selectedId === event.id ? 'selected' : ''}" onclick={() => openEvent(event.id)}>
+            <tr
+              class="clickable {selectedId === event.id ? 'selected' : ''}"
+              tabindex="0"
+              role="link"
+              aria-label={`Open detection ${event.id}`}
+              onclick={() => openEvent(event.id)}
+              onkeydown={(keyEvent) => rowKey(keyEvent, () => openEvent(event.id))}
+            >
               <td class="mono muted nowrap">{formatTime(event.ts_ms)}</td>
               <td>
                 <div class="mono small">{event.src}:{event.src_port} → {event.dst}:{event.dst_port}</div>
@@ -270,8 +328,10 @@
         <li>A heuristic category is scored evidence, not cryptographic proof of the application.</li>
         <li>In monitor mode or dry-run, the action is a policy outcome and no packet was dropped.</li>
       </ul>
+    {:else if detailLoading && !detailError}
+      <div class="stack"><div class="skeleton" style="height: 34px"></div><div class="skeleton" style="height: 140px"></div></div>
     {:else}
-      <div class="notice info">This event is no longer in the bounded recent buffer. <a href="#/detections" onclick={closeEvent}>Return to the inbox</a>.</div>
+      <div class="notice info">{detailError ?? 'This event is no longer in the bounded recent buffer.'} <a href="#/detections" onclick={closeEvent}>Return to the inbox</a>.</div>
     {/if}
   </Drawer>
 {/if}

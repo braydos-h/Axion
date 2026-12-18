@@ -327,17 +327,10 @@ impl NfQueue {
                 break;
             }
             let data = &self.recv_buf[..n as usize];
-            let debug = std::env::var_os("AXION_NFQUEUE_DEBUG").is_some();
-            if debug {
-                eprintln!("nfqueue recv n={n}");
-            }
             let mut offset = 0usize;
             while offset + 16 <= data.len() {
                 let len = u32::from_ne_bytes(data[offset..offset + 4].try_into().unwrap()) as usize;
                 if len < 16 || offset + len > data.len() {
-                    if debug {
-                        eprintln!("nfqueue malformed len={len} offset={offset} n={n}");
-                    }
                     break;
                 }
                 let msg_type = u16::from_ne_bytes(data[offset + 4..offset + 6].try_into().unwrap());
@@ -350,19 +343,9 @@ impl NfQueue {
                         }
                     }
                 } else if msg_type == (NFNL_SUBSYS_QUEUE << 8) | NFQNL_MSG_PACKET {
-                    let parsed = parse_packet(&data[offset..offset + len]);
-                    if debug {
-                        eprintln!(
-                            "nfqueue packet msg len={len} parsed={} bytes={:02x?}",
-                            parsed.is_some(),
-                            &data[offset..offset + len.min(96)]
-                        );
-                    }
-                    if let Some(packet) = parsed {
+                    if let Some(packet) = parse_packet(&data[offset..offset + len]) {
                         out.push(packet);
                     }
-                } else if debug {
-                    eprintln!("nfqueue msg type=0x{msg_type:x} len={len}");
                 }
                 offset += align4(len);
             }
@@ -445,7 +428,8 @@ fn parse_packet(msg: &[u8]) -> Option<QueuePacket> {
         }
         let value = &attrs[4..alen];
         match atype {
-            NFQA_PACKET_HDR if value.len() >= 8 => {
+            // The packed UAPI struct is 7 bytes: be32 packet_id, be16 hw_protocol, u8 hook.
+            NFQA_PACKET_HDR if value.len() >= 7 => {
                 id = Some(u32::from_be_bytes([value[0], value[1], value[2], value[3]]));
                 hw_protocol = u16::from_be_bytes([value[4], value[5]]);
                 hook = value[6];
@@ -537,7 +521,7 @@ mod tests {
         hdr.extend_from_slice(&42u32.to_be_bytes());
         hdr.extend_from_slice(&0x0800u16.to_be_bytes());
         hdr.push(1);
-        hdr.push(0);
+        // Packed kernel struct is 7 bytes (no trailing padding byte).
         put_attr(&mut attrs, NFQA_PACKET_HDR, &hdr);
         let payload = [
             0x45u8, 0, 0, 20, 0, 0, 0, 0, 64, 1, 0, 0, 192, 0, 2, 1, 198, 51, 100, 1,
@@ -559,7 +543,6 @@ mod tests {
         hdr.extend_from_slice(&7u32.to_be_bytes());
         hdr.extend_from_slice(&0x0800u16.to_be_bytes());
         hdr.push(3);
-        hdr.push(0);
         put_attr(&mut attrs, NFQA_PACKET_HDR, &hdr);
         let mut msg = vec![0u8; 20];
         msg.extend_from_slice(&attrs);

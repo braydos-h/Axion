@@ -62,7 +62,6 @@
     else if (flow.client_ip) query.ip = flow.client_ip;
     if (flow.detected_protocols[0]) query.protocol = flow.detected_protocols[0];
     router.navigate('flows', query);
-    onclose();
   }
 
   function printReport() {

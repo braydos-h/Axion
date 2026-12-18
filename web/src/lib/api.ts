@@ -72,8 +72,14 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   return (await response.text()) as T;
 }
 
-export async function downloadFile(path: string, filename: string): Promise<void> {
+export async function downloadFile(
+  path: string,
+  filename: string,
+): Promise<{ headers: Headers }> {
   const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store' });
+  if (response.status === 401 && path !== '/api/v1/session') {
+    unauthorizedHandler?.();
+  }
   if (!response.ok) {
     let message = `Download failed (HTTP ${response.status})`;
     try {
@@ -92,5 +98,6 @@ export async function downloadFile(path: string, filename: string): Promise<void
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  return { headers: response.headers };
 }

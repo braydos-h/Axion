@@ -344,6 +344,7 @@ async fn capture_configure(
     Json(request): Json<CaptureConfigureRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
+    let expected_version = runtime.config_revision();
     let mut doc: DocumentMut = super::policy::current_document(&runtime)?;
     if doc.get("capture").is_none() {
         doc["capture"] = Item::Table(toml_edit::Table::new());
@@ -373,7 +374,7 @@ async fn capture_configure(
     let outcome = runtime
         .apply_config_text(
             &doc.to_string(),
-            Some(runtime.config_revision()),
+            Some(expected_version),
             &auth.actor,
             auth.remote.clone(),
         )

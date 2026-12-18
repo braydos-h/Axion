@@ -132,15 +132,24 @@ pub fn capabilities() -> Capabilities {
 pub fn nfqueue_bound_queues() -> Result<Vec<u16>, String> {
     let text = std::fs::read_to_string("/proc/net/netfilter/nfnetlink_queue")
         .map_err(|err| format!("read nfnetlink_queue: {err}"))?;
+    Ok(parse_bound_queues(&text))
+}
+
+/// `/proc/net/netfilter/nfnetlink_queue` has no header row in current Linux
+/// kernels: each line starts with the queue number. Accept both header-less
+/// and header-bearing samples safely by ignoring non-numeric first columns.
+fn parse_bound_queues(text: &str) -> Vec<u16> {
     let mut queues = BTreeSet::new();
-    for line in text.lines().skip(1) {
-        if let Some(first) = line.split_whitespace().next() {
-            if let Ok(queue) = first.parse::<u16>() {
-                queues.insert(queue);
-            }
+    for line in text.lines() {
+        if let Some(queue) = line
+            .split_whitespace()
+            .next()
+            .and_then(|first| first.parse::<u16>().ok())
+        {
+            queues.insert(queue);
         }
     }
-    Ok(queues.into_iter().collect())
+    queues.into_iter().collect()
 }
 
 pub fn doctor(inputs: &DoctorInputs<'_>, interfaces: &[InterfaceInfo]) -> Vec<DoctorCheck> {
@@ -483,4 +492,19 @@ fn executable_in_path(name: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_bound_queues_including_queue_zero() {
+        // Header-less kernel format: queue 0 is the first line and must not be skipped.
+        let sample = "0 12345 0 0 2 0 0\n7 23456 1 0 2 0 0\n";
+        assert_eq!(parse_bound_queues(sample), vec![0, 7]);
+        // Tolerate a header row if a future kernel adds one.
+        let heuristic = "# queue num\n0 12345 0 0 2 0 0\n";
+        assert_eq!(parse_bound_queues(heuristic), vec![0]);
+    }
 }

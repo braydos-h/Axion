@@ -64,6 +64,7 @@ pub enum ConfigApplyError {
     Invalid(Vec<ValidationIssue>),
     Conflict(u64),
     ReadOnly,
+    BadRequest(String),
     Io(String),
     Runtime(String),
 }
@@ -89,6 +90,7 @@ impl std::fmt::Display for ConfigApplyError {
             Self::ReadOnly => f.write_str(
                 "the configuration file is not writable by this process; edits are read-only",
             ),
+            Self::BadRequest(message) => write!(f, "invalid request: {message}"),
             Self::Io(message) => write!(f, "configuration storage error: {message}"),
             Self::Runtime(message) => write!(f, "configuration could not be applied: {message}"),
         }
@@ -267,13 +269,11 @@ impl Runtime {
     }
 
     fn start_enforcement_with(&self, config: &Config) -> Result<()> {
-        // Inline and passive capture are mutually exclusive data paths. Stop
-        // capture before taking the enforcement lock to avoid lock inversion.
-        self.stop_capture();
-        let mut slot = self.enforcement.lock();
-        if slot.is_some() {
+        if self.enforcement.lock().is_some() {
             bail!("inline enforcement queue is already attached");
         }
+        // Bind NFQUEUE before touching passive capture: a missing capability
+        // or kernel module must not leave the service with no data path.
         let queue = NfQueue::open(
             config.firewall.queue_num,
             config.firewall.queue_max_len,
@@ -287,6 +287,13 @@ impl Runtime {
                 config.firewall.queue_num, config.firewall.queue_num
             )
         })?;
+        // Inline and passive capture are mutually exclusive data paths. Stop
+        // capture before taking the enforcement lock to avoid lock inversion.
+        self.stop_capture();
+        let mut slot = self.enforcement.lock();
+        if slot.is_some() {
+            bail!("inline enforcement queue is already attached");
+        }
         let queue_num = queue.queue_num();
         let handle = firewall::spawn(
             Arc::clone(&self.engine),
@@ -436,9 +443,22 @@ impl Runtime {
         }
 
         let old_config = self.engine.config();
+        let old_raw = fs::read_to_string(&self.config_path).ok();
+        let old_existed = self.config_path.exists();
+        let old_dry_run = self.engine.dry_run();
+        let old_mode = self.engine.mode();
         let backup = self
             .backup_current_config(current_version)
             .map_err(|err| ConfigApplyError::Io(format!("{err:#}")))?;
+        let restore_file = || {
+            if old_existed {
+                if let Some(raw) = &old_raw {
+                    let _ = self.write_config_file(raw);
+                }
+            } else {
+                let _ = fs::remove_file(&self.config_path);
+            }
+        };
         self.write_config_file(text)
             .map_err(|err| ConfigApplyError::Io(err.to_string()))?;
         if let Err(err) = self
@@ -447,15 +467,20 @@ impl Runtime {
             .replace_config(Arc::new(candidate.clone()))
         {
             // Put the previous file back if compilation unexpectedly fails.
-            if let Some(name) = &backup {
-                if let Ok(old) = fs::read(self.backup_path(name)) {
-                    let _ = self.write_config_file(&String::from_utf8_lossy(&old));
-                }
-            }
+            restore_file();
             return Err(ConfigApplyError::Runtime(format!("{err:#}")));
         }
         self.engine.set_dry_run(candidate.general.dry_run);
         if let Err(err) = self.engine.set_mode(candidate.general.mode) {
+            // Roll back both the in-memory snapshot and the file if mode
+            // activation fails after the write.
+            restore_file();
+            let _ = self
+                .engine
+                .rules()
+                .replace_config(Arc::new((*old_config).clone()));
+            self.engine.set_dry_run(old_dry_run);
+            let _ = self.engine.set_mode(old_mode);
             return Err(ConfigApplyError::Runtime(format!("{err:#}")));
         }
         let restart_required = restart_required(&old_config, &candidate);
@@ -582,19 +607,23 @@ impl Runtime {
         remote: Option<String>,
     ) -> std::result::Result<ConfigApplyOutcome, ConfigApplyError> {
         if !is_safe_backup_name(name) {
-            return Err(ConfigApplyError::Io("invalid backup name".to_string()));
+            return Err(ConfigApplyError::BadRequest(
+                "invalid backup name".to_string(),
+            ));
         }
+        let expected_version = self.config_revision();
         let path = self.backup_path(name);
         let text =
             fs::read_to_string(&path).map_err(|err| ConfigApplyError::Io(err.to_string()))?;
-        let outcome = self.apply_config_text(&text, None, actor, remote)?;
+        let outcome =
+            self.apply_config_text(&text, Some(expected_version), actor, remote.clone())?;
         self.audit.record(
             actor,
             "config.restore",
             name,
             format!("restored configuration backup; version {}", outcome.version),
             "ok",
-            None,
+            remote,
         );
         Ok(outcome)
     }

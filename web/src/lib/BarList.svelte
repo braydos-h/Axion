@@ -28,7 +28,7 @@
         </div>
         <div class="bar-value mono right">
           {valueFormatter(item.value)}
-          {#if item.sub}<span class="faint" title={item.sub}> ·</span>{/if}
+          {#if item.sub}<span class="faint small"> · {item.sub}</span>{/if}
         </div>
       </div>
     {/each}

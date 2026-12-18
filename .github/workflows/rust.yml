@@ -33,6 +33,16 @@ jobs:
         run: cargo test --locked
       - name: Embedded dashboard checks
         run: node tests/web-ui.cjs
+      - name: Console typecheck, unit tests and bundle reproducibility
+        run: |
+          set -euo pipefail
+          cd web
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+          npm run build
+          cd ..
+          git diff --exit-code -- src/api/web
       - name: Compile benchmarks
         run: cargo bench --no-run --locked
       - name: Release build

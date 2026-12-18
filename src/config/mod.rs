@@ -500,6 +500,16 @@ impl Config {
                 "must be in [1024, 16777216]",
             );
         }
+        if self.general.log_level.trim().is_empty()
+            || self.general.log_level.len() > 64
+            || self.general.log_level.chars().any(char::is_control)
+        {
+            push(
+                &mut issues,
+                "general.log_level",
+                "must be a non-empty tracing filter up to 64 printable characters",
+            );
+        }
         if self.general.max_fragment_bytes < 65535
             || self.general.max_fragment_bytes > 1024 * 1024 * 1024
         {
@@ -554,6 +564,29 @@ impl Config {
         }
         if self.api.token.as_deref().is_some_and(str::is_empty) {
             push(&mut issues, "api.token", "must not be empty when set");
+        }
+        if let Some(token) = &self.api.token {
+            if token.len() > 1024 || token.chars().any(char::is_control) {
+                push(
+                    &mut issues,
+                    "api.token",
+                    "must be at most 1024 characters and contain no control characters",
+                );
+            }
+        }
+        for host in &self.api.allowed_hosts {
+            if host.trim().is_empty()
+                || host.len() > 255
+                || host
+                    .chars()
+                    .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '/')
+            {
+                push(
+                    &mut issues,
+                    "api.allowed_hosts",
+                    format!("invalid allowed host {host:?}"),
+                );
+            }
         }
         if !self.api.bind.ip().is_loopback()
             && self.api.token.as_deref().unwrap_or("").is_empty()
@@ -629,6 +662,12 @@ impl Config {
                     &mut issues,
                     format!("{base}.name"),
                     "rule name must not be empty",
+                );
+            } else if rule.name.len() > 128 || rule.name.chars().any(char::is_control) {
+                push(
+                    &mut issues,
+                    format!("{base}.name"),
+                    "rule name must be at most 128 characters and contain no control characters",
                 );
             }
             if !names.insert(rule.name.clone()) {

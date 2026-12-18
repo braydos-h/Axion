@@ -45,7 +45,17 @@ async fn upload_job(
     let mut filename: Option<String> = None;
     let mut written: usize = 0;
     let mut failed: Option<ApiError> = None;
-    while let Ok(Some(mut field)) = multipart.next_field().await {
+    loop {
+        let mut field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(err) => {
+                failed = Some(ApiError::bad_request(format!(
+                    "invalid multipart upload: {err}"
+                )));
+                break;
+            }
+        };
         let field_name = field.name().unwrap_or("").to_string();
         if field_name != "file" && field.file_name().is_none() {
             continue;
@@ -57,18 +67,29 @@ async fn upload_job(
             break;
         }
         filename = Some(field.file_name().unwrap_or("upload.pcap").to_string());
-        while let Ok(Some(chunk)) = field.chunk().await {
-            written = written.saturating_add(chunk.len());
-            if written > MAX_PCAP_UPLOAD {
-                failed = Some(ApiError::payload_too_large(format!(
-                    "capture exceeds the {} MiB upload limit",
-                    MAX_PCAP_UPLOAD / (1024 * 1024)
-                )));
-                break;
-            }
-            if let Err(err) = file.write_all(&chunk).await {
-                failed = Some(ApiError::internal(format!("write upload: {err}")));
-                break;
+        loop {
+            match field.chunk().await {
+                Ok(Some(chunk)) => {
+                    written = written.saturating_add(chunk.len());
+                    if written > MAX_PCAP_UPLOAD {
+                        failed = Some(ApiError::payload_too_large(format!(
+                            "capture exceeds the {} MiB upload limit",
+                            MAX_PCAP_UPLOAD / (1024 * 1024)
+                        )));
+                        break;
+                    }
+                    if let Err(err) = file.write_all(&chunk).await {
+                        failed = Some(ApiError::internal(format!("write upload: {err}")));
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    failed = Some(ApiError::bad_request(format!(
+                        "could not read uploaded capture: {err}"
+                    )));
+                    break;
+                }
             }
         }
         if failed.is_some() {

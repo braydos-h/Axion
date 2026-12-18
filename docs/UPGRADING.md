@@ -1,0 +1,106 @@
+# Upgrading
+
+## Upgrading to Axion 1.0
+
+Axion 1.0 replaces the original two-tab telemetry dashboard with the embedded
+Svelte operator console and adds a runtime control plane. Existing CLI configs
+remain compatible: new configuration fields have defaults and the legacy
+`/api/*` endpoints remain available.
+
+### Behaviour changes to review
+
+1. **The console is read-only without `api.token`.**
+   Previously the dashboard had a small token field but no full management
+   plane. In 1.0, mutations (mode/dry-run, rule/config apply, capture/queue
+   controls, alerts) require a configured management token and either a bearer
+   header or a browser login session. If your deployment intentionally has no
+   token, the console displays a persistent read-only banner and GET/query
+   endpoints continue to work.
+
+   To enable management:
+
+   ```toml
+   [api]
+   token = "use-a-long-random-token"
+   ```
+
+   or set `AXION_API_TOKEN`. Scripts can send `X-Axion-Token: <token>` or
+   `Authorization: Bearer <token>`; the browser exchanges the token for an
+   `HttpOnly; SameSite=Strict` cookie and CSRF token (nothing is stored in
+   localStorage/sessionStorage).
+
+2. **New `[api]` fields** (optional, defaults shown):
+
+   ```toml
+   allowed_hosts = []      # extra Host values allowed for cookie sessions
+   cookie_secure = false   # set true behind TLS so the cookie gets Secure
+   ```
+
+3. **Host header validation on all API routes.** Every `/api/*` data/control
+   request (including GET) now validates `Host` against loopback names, the
+   bind IP, literal IP hosts for wildcard binds, and `api.allowed_hosts`.
+   Reverse-proxy deployments using a hostname must add it to `api.allowed_hosts`
+   or receive `403 bad_host`; scripted bearer clients using an IP/hostname Host
+   likewise need an allowed Host.
+
+4. **New `[capture]` optional field:** `pcap_file = "/path/file.pcap"` makes
+   `axion start` replay a capture (monitor-only) instead of live capture.
+   `axion inspect --pcap FILE` is unchanged, and `inspect --pcap FILE --serve`
+   is new.
+
+5. **Persistent state directory:** backups, audit log, alert inbox and PCAP
+   temp jobs live under `$AXION_STATE_DIR` (default `$XDG_STATE_HOME/axion`,
+   `~/.local/state/axion` or `/var/lib/axion`). The sample systemd unit now sets
+   `StateDirectory=axion` and `Environment=AXION_STATE_DIR=/var/lib/axion`. If
+   you use console/API config editing, make `/etc/axion` writable by the service
+   user (the unit documents the `ReadWritePaths=/etc/axion` line).
+
+6. **NFQUEUE inline decoding fix:** the netlink client now reads the kernel UAPI
+   attribute IDs (`NFQA_PAYLOAD = 10`, `NFQA_TIMESTAMP = 4`). Deployments that
+   previously enabled enforcement should re-test queue rules and verdicts on a
+   staging path before production; per-packet `ACCEPT`/`DROP` behavior is now
+   exercised by the privileged CI enforcement test.
+
+7. **API additions:** a versioned `/api/v1/*` control plane (config, rules,
+   simulation, PCAP Lab, alerts, system/diagnostics, capture/enforcement
+   controls, SSE stream, exports) sits alongside legacy `/api/status`,
+   `/api/flows`, `/api/events`, `/api/rules`, `/api/mode`, `/api/dry-run`,
+   `/api/rules/reload` and `/api/demo/*`. `POST /api/rules/reload` still
+   re-reads the config file; console edits write the config file atomically
+   with backups and optimistic concurrency.
+
+8. **Demo-only guard widened:** in `axion demo`, every non-`GET/HEAD` route
+   outside `/api/demo/*` is rejected (`403 demo_read_only`), including the new
+   v1 control plane. The demo console only exposes Demo Lab and Reference.
+
+9. **Frontend assets:** `dashboard.html`, `dashboard.js` and `dashboard.css`
+   were removed. The committed `src/api/web/` Svelte build is embedded in the
+   binary. If you served or scripted against the old static asset paths, use
+   `/` and the hashed `./assets/*` files instead.
+
+10. **Logging/audit:** structured logs are also kept in a bounded in-process
+   ring for the console. Management mutations are recorded in `audit.jsonl`
+   when a state directory is available.
+
+### Compatibility
+
+- Existing TOML configs parse unchanged unless they relied on unknown keys
+  (unknown keys were already rejected).
+- CLI commands `start`, `status`, `rules`, `inspect`, `demo`, `config` keep
+  their flags; `axion doctor` is new.
+- Legacy API consumers that use bearer tokens continue to work. Consumers that
+  relied on unauthenticated mutations must configure `api.token` or use the
+  read-only endpoints.
+- No data migration is required beyond optional state directory creation.
+
+### Recommended upgrade steps
+
+1. Back up `/etc/axion/axion.toml`.
+2. Validate the config: `axion --config /etc/axion/axion.toml config check`.
+3. Ensure `api.token` is set if you want console management (long random value;
+   for non-loopback binds it is required unless `allow_insecure_remote`).
+4. Run `axion --config /etc/axion/axion.toml doctor` on the host.
+5. Restart the service (`systemctl restart axion`) and verify
+   `axion status`, the console login/read-only banner, and `systemctl status`.
+6. If inline enforcement is used, re-verify nftables queue rules and perform a
+   staged allow/drop check before relying on it in production.

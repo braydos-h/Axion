@@ -2,14 +2,16 @@
 
 Axion's Live Demo mode is an isolated, deterministic packet replay laboratory.
 It exists so that anyone can clone the repository, run one command, open the
-dashboard and watch the real Axion pipeline classify example traffic without
-root, capture privileges, NFQUEUE, firewall changes or external network access.
+operator console and watch the real Axion pipeline classify example traffic
+without root, capture privileges, NFQUEUE, firewall changes or external network
+access. The console's **Demo Lab** is also available in a normal `axion start`
+instance; `axion demo` runs it in a default-deny demo-only server.
 
 Nothing in the demo pipeline is a mock classifier. Each session owns a private
 `Engine` and replays committed pcap/pcapng fixtures through the same
 `PcapReader`, packet parsers, flow table, TCP reassembler, DPI classifier,
 detection scoring and rule engine used by live capture and offline inspection.
-The dashboard reports counters, rate samples, flows, evidence, confidence and
+The console reports counters, rate samples, flows, evidence, confidence and
 rule decisions from that engine.
 
 ## Quick start
@@ -32,10 +34,11 @@ axion demo --max-sessions 2
 The command:
 
 1. Forces a fresh monitor-only runtime with capture disabled.
-2. Starts the embedded dashboard and demo API on the selected address.
+2. Starts the embedded console and demo-only API on the selected address.
 3. Embeds the deterministic fixtures in the binary; no files are read from a
    request and no download is required.
-4. Serves the Live Demos view alongside the normal dashboard.
+4. Serves the Demo Lab as the only operational screen (plus Reference).
+   Production routes are denied by default.
 5. Never opens a raw socket, NFQUEUE handle, nftables rule or external
    connection.
 
@@ -66,7 +69,7 @@ The enforcement scenario uses a small demo policy:
 
 The rule engine reports the real matched rule and real action. Because the
 engine is constructed with `can_enforce = false` and monitor mode, `blocked` is
-always false and the dashboard labels drop/reject verdicts **simulated**. No
+always false and the console labels drop/reject verdicts **simulated**. No
 packet is discarded by a demo.
 
 ## Architecture
@@ -89,7 +92,7 @@ private Engine per session
 bounded Telemetry (event ring, 250 ms rate samples, history)
           │
           ▼
-GET /api/demo/sessions/{id} (dashboard polls ~650 ms)
+GET /api/demo/sessions/{id} (console polls ~600 ms)
           │
           ▼
 charts, protocols, flows, events, controls
@@ -121,16 +124,16 @@ bounded by the same event/history limits used in production.
 Reproducibility: fixture order, parser input, classification findings, evidence,
 confidence and rule evaluation are deterministic. Playback pacing, sampled
 rates and wall-clock duration are real measurements of the local run and
-therefore vary with scheduler load, speed and machine performance. The dashboard
+therefore vary with scheduler load, speed and machine performance. The console
 does not present them as a benchmark.
 
 ### Polling vs. SSE
 
-The existing dashboard already polls `/api/status`, `/api/events` and
-`/api/flows`. Demo mode follows that architecture: the UI polls a session detail
-endpoint every 650 ms and the bounded session list every 2.8 s. No SSE or
-WebSocket dependency is added. The backend ticker (50 ms) and UI polling are
-independent; a slow browser cannot slow packet processing.
+The main console uses `/api/v1/overview` plus the SSE `/api/v1/stream` (with a
+3-second polling fallback). Demo Lab uses bounded polling instead: session
+detail every ~600 ms and the session list every ~1.8 s. No WebSocket dependency
+is added. The backend ticker (50 ms) and UI polling are independent; a slow
+browser cannot slow packet processing.
 
 ## API
 
@@ -199,10 +202,13 @@ deliberately separated from production capture and enforcement:
   only a whitelisted scenario ID and a numeric speed.
 - **Isolation:** every session has its own engine, rule store, telemetry, flow
   table and fragment cache. Demo traffic never enters the production engine.
-- **Demo-only guard:** when started by `axion demo`, `POST /api/mode`,
-  `POST /api/dry-run` and `POST /api/rules/reload` return `403`. The rules and
-  policy exposed by `/api/rules` are a sanitised demo server configuration, not
-  the host's production capture policy.
+- **Demo-only guard:** when started by `axion demo`, every non-GET/HEAD route
+  outside `/api/demo/*` (including `/api/mode`, `/api/dry-run`,
+  `/api/rules/reload` and the `/api/v1/*` control plane) returns `403
+  demo_read_only`. The rules and policy exposed by `/api/rules` are a
+  sanitised demo server configuration, not the host's production capture
+  policy. Normal `axion start` instances also mount Demo Lab routes, but they
+  share normal auth/read-only rules and never touch production engine state.
 - **Bounded resources:** session limit, frame limit, per-tick step limit, event
   capacity, rate history, session TTL, speed bounds and the existing request
   body limit.
@@ -295,20 +301,23 @@ link to a deployment unless that URL genuinely exists and is operated by you.
 - `src/api/mod.rs` tests cover scenario listing, session creation, pause,
   resume, reset, stop, flows/events retrieval, authentication, session limits,
   unknown IDs and the demo-only management guard.
-- `tests/web-ui.cjs` checks every demo dashboard element, API wiring, safety
-  text, CSP/security headers, absence of inline scripts/external assets and the
-  request body limit.
-- `cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings`,
-  `cargo fmt --all -- --check`, `node tests/web-ui.cjs` and
+- `tests/web-ui.cjs` checks the committed console bundle for expected markers
+  and route strings, CSP/no-external-asset constraints, absence of legacy
+  console assets and request body limits.
+- `web/src/lib/*.test.ts` (vitest) covers console helper logic; CI also runs
+  `svelte-check`, `npm test` and a bundle reproducibility build.
+- `tests/cli.rs` covers `axion demo` HTTP/playback behavior against the release
+  binary; `cargo test --locked`, `cargo clippy --all-targets --locked -- -D
+  warnings`, `cargo fmt --all -- --check`, `node tests/web-ui.cjs` and
   `cargo build --release --locked` are the release checks.
 
 ## Troubleshooting
 
 - **Address already in use:** choose another `--bind` value.
 - **Dashboard asks for a token:** a token is configured in the API config or
-  `AXION_DEMO_TOKEN` / `AXION_API_TOKEN`. Enter it in the dashboard or unset it.
-- **Demo controls return 403 for mode/dry-run/reload:** expected in demo-only
-  mode. Those are production operations, not demo operations.
+  `AXION_DEMO_TOKEN` / `AXION_API_TOKEN`. Enter it on the console login screen or unset it.
+- **Demo controls return 403 for mode/dry-run/reload/config:** expected in
+  demo-only mode. Those are production operations, not demo operations.
 - **No events for benign TLS:** expected. TLS is an encrypted application
   protocol, not a proxy finding, and default policy does not log it.
 - **A scenario completes quickly:** some fixtures contain one packet. Completion

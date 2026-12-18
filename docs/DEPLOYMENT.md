@@ -4,12 +4,13 @@
 
 | Feature | Requirement |
 |---|---|
-| `inspect --pcap` | none |
+| `inspect --pcap`, `inspect --serve`, `demo` | none (loopback console/API only) |
 | `status`, `rules list` (client) | network access to the API; token if configured |
 | AF_PACKET passive capture | root or `CAP_NET_RAW` |
 | libpcap passive capture | root or `CAP_NET_RAW` + `libpcap.so` |
 | NFQUEUE inline enforcement | root or `CAP_NET_ADMIN` |
 | Installing nftables rules | root or `CAP_NET_ADMIN` in the network namespace |
+| Console config/policy editing | `api.token` set + config file/directory writable by service |
 
 Capability example:
 
@@ -48,7 +49,7 @@ sudo axion --config /etc/axion/axion.toml start --interface eth0 --mode monitor
 
 AF_PACKET sees frames on the interface, including outgoing frames by default.
 Loopback shows a synthetic Ethernet header. Passive capture **never** modifies or
-drops packets, even if rules return DROP; status/dashboard show the would-be
+drops packets, even if rules return DROP; status/console show the would-be
 action and `blocked=false`.
 
 Use `include_outgoing = false` to skip locally originated frames if the kernel
@@ -128,7 +129,9 @@ Runtime NFQUEUE receive/send errors are logged and counted
 (`metrics.enforcement_errors`). The one ordered verdict loop is intentionally
 simple; if it exits unexpectedly (closed socket/permission loss), Axion shuts
 down so systemd restart policy and kernel/nftables fail flags govern the
-outcome. Monitor `/api/status`, `enforcement_errors` and the service state.
+outcome. Monitor `/api/v1/overview` (or legacy `/api/status`),
+`enforcement_errors` and the service state; `axion doctor` and the console's
+Capture & Enforcement screen surface the same checks.
 
 ### Fragmentation and first-packet behaviour
 
@@ -153,6 +156,7 @@ sudo useradd --system --no-create-home --shell /usr/sbin/nologin axion
 sudo install -m 0755 target/release/axion /usr/local/bin/axion
 sudo install -m 0644 config/axion.example.toml /etc/axion/axion.toml
 sudo install -m 0644 packaging/axion.service /etc/systemd/system/axion.service
+sudo install -m 0644 packaging/axion.1 /usr/local/share/man/man1/axion.1
 sudo systemctl daemon-reload
 sudo systemctl enable --now axion
 ```
@@ -160,6 +164,19 @@ sudo systemctl enable --now axion
 The unit starts in monitor mode. For inline, edit `ExecStart` to add
 `--mode enforce`, install queue rules first, and verify with `axion status`.
 Use systemd overrides (`systemctl edit axion`) rather than editing packaged files.
+
+The sample unit runs with `ProtectSystem=strict` and `ProtectHome=true`. It
+creates `/var/lib/axion` via `StateDirectory=axion` and sets
+`AXION_STATE_DIR=/var/lib/axion` so audit logs, backups, alert state and PCAP
+job temp files persist. Console config edits write `/etc/axion/axion.toml`;
+that path is read-only under `ProtectSystem=strict` unless you opt in with:
+
+```systemd
+ReadWritePaths=/etc/axion
+```
+
+Keep it commented for read-only deployments where configuration is managed by
+your config-management tooling.
 
 ## Dashboard and API
 
@@ -171,14 +188,40 @@ random token:
 [api]
 bind = "0.0.0.0:8787"
 token = "use-a-secret-manager"
+allowed_hosts = ["axion.example.com"]   # reverse-proxy Host header(s)
+cookie_secure = true                    # when served over HTTPS
 ```
 
 or `AXION_API_TOKEN`. Configuration validation rejects a non-loopback bind
-without a token unless `allow_insecure_remote = true` is explicitly set. The
-dashboard asks for the token in the browser; it is kept in `sessionStorage`.
+without a token unless `allow_insecure_remote = true` is explicitly set.
 
-The token protects `/api/*`. Static dashboard files are public by design because
-navigation cannot set a bearer header; they contain no live data.
+### Read-only vs unlocked console
+
+Without `api.token` the console/API are **read-only**: GET endpoints, policy
+lint/simulation and config validation work, while every mutation is rejected
+with `403 read_only`. Set `api.token` (or `AXION_API_TOKEN`) and restart Axion
+to enable mode/capture controls, rule/config edits, alerts and acknowledgements.
+The browser exchanges the token for an `HttpOnly; SameSite=Strict` session
+cookie plus a per-session CSRF token; the token is never stored in browser
+storage. Scripts can use `X-Axion-Token` or `Authorization: Bearer`. Changing
+`api.token` requires a restart before the new value is accepted.
+
+Every data/control API route validates its `Host` header against loopback
+names, the bind IP, literal IPs for wildcard binds, and `api.allowed_hosts`.
+Behind a reverse proxy, set `allowed_hosts` to the proxy hostname or requests
+will receive `403 bad_host`. Unsafe cookie requests also require matching
+Origin and the CSRF header; login is rate limited. Static console assets are
+public by design because navigation cannot set a bearer header; they contain no
+live data.
+
+### Configuration editing from the console
+
+The System → Configuration editor and Policies → Apply draft write the
+configured TOML file atomically after validation and compilation, keeping an
+owner-only backup in the state directory. API/token changes apply after a
+restart; policy/rules/thresholds apply live. `SIGHUP` and
+`POST /api/rules/reload` reload from disk through the same validation path.
+Backups may contain secrets; protect the state directory accordingly.
 
 ### Public demo hosting
 
@@ -209,6 +252,7 @@ example. No hosted demo URL is maintained by this repository.
 ```bash
 axion status
 curl -s http://127.0.0.1:8787/api/health
+axion doctor
 nft list table inet axion_dpi
 cat /proc/net/netfilter/nfnetlink_queue
 journalctl -u axion -f
@@ -221,9 +265,13 @@ journalctl -u axion -f
 | Traffic hangs after starting | queue rule without `bypass`, Axion not running/crashed |
 | No inline drops | nft rule port/chain missing; `status` mode/enforcement; queue number match |
 | `libpcap.so not found` | install runtime package or use `af_packet` |
-| Dashboard 401 | configure/enter token |
+| Console read-only banner / API 403 `read_only` | configure `api.token` and restart |
+| Console 401 | session expired or token mismatch; sign in again |
+| API 403 `bad_host` | add the reverse-proxy hostname to `api.allowed_hosts` |
+| Config editor says read-only | config file/dir not writable by service user (see `ReadWritePaths`) |
 | Rules reload 400 | `axion rules validate`; prior rules stay active |
 | High capture_drops | raise queue_capacity or reduce packet rate/workers |
+| PCAP upload rejected at 65 MiB | capture exceeds the 64 MiB upload limit; use `axion inspect` |
 
 ## Smoke test without privileges
 
@@ -232,5 +280,5 @@ bash scripts/smoke-test.sh target/release/axion
 ```
 
 This runs offline pcap analysis, starts an API-only instance (`capture.backend =
-"none"`), verifies the embedded dashboard/API, runs CLI status/rules, checks a
+"none"`), verifies the embedded console/API, runs CLI status/rules, checks a
 SOCKS5 detection fixture, and shuts down cleanly.

@@ -7,6 +7,8 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 node tests/web-ui.cjs
+(cd web && npm ci && npm run check && npm test && npm run build)
+git diff --exit-code -- src/api/web
 cargo bench --no-run --locked
 cargo build --release --locked
 bash scripts/smoke-test.sh target/release/axion
@@ -25,9 +27,14 @@ sudo -E cargo test --test enforcement -- --ignored --nocapture
   NFQUEUE and verifies the nfnetlink config acknowledgements.
 - `enforcement` creates a uniquely named nftables table, queues two loopback TCP
   ports, starts the real NFQUEUE loop, verifies an allowed handshake completes
-  and a SYN matching a DROP rule does not, checks non-zero dropped-packet and
-  zero enforcement-error counters, then removes the table in a guard. It skips if
-  not root, if `nft` is missing, or if nfnetlink_queue cannot bind.
+  through a real NFQUEUE `ACCEPT` verdict and a SYN matching a DROP rule does
+  not, checks non-zero dropped-packet and zero enforcement-error counters, then
+  removes the table in a guard. It skips if not root, if `nft` is missing, or if
+  nfnetlink_queue cannot bind. This test catches UAPI/ABI regressions (for
+  example wrong `NFQA_*` attribute numbers) that unit tests cannot.
+
+The privileged job runs after the checks job in `.github/workflows/rust.yml` on
+Ubuntu 24.04 with nftables and libpcap installed.
 
 ## Test layers
 
@@ -38,13 +45,22 @@ sudo -E cargo test --test enforcement -- --ignored --nocapture
 | Protocol units | `src/protocols/*` | TLS SNI/ALPN/fingerprint, HTTP, WebSocket, H2/gRPC hint, DNS pointers, SOCKS4/5, VLESS/Trojan, QUIC decryption |
 | Classifier/scoring | `src/dpi`, `src/detection` | categories, noisy-OR, custom detector trait, event gating/fingerprints |
 | Rules | `src/rules` | priority, allow override, CIDR/SNI/direction, auto-block, monitor |
-| Engine/API | `src/engine`, `src/api` | multi-packet flows, bypass, auth, CSP, mode switching, demo endpoints |
+| Engine/runtime/API | `src/engine`, `src/runtime`, `src/api`, `src/alerts`, `src/audit`, `src/logbuf`, `src/pcap_jobs`, `src/diagnostics` | multi-packet flows, bypass, auth/session/CSRF, host/origin checks, read-only/demo guards, CSP, config apply/backup/rollback, redaction, PCAP jobs, alerts, mode switching, demo endpoints |
 | Demo playback | `src/demo` | embedded fixtures, real classifier output, lifecycle, speed bounds, session limits, isolation |
-| CLI/API E2E | `tests/cli.rs` | inspect pcap/pcapng, config round-trip, live API-only daemon, dashboard, token, status/rules CLI, hot reload, `axion demo`, SIGTERM |
+| CLI/API E2E | `tests/cli.rs` | inspect pcap/pcapng, read-only `inspect --serve` workbench, config round-trip, live API-only daemon, console bundle, token, status/rules CLI, hot reload, `axion demo`, SIGTERM |
 | Flow E2E | `tests/flows.rs` | SYN+out-of-order TCP reassembly, SNI rule drop, reverse-direction verdict, benign TLS no-block |
 | Quality | `tests/detection_quality.rs` | precision/recall on labelled fixtures |
-| Dashboard static | `tests/web-ui.cjs` | required elements, demo UI wiring, endpoints, token header, CSP/no external assets |
-| Privileged | `tests/live_capture.rs`, `tests/enforcement.rs` | real capture and actual NFQUEUE allow/drop |
+| Console static/bundle | `tests/web-ui.cjs` | committed asset presence, no legacy dashboard files, console source/API route markers, CSP/no inline scripts/external assets |
+| Console unit/typecheck | `web/src/lib/*.test.ts`, `npm run check` | format helpers, rule reorder semantics, Svelte/TS diagnostics |
+| Privileged | `tests/live_capture.rs`, `tests/enforcement.rs` | real AF_PACKET/libpcap capture, NFQUEUE bind/unbind and actual allow/drop verdicts |
+
+## Console bundle reproducibility
+
+The console source in `web/` builds into `src/api/web/` (committed and embedded
+with `rust-embed`). CI runs `npm ci`, `npm run check`, `npm test`, `npm run
+build` and fails if the working tree differs from `src/api/web/`. If you modify
+`web/src/` or `web/package*.json`, run `npm run build` in `web/` and commit the
+rebuilt assets together with the source change.
 
 ## Fixtures
 

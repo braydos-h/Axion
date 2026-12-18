@@ -159,8 +159,9 @@ blocked flag, mode, SNI and DNS names.
 - IP fragment overlap conflicts discard the set; truncated input is not guessed.
 - TCP retransmissions/out-of-order segments are handled; data beyond the
   reassembly cap is not classified.
-- Weak findings remain visible in `/api/flows` even below the event threshold,
-  so operators can investigate without auto-blocking.
+- Weak findings remain visible in `/api/v1/flows` (and legacy `/api/flows`)
+  even below the event threshold, so operators can investigate without
+  auto-blocking.
 
 ## Extending
 

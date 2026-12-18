@@ -1,14 +1,15 @@
 # Architecture
 
 Axion is a single Rust binary plus a reusable library (`src/lib.rs`). The hot
-packet path is synchronous; Tokio is used for the management API, signals and
-periodic maintenance.
+packet path is synchronous; Tokio is used for the management API, SSE,
+signals, offline jobs and periodic maintenance. The operator console is a
+compiled Svelte application embedded into the binary.
 
 ## Module map
 
 ```text
 src/
-├── main.rs                 CLI (start/status/rules/inspect/config)
+├── main.rs                 CLI (start/status/rules/inspect/demo/config/doctor)
 ├── lib.rs                  library surface
 ├── config/                 TOML schema, defaults, validation, env overrides
 ├── capture/
@@ -28,15 +29,69 @@ src/
 ├── protocols/              pure bounded parsers (TLS, HTTP, DNS, ...)
 ├── dpi/                    classifier, findings, scores, detector trait
 ├── detection/              event gating and fingerprints
-├── rules/                  rule compilation, precedence, ArcSwap hot reload
+├── rules/                  rule compilation, precedence, ArcSwap hot reload, traces
 ├── engine/                 end-to-end packet pipeline and verdicts
 ├── firewall/
-│   ├── mod.rs              inline loop and shutdown
+│   ├── mod.rs              inline NFQUEUE verdict loop and shutdown
 │   └── nfqueue.rs          netlink NFQUEUE client (no C dependency)
-├── telemetry/              atomics, rate ring, event ring, /proc stats
+├── telemetry/              atomics, rate ring, event ring, /proc stats, observers
+├── runtime.rs              control plane: capture/NFQUEUE supervisors, config
+│                           apply/restore/backups, policy/hit snapshots
+├── alerts.rs               bounded alert worker, inbox persistence, webhooks
+├── audit.rs                bounded + append-only audit trail
+├── diagnostics.rs          interface discovery, capabilities, doctor checks
+├── logbuf.rs               bounded structured log ring + tracing layer
+├── pcap_jobs.rs            bounded offline PCAP analysis jobs
+├── samples.rs              embedded sample capture registry
+├── inspect.rs              offline pcap inspection report
 ├── demo/                   isolated fixture replay, sessions, bounded ticker
-└── api/                    axum API + embedded dashboard assets
+├── util.rs                 random IDs, timestamps, atomic private writes
+└── api/                    axum API, auth middleware, SSE, embedded console
+    ├── mod.rs              router, session/auth, security headers, demo routes
+    ├── auth.rs             token compare, sessions, host/origin validation
+    ├── query.rs            overview, flows/events, detail, stream, exports
+    ├── policy.rs           config, rule CRUD, lint, simulation, catalog
+    ├── pcap.rs             PCAP Lab upload/sample/job lifecycle
+    ├── system.rs           doctor, logs, audit, diagnostics, capture/queue ctl
+    ├── alerts.rs           alert config, inbox, ack, test delivery
+    └── web/                committed Vite/Svelte build (rust-embed)
 ```
+
+`web/` contains the Svelte 5 + TypeScript console source. `src/api/web/` is the
+committed production build embedded with `rust-embed` so `cargo build` never
+needs Node.js.
+
+## Process model
+
+```text
+                       ┌───────────────────────────────┐
+ capture workers ────► │ Engine (sync hot path)        │
+ NFQUEUE loop    ────► │ parse → fragments → flows →   │
+ pcap replay     ────► │ reassembly → DPI → rules      │
+                       └───────────────┬───────────────┘
+                                       │ snapshots / events
+                       ┌───────────────▼───────────────┐
+                       │ Telemetry (bounded rings)     │──► Alert worker ──► webhook (opt-in)
+                       └───────────────┬───────────────┘
+                                       │
+                       ┌───────────────▼───────────────┐
+ Runtime supervisors ─►│ axum API + SSE + embedded     │◄─► single-operator auth
+ (capture, NFQUEUE,    │ Svelte console                │    (token/cookie + CSRF)
+  config, audit, jobs) └───────────────────────────────┘
+```
+
+- **Hot path:** capture worker threads / one NFQUEUE verdict loop call into
+  `Engine`. No Tokio task touches a flow lock while doing I/O.
+- **Control plane:** `Runtime` supervises capture and NFQUEUE handles, owns the
+  config file apply/backup/restore lock, pcap jobs, alerts, audit and log buffer.
+  API handlers call blocking runtime operations via `spawn_blocking`.
+- **Console:** static assets are public; all `/api/*` calls carry token/session
+  credentials and same-origin checks. Browser sessions use HttpOnly cookies +
+  CSRF headers; scripts use bearer headers.
+- **State directory:** owner-only `0700` directory (default
+  `$XDG_STATE_HOME/axion`, `~/.local/state/axion` or `/var/lib/axion`) stores
+  `audit.jsonl`, `alerts-state.json`, `backups/` and `pcap-jobs/` temporary
+  uploads. If unavailable, the runtime degrades to memory-only and reports it.
 
 ## Packet flow
 
@@ -57,10 +112,47 @@ src/
 7. `Classifier::analyze` runs built-in parsers and optional `ProtocolDetector`
    implementations, producing `Finding`s with categories/confidence/evidence.
 8. The rule engine is evaluated with flow metadata, SNI/DNS, categories and
-   scores. The decision is stored on the flow.
+   scores; `evaluate_with_trace` records each precedence step for the console's
+   Decision Trace. The decision is stored on the flow.
 9. In monitor mode the verdict is recorded and every packet is accepted. In
    enforce mode with NFQUEUE, the verdict maps to `ACCEPT`/`DROP`; subsequent
    packets in a blocked flow are dropped too.
+
+## Policy, config and reload
+
+- `RuleStore` holds an `ArcSwap<PolicySnapshot>` containing the effective config,
+  compiled rules, thresholds, allow/block lists and bypass sets. A policy
+  generation increments on every successful swap; flows re-evaluate on the next
+  packet instead of inheriting a stale verdict.
+- `SIGHUP`, `POST /api/rules/reload`, and `Runtime::reload_policy_from_disk`
+  validate + compile before swapping and keep the previous policy on failure.
+- Console/API mutations write through `Runtime::apply_config_text`: validate →
+  compile → lock → version check → backup current file → atomic private write →
+  swap policy → apply dry-run/mode → audit. `restart_required` reports settings
+  that only take effect after a process restart (capture, firewall/queue, API,
+  sampling and engine limits).
+- A failed write or compile restores the previous config file and keeps the
+  previous policy active.
+- `GET /api/v1/config` and diagnostics redact `api.token`; config edits must
+  preserve the `__AXION_REDACTED__` placeholder to keep the existing token.
+
+## Authentication and API routing
+
+- `/api/health`, `/api/v1/session` and static console assets are special-cased
+  in the auth middleware. All other `/api/*` routes pass through one guard:
+  - optional token/bearer/cookie resolution (401 when a token is configured),
+  - demo-only mutation rejection (403 `demo_read_only`),
+  - read-only rejection when no token is configured (403 `read_only` for
+    non-demo mutations),
+  - origin/host checks, plus cookie CSRF and `allowed_hosts` validation,
+  - security headers and body limits on every response.
+- Sessions live in memory (max 64, 8-hour idle expiry) with rate-limited login
+  per peer. Tokens are compared via SHA-256 digests in constant time.
+- Errors use `{error, code, details?}` consistently. The legacy `/api/*`
+  endpoints share the same middleware and auth resolution.
+- Demo-only mode (`axion demo`) uses a separate `ApiState` with a `DemoManager`
+  and `demo_only = true`; production control routes are denied by default and
+  demo handlers only accept static scenario IDs and bounded speeds.
 
 ## Demo replay
 
@@ -69,9 +161,22 @@ src/
 `include_bytes!`, and creates a private monitor-only `Engine` per session. One
 Tokio ticker advances all sessions at their configured speed; no raw sockets,
 NFQUEUE handles, firewall calls or request-supplied filesystem paths are used.
-The API exposes session detail through bounded polling endpoints. In demo-only
-mode, production mutation routes (`/api/mode`, `/api/dry-run`,
-`/api/rules/reload`) are rejected. See [DEMOS.md](DEMOS.md).
+The console Demo Lab polls bounded session endpoints. In demo-only mode,
+production mutation routes (`POST /api/mode`, `/api/dry-run`, `/api/rules/reload`
+and the `/api/v1/*` control plane) are rejected. See [DEMOS.md](DEMOS.md).
+
+## Offline paths
+
+- `axion inspect --pcap FILE [--json]` replays through an isolated monitor-only
+  engine and prints a report or JSON.
+- `axion inspect --pcap FILE --serve [--bind LOOPBACK]` replays the capture,
+  then serves the embedded console on loopback with no token, no capture socket,
+  no firewall access and read-only mutations. It is intended for zero-privilege
+  investigation of one capture.
+- PCAP Lab jobs use the same inspection engine with streaming bounded uploads,
+  cancellation, a 20-job/2-running cap and a one-hour expiry.
+- Policy simulation evaluates a candidate rule set over retained flows, an
+  embedded sample or a completed PCAP job without mutating live state.
 
 ## Concurrency and ordering
 
@@ -81,15 +186,19 @@ mode, production mutation routes (`/api/mode`, `/api/dry-run`,
 - The flow map is a sharded `DashMap<FlowKey, Arc<FlowEntry>>`; the expensive
   classifier runs while holding only that flow's mutex, not the map lock.
 - NFQUEUE runs one ordered loop: receive a bounded batch, process each packet,
-  then send all verdicts in one netlink datagram. This keeps verdict/packet
-  ordering simple and avoids cross-thread packet handoff.
+  then send all verdicts in one netlink datagram. Every recoverable packet ID
+  receives a verdict; failed batches retry with bounded backoff. The worker
+  parses the kernel UAPI attributes (`NFQA_PACKET_HDR=1`, `NFQA_TIMESTAMP=4`,
+  `NFQA_PAYLOAD=10`) as raw L3 payloads.
 - The API reads snapshots; it never holds a flow lock while doing network I/O.
+- Alert matching and webhook delivery run on separate bounded queues/threads so
+  packet processing never waits on disk or network.
 - Rules are swapped with `ArcSwap`; packet processors take a cheap snapshot for
   each decision. Invalid reloads are rejected before the swap.
 
 ## Memory bounds
 
-| Budget | Config |
+| Budget | Config / limit |
 |---|---|
 | Flow entries | `general.max_flows` (oldest-idle eviction) |
 | TCP stream prefix per direction | `general.max_reassembly_bytes` |
@@ -101,6 +210,11 @@ mode, production mutation routes (`/api/mode`, `/api/dry-run`,
 | Detection events | `general.event_capacity` |
 | Rate history | `telemetry.history_seconds` / sampling interval |
 | HTTP/DNS/TLS parser input | 64 KiB hard cap in the classifier |
+| Auth sessions | 64 (LRU eviction, 8 h TTL) |
+| Log ring / audit ring | 2,000 / 4,096 entries (audit file append-only) |
+| Alert inbox / deliveries | 500 / 200 records, queues 256 / 64 |
+| PCAP jobs / uploads | 20 retained, 2 running, ≤64 MiB each, 1 h TTL |
+| Diagnostics bundle | bounded config/log/audit/doctor snapshot |
 
 A capture queue overflow drops frames and increments `capture_drops`; it never
 grows unbounded. Flow eviction and fragment expiry run on the telemetry
@@ -121,9 +235,12 @@ grace period.
   fragments discard the set.
 - TCP reassembly normalises sequence numbers against the first payload/SYN,
   trims retransmissions, queues gaps, and stops at the byte cap.
+- Config/API paths validate rule names, CIDRs, ports, file names (backup names,
+  PCAP uploads), symlink targets, body sizes and interfaces. File writes use
+  owner-only temporary files + atomic rename and reject symlinks.
 - `unsafe` is limited to OS FFI in `capture/af_packet.rs`, `capture/libpcap.rs`,
-  `firewall/nfqueue.rs` and `/proc` clock ticks. Each block documents the
-  pointer/lifetime invariant.
+  `firewall/nfqueue.rs`, `diagnostics.rs` capability/ifindex helpers and `/proc`
+  clock ticks. Each block documents the pointer/lifetime invariant.
 - Parser panics would fail the process; tests exercise truncation and malformed
   paths, but this is not a formal proof.
 
@@ -142,3 +259,7 @@ and policy remain centralised.
   post-Initial QUIC.
 - No predefined “block all proxies” magic rule: direct plaintext proxy evidence
   can auto-block, while mimicry categories require explicit operator policy.
+- No built-in TLS termination or multi-user RBAC; Axion is a single-operator
+  local console/API behind your own TLS reverse proxy.
+- No payload-byte retention: flows store metadata, evidence and bounded
+  handshake prefixes for classification, not a replayable packet store.

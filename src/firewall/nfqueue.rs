@@ -327,10 +327,17 @@ impl NfQueue {
                 break;
             }
             let data = &self.recv_buf[..n as usize];
+            let debug = std::env::var_os("AXION_NFQUEUE_DEBUG").is_some();
+            if debug {
+                eprintln!("nfqueue recv n={n}");
+            }
             let mut offset = 0usize;
             while offset + 16 <= data.len() {
                 let len = u32::from_ne_bytes(data[offset..offset + 4].try_into().unwrap()) as usize;
                 if len < 16 || offset + len > data.len() {
+                    if debug {
+                        eprintln!("nfqueue malformed len={len} offset={offset} n={n}");
+                    }
                     break;
                 }
                 let msg_type = u16::from_ne_bytes(data[offset + 4..offset + 6].try_into().unwrap());
@@ -343,9 +350,19 @@ impl NfQueue {
                         }
                     }
                 } else if msg_type == (NFNL_SUBSYS_QUEUE << 8) | NFQNL_MSG_PACKET {
-                    if let Some(packet) = parse_packet(&data[offset..offset + len]) {
+                    let parsed = parse_packet(&data[offset..offset + len]);
+                    if debug {
+                        eprintln!(
+                            "nfqueue packet msg len={len} parsed={} bytes={:02x?}",
+                            parsed.is_some(),
+                            &data[offset..offset + len.min(96)]
+                        );
+                    }
+                    if let Some(packet) = parsed {
                         out.push(packet);
                     }
+                } else if debug {
+                    eprintln!("nfqueue msg type=0x{msg_type:x} len={len}");
                 }
                 offset += align4(len);
             }

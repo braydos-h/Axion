@@ -29,6 +29,7 @@ fn nfqueue_allows_and_drops_real_tcp() {
         eprintln!("SKIP: enforcement test requires root");
         return;
     }
+    std::env::set_var("AXION_NFQUEUE_DEBUG", "1");
     if Command::new("nft").arg("--version").output().is_err() {
         eprintln!("SKIP: nft is not installed");
         return;

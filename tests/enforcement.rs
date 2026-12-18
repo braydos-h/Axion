@@ -182,7 +182,7 @@ fn nfqueue_allows_and_drops_real_tcp() {
             enforcement.is_running(),
         );
         if let Ok(output) = Command::new("nft")
-            .args(["list", "table", "inet", &table])
+            .args(["list", "table", "inet", &_guard.name])
             .output()
         {
             eprintln!(

@@ -529,9 +529,11 @@ fn inspect_serve_is_a_read_only_loopback_workbench() {
     assert_eq!(status, 200);
     assert!(dashboard.contains("Axion Console"));
 
-    let _ = unsafe {
+    // SAFETY: the PID belongs to the child process created above; SIGTERM has
+    // no memory-safety preconditions.
+    unsafe {
         libc::kill(child.0.id() as i32, libc::SIGTERM);
-    };
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     while child.0.try_wait().unwrap().is_none() {
         if Instant::now() > deadline {

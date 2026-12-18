@@ -45,7 +45,7 @@ pub fn parse_http2(data: &[u8]) -> Option<Http2Info> {
         if first && !preface {
             // Without the preface require the first frame to be SETTINGS
             // (type 4, stream 0, length a multiple of 6).
-            if frame_type != 4 || stream_id != 0 || len % 6 != 0 {
+            if frame_type != 4 || stream_id != 0 || !len.is_multiple_of(6) {
                 return None;
             }
         }

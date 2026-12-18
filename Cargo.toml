@@ -1,8 +1,8 @@
 [package]
 name = "axion"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "GPL-3.0-only"
 description = "Axion: a Rust-native deep packet inspection and network enforcement engine"
 repository = "https://github.com/braydos-h/Axion"

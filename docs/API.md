@@ -153,7 +153,7 @@ does not prove.
 
 ```text
 event: status
-data: {"version":"1.0.0","mode":"monitor", ... }
+data: {"version":"1.1.0","mode":"monitor", ... }
 ```
 
 `curl -N http://127.0.0.1:8787/api/v1/stream` is useful for debugging. The

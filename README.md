@@ -55,7 +55,7 @@ or runtime dependencies.
 
 ## Quick start
 
-Requirements: Linux (x86_64 or aarch64), Rust 1.85+ and a C linker for
+Requirements: Linux (x86_64 or aarch64), Rust 1.95+ and a C linker for
 building. `CAP_NET_RAW` is required for live passive capture; `CAP_NET_ADMIN`
 is required for NFQUEUE. nftables is required to install queue rules.
 

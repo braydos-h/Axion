@@ -1,5 +1,31 @@
 # Upgrading
 
+## Upgrading to Axion 1.1
+
+Axion 1.1 is a maintenance release: configuration files, CLI flags, API
+schemas and runtime behaviour are unchanged, so no migration is required.
+
+### Build requirements
+
+- Building from source now requires **Rust 1.95+** (previously 1.85+), due to
+  the refreshed dependency set (`parking_lot` 0.13, RustCrypto 0.11-era crates).
+- Console development and CI require **Node.js 22.12+** (Vite 8 and Vitest 5).
+
+### Compatibility
+
+- Existing `axion.toml` files and `config/*.example.toml` profiles parse and
+  validate unchanged.
+- Existing `/api/*` and `/api/v1/*` consumers continue to work unchanged.
+- Published binaries still carry the same packaging layout, state directory
+  behaviour and systemd unit.
+
+### Recommended upgrade steps
+
+1. Replace the binary/archive with the `v1.1.0` release and verify
+   `axion --version` reports `axion 1.1.0`.
+2. Run `axion doctor --json` and `axion --config /etc/axion/axion.toml config check`.
+3. Restart the service (`systemctl restart axion`) and confirm `axion status`.
+
 ## Upgrading to Axion 1.0
 
 Axion 1.0 replaces the original two-tab telemetry dashboard with the embedded

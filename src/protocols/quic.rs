@@ -1,8 +1,7 @@
-use aes::cipher::generic_array::GenericArray;
-use aes::cipher::{BlockEncrypt, KeyInit as BlockKeyInit};
+use aes::cipher::{Block, BlockCipherEncrypt, KeyInit as BlockKeyInit};
 use aes::Aes128;
 use aes_gcm::aead::{Aead, Payload};
-use aes_gcm::{Aes128Gcm, Nonce};
+use aes_gcm::{AeadCore, Aes128Gcm, Nonce};
 use hkdf::Hkdf;
 use serde::Serialize;
 use sha2::Sha256;
@@ -170,7 +169,7 @@ fn decrypt_initial(
     }
     let sample = &data[pn_offset + 4..pn_offset + 20];
     let hp_cipher = Aes128::new_from_slice(&keys.hp).ok()?;
-    let mut block = GenericArray::clone_from_slice(sample);
+    let mut block = Block::<Aes128>::try_from(sample).ok()?;
     hp_cipher.encrypt_block(&mut block);
     let mask = block;
     let first = data[0] ^ (mask[0] & 0x0f);
@@ -192,9 +191,10 @@ fn decrypt_initial(
     }
     let cipher = Aes128Gcm::new_from_slice(&keys.key).ok()?;
     let payload = &data[pn_offset + pn_len..packet_end];
+    let nonce: &Nonce<<Aes128Gcm as AeadCore>::NonceSize> = (&nonce[..]).try_into().ok()?;
     let plaintext = cipher
         .decrypt(
-            Nonce::from_slice(&nonce),
+            nonce,
             Payload {
                 msg: payload,
                 aad: &header,
@@ -486,9 +486,10 @@ mod tests {
         let pn_offset = header.len();
         header.extend_from_slice(&pn.to_be_bytes()[4..]);
         let cipher = Aes128Gcm::new_from_slice(&keys.key).unwrap();
+        let nonce: &Nonce<<Aes128Gcm as AeadCore>::NonceSize> = (&nonce[..]).try_into().unwrap();
         let ciphertext = cipher
             .encrypt(
-                Nonce::from_slice(&nonce),
+                nonce,
                 Payload {
                     msg: &frames,
                     aad: &header,
@@ -500,7 +501,7 @@ mod tests {
         // Header protection.
         let sample = &packet[pn_offset + 4..pn_offset + 20];
         let hp_cipher = Aes128::new_from_slice(&keys.hp).unwrap();
-        let mut block = GenericArray::clone_from_slice(sample);
+        let mut block = Block::<Aes128>::try_from(sample).unwrap();
         hp_cipher.encrypt_block(&mut block);
         let mask = block;
         packet[0] ^= mask[0] & 0x0f;

@@ -56,7 +56,7 @@ pub fn library_available() -> bool {
         .any(|name| {
             // SAFETY: loading a system library only; the handle is dropped
             // immediately and no symbols are called.
-            unsafe { Library::new(name).is_ok() }
+            unsafe { Library::new(*name).is_ok() }
         })
 }
 
@@ -67,7 +67,7 @@ impl LibpcapSource {
             .find_map(|name| {
                 // SAFETY: loading a system shared library. Symbols are resolved
                 // below and remain valid while `lib` is alive in this struct.
-                unsafe { Library::new(name).ok() }
+                unsafe { Library::new(*name).ok() }
             })
             .ok_or_else(|| {
                 io::Error::new(

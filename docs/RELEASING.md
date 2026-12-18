@@ -48,8 +48,8 @@ version bump requires rebuilding `src/api/web` only if source files changed;
 4. **Tag and push:**
 
    ```bash
-   git tag -a v1.0.0 -m "Axion v1.0.0"
-   git push origin v1.0.0
+   git tag -a v1.1.0 -m "Axion v1.1.0"
+   git push origin v1.1.0
    ```
 
 5. **Watch the Release workflow:** `.github/workflows/release.yml`:
@@ -66,12 +66,12 @@ version bump requires rebuilding `src/api/web` only if source files changed;
 6. **Post-release verification:**
 
    ```bash
-   gh release view v1.0.0
+   gh release view v1.1.0
    gh run list --workflow Release --limit 3
    mkdir -p /tmp/axion-release && cd /tmp/axion-release
-   gh release download v1.0.0
+   gh release download v1.1.0
    sha256sum --check SHA256SUMS
-   tar -xzf axion-v1.0.0-linux-x86_64.tar.gz
+   tar -xzf axion-v1.1.0-linux-x86_64.tar.gz
    ./axion --version
    ./axion config example >/dev/null
    ./axion inspect --pcap /path/to/fixture --json >/dev/null

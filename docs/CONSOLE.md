@@ -1,6 +1,6 @@
 # Operator console
 
-The Axion 1.0 console is a self-contained Svelte 5 application compiled into the
+The Axion 1.1 console is a self-contained Svelte 5 application compiled into the
 `axion` binary. It is served from the same listener as the management API — no
 Node.js runtime, CDN, telemetry service or external asset is needed at
 deployment time.

@@ -1,4 +1,4 @@
-# Axion
+# Axion DPI
 
 [![Rust CI](https://github.com/braydos-h/Axion/actions/workflows/rust.yml/badge.svg?branch=main)](https://github.com/braydos-h/Axion/actions/workflows/rust.yml)
 [![Release](https://img.shields.io/github/v/release/braydos-h/Axion?sort=semver)](https://github.com/braydos-h/Axion/releases)

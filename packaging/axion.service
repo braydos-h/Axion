@@ -24,6 +24,15 @@ ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_PACKET AF_NETLINK AF_UNIX
 LimitNOFILE=65535
+# Persistent state (audit log, policy backups, alert inbox and PCAP jobs) lives
+# in an owner-only directory created and owned by systemd.
+StateDirectory=axion
+StateDirectoryMode=0700
+Environment=AXION_STATE_DIR=/var/lib/axion
+# Console policy/config editing requires /etc/axion to be writable. Keep this
+# commented for read-only deployments; uncomment if operators should edit
+# rules and configuration from the console.
+# ReadWritePaths=/etc/axion
 
 [Install]
 WantedBy=multi-user.target

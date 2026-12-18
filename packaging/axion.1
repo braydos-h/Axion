@@ -1,0 +1,103 @@
+.TH AXION 1 "2026-12-18" "Axion 1.0.0" "User Commands"
+.SH NAME
+axion \- Rust-native deep packet inspection and Linux traffic enforcement
+.SH SYNOPSIS
+.B axion
+[\fB--config\fR \fIFILE\fR] [\fB-v\fR ...] \fICOMMAND\fR [\fIOPTIONS\fR]
+.SH DESCRIPTION
+.B axion
+parses packets, tracks bidirectional flows, reassembles TCP streams, classifies
+observable protocol metadata, scores proxy-like behaviour, evaluates policy
+rules and, on Linux, can enforce verdicts inline through NFQUEUE. An embedded
+operator console and read-only HTTP API are served on loopback by default.
+Encrypted payloads are not decrypted; only observable metadata and decoded
+plaintext handshakes are classified.
+.SH GLOBAL OPTIONS
+.TP
+.B --config \fIFILE\fR
+Configuration file (defaults to \fB$AXION_CONFIG\fR, ./axion.toml or
+/etc/axion/axion.toml).
+.TP
+.BR -v ", " -vv
+Increase log verbosity (debug, trace).
+.SH COMMANDS
+.TP
+.B start
+Start capture (passive or inline NFQUEUE), analysis and the management API.
+Options: \fB--interface\fR, \fB--mode monitor|enforce\fR, \fB--dry-run\fR,
+\fB--inline\fR, \fB--no-api\fR, \fB--state-dir DIR\fR.
+.TP
+.B status
+Query a running Axion API. Options: \fB--api ADDR\fR, \fB--token TOKEN\fR,
+\fB--json\fR.
+.TP
+.B rules list | reload | validate
+List or hot-reload policy through the API, or validate/compile the config
+without a daemon.
+.TP
+.B inspect --pcap \fIFILE\fR
+Analyze a pcap/pcapng offline in monitor-only mode. Options: \fB--json\fR,
+\fB--limit N\fR, \fB--serve\fR (loopback read-only console workbench),
+\fB--bind ADDR\fR.
+.TP
+.B demo
+Start an isolated, unprivileged Live Demo server on loopback (default). Options:
+\fB--bind ADDR\fR, \fB--token TOKEN\fR, \fB--max-sessions N\fR.
+.TP
+.B config example | check
+Print the documented example TOML or validate a config file.
+.TP
+.B doctor
+Run environment/capability/interface/queue preflight checks. Option:
+\fB--json\fR.
+.SH ENVIRONMENT
+.TP
+.B AXION_CONFIG
+Configuration path when \fB--config\fR is omitted.
+.TP
+.B AXION_API_TOKEN
+Management token override; without a token the console/API are read-only.
+.TP
+.B AXION_API_BIND
+Override \fBapi.bind\fR.
+.TP
+.B AXION_INTERFACE
+Default capture interface.
+.TP
+.B AXION_STATE_DIR
+Persistent state directory (audit, backups, alert state, PCAP jobs).
+.TP
+.B RUST_LOG
+Tracing filter override.
+.SH FILES
+.TP
+.I /etc/axion/axion.toml
+Default configuration path.
+.TP
+.I /var/lib/axion
+Sample systemd state directory (audit.jsonl, backups/, alerts-state.json).
+.SH EXIT STATUS
+0 on success, non-zero on configuration, validation, capture, API or query
+failure.
+.SH EXAMPLES
+.TP
+Inspect a capture in a read-only local console:
+.B axion inspect --pcap sample.pcap --serve
+.TP
+Run the isolated demo:
+.B axion demo
+.TP
+Passive monitoring with a management token configured in the TOML file:
+.B sudo axion --config /etc/axion/axion.toml start --interface eth0 --mode monitor
+.SH SECURITY
+The management API is loopback-only by default and plaintext; use SSH
+tunneling or a TLS reverse proxy with \fBapi.allowed_hosts\fR and
+\fBapi.cookie_secure\fR for remote access. NFQUEUE requires CAP_NET_ADMIN;
+passive capture requires CAP_NET_RAW. See /usr/share/doc/axion or the
+repository docs/SECURITY.md and docs/DEPLOYMENT.md for the threat model,
+enforcement safety and nftables examples.
+.SH SEE ALSO
+.BR nft (8),
+.BR systemd.unit (5)
+.PP
+Documentation: https://github.com/braydos-h/Axion

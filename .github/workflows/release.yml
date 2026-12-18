@@ -61,7 +61,12 @@ jobs:
           smoke/axion config example >/dev/null
           test -f smoke/config/axion.example.toml
           test -f smoke/docs/DETECTION.md
+          test -f smoke/docs/CONSOLE.md
+          test -f smoke/docs/assets/console-overview.png
+          test -f smoke/CHANGELOG.md
           test -f smoke/packaging/axion.service
+          test -f smoke/packaging/axion.1
+          smoke/axion doctor --json >/dev/null
       - name: Verify asset architecture metadata
         env:
           TAG: ${{ github.ref_name }}

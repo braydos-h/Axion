@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/braydos-h/Axion/security/advisories/new
+    about: Report memory-safety, auth bypass or privilege issues privately.
+  - name: Documentation
+    url: https://github.com/braydos-h/Axion/tree/main/docs
+    about: Read the operator, API, architecture and deployment docs.

@@ -453,7 +453,8 @@ fn demo_command_serves_isolated_playback_without_privileges() {
 #[cfg(target_os = "linux")]
 fn inspect_serve_is_a_read_only_loopback_workbench() {
     let port = free_port();
-    let dir = std::env::temp_dir().join(format!("axion-inspect-serve-{}-{port}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("axion-inspect-serve-{}-{port}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let config_path = dir.join("axion.toml");
@@ -507,7 +508,10 @@ fn inspect_serve_is_a_read_only_loopback_workbench() {
     let overview: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(overview["mode"], "monitor");
     assert_eq!(overview["can_enforce"], false);
-    assert_eq!(overview["recent_flows"][0]["detected_protocols"][0], "socks5");
+    assert_eq!(
+        overview["recent_flows"][0]["detected_protocols"][0],
+        "socks5"
+    );
     assert_eq!(overview["recent_events"][0]["blocked"], false);
 
     let (status, body) = http_request(

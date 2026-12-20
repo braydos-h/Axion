@@ -60,6 +60,7 @@ src/
     ├── policy.rs           config, rule CRUD, lint, simulation, catalog
     ├── pcap.rs             PCAP Lab upload/sample/job lifecycle
     ├── system.rs           doctor, logs, audit, diagnostics, capture/queue ctl
+    ├── setup.rs            first-boot setup status/apply (loopback-only)
     ├── alerts.rs           alert config, inbox, ack, test delivery
     ├── integrations.rs     integrations/Pi-hole health, stats, queries,
     │                       correlations, config, test and refresh
@@ -109,6 +110,13 @@ needs Node.js.
   uploads and, when WireGuard is used, the owner-only `wireguard.json` key/peer
   state. If unavailable, the runtime degrades to memory-only and reports it
   (WireGuard refuses to start because it cannot persist keys).
+- **First boot:** the installer writes a minimal bootstrap config with
+  `general.setup_wizard = true`. The console gates its normal shell on
+  `/api/v1/setup` and the loopback-only `POST /api/v1/setup/apply`, which writes
+  the real TOML through `Runtime::apply_config_text`, starts capture/NFQUEUE/
+  WireGuard as selected, and clears the flag. `ApiToken` is shared by cloned
+  API states so a token created by the wizard takes effect without a restart;
+  bind changes still require one.
 
 ## Integrations framework
 

@@ -13,6 +13,13 @@ terminate an optional WireGuard ingress (kernel WireGuard) and inspect the
 decrypted client traffic. An embedded operator console and read-only HTTP API
 are served on loopback by default. Encrypted payloads are not decrypted; only
 observable metadata and decoded plaintext handshakes are classified.
+.PP
+On a fresh installation the service starts with a minimal bootstrap
+configuration (API only, no capture). Open http://127.0.0.1:8787/ and finish
+setup in the browser; the wizard configures the capture interface, management
+token, mode, WireGuard and Pi-hole, then starts the data path. The setup
+mutation is accepted without a token only from loopback while setup is
+required.
 .SH GLOBAL OPTIONS
 .TP
 .B --config \fIFILE\fR

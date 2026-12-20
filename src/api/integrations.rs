@@ -911,7 +911,7 @@ mod tests {
         .unwrap();
         let state = ApiState {
             engine,
-            token: Some(Arc::from("secret")),
+            token: crate::api::ApiToken::new(Some("secret")),
             demo: None,
             demo_only: false,
             runtime: Some(Arc::clone(&runtime)),

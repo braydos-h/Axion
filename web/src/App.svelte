@@ -32,6 +32,7 @@
   import System from './routes/System.svelte';
   import DemoLab from './routes/DemoLab.svelte';
   import Reference from './routes/Reference.svelte';
+  import Setup from './routes/Setup.svelte';
 
   const routes: Record<string, any> = {
     overview: Overview,
@@ -55,7 +56,7 @@
   onMount(() => {
     theme.init();
     void session.init().then(() => {
-      if (session.authenticated || !session.authRequired) status.connect();
+      if (!session.setupRequired && (session.authenticated || !session.authRequired)) status.connect();
     });
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -81,7 +82,7 @@
   });
 
   $effect(() => {
-    if (session.ready && (session.authenticated || !session.authRequired)) {
+    if (session.ready && !session.setupRequired && (session.authenticated || !session.authRequired)) {
       status.start();
       if (!status.connected) status.connect();
     }
@@ -141,6 +142,8 @@
   </div>
 {:else if session.authRequired && !session.authenticated}
   <Login />
+{:else if session.setupRequired}
+  <Setup />
 {:else}
   <div class="app-shell">
     <button type="button" class="sidebar-scrim {sidebarOpen ? 'open' : ''}" aria-label="Close navigation" onclick={() => (sidebarOpen = false)}></button>

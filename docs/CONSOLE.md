@@ -57,6 +57,32 @@ guards apply to WireGuard: tokenless servers show the WireGuard page read-only
 (and refuse to serve client configs, which contain private keys), while
 `inspect --serve` and `axion demo` force WireGuard disabled entirely.
 
+## First-boot setup
+
+A fresh installation from `install.sh` starts with a minimal bootstrap
+configuration (`config/axion.bootstrap.toml`): the console/API listen on
+`127.0.0.1:8787`, capture is disabled and `general.setup_wizard = true`. Opening
+the console shows a full-screen wizard before the normal navigation:
+
+1. **Welcome** — what will be configured and the detected host facts.
+2. **Traffic** — capture interface (from the interfaces Axion can see), backend
+   (`auto`, `af_packet`, `libpcap` or none) and promiscuous mode.
+3. **Access & mode** — passive monitor or inline enforcement (only offered when
+   NFQUEUE/CAP_NET_ADMIN are available), optional dry-run, a generated
+   management token (copy it; it is shown only here), and the console bind
+   address.
+4. **Optional services** — WireGuard ingress (public endpoint, NAT) and Pi-hole
+   DNS visibility.
+5. **Review** — a summary; **Apply and start** writes the validated TOML,
+   starts the selected data path and marks setup complete.
+
+The setup mutation is the one deliberate exception to tokenless read-only mode:
+it is accepted only from loopback, only while `setup_wizard` is true, and still
+passes Host/Origin checks. A management token configured by the wizard takes
+effect immediately and the browser is signed in. Console bind changes apply
+after the next Axion restart. After setup the wizard never appears again
+(unless `setup_wizard` is set back to true in the config).
+
 ## Screens
 
 ### Overview

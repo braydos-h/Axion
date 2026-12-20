@@ -9,6 +9,7 @@ alert webhooks remain separately configured).
 
 - [Authentication and safety model](#authentication-and-safety-model)
 - [Conventions](#conventions)
+- [First-boot setup](#first-boot-setup)
 - [Session endpoints](#session-endpoints)
 - [Status and query endpoints](#status-and-query-endpoints)
 - [Streaming and export](#streaming-and-export)
@@ -29,7 +30,7 @@ Axion is a **single-operator** console. There are no user accounts or roles.
 
 | Configuration | Behaviour |
 |---|---|
-| `api.token` unset | Console and read-only API are available: GET/HEAD plus side-effect-free config validation, rule lint and policy simulation POSTs. Every state-changing non-demo request returns `403 read_only`. WireGuard client-config downloads (they contain private keys) also return `403 forbidden` until a token is configured. |
+| `api.token` unset | Console and read-only API are available: GET/HEAD plus side-effect-free config validation, rule lint and policy simulation POSTs. Every other state-changing non-demo request returns `403 read_only`, except the first-boot `POST /api/v1/setup/apply` from loopback while `general.setup_wizard` is true. WireGuard client-config downloads (they contain private keys) also return `403 forbidden` until a token is configured. |
 | `api.token` set | API requests need a bearer token or a login session. The browser exchanges the token for an `HttpOnly; SameSite=Strict` session cookie. |
 | `axion demo` | Demo-only runtime: only `/api/demo/*` mutations are allowed; everything else returns `403 demo_read_only`. |
 | `axion inspect --serve` | Always loopback, monitor-only, token cleared, read-only mutations rejected. |
@@ -111,12 +112,31 @@ not_found`, `409 conflict` (stale config version or invalid state), `413
 payload_too_large`, `422 validation_failed`, `429 rate_limited`, `500
 internal_error`.
 
+## First-boot setup
+
+A fresh installation starts with `general.setup_wizard = true` in a minimal
+bootstrap config. The console gates the normal UI on these endpoints until setup
+is applied. See [CONSOLE.md](CONSOLE.md#first-boot-setup).
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/v1/setup` | Setup state: `required`, `allowed`, config path/writability, interfaces, capabilities, current capture/API/WireGuard/Pi-hole settings, capture/enforcement/WireGuard state. No tokens, passwords or private keys. |
+| `POST` | `/api/v1/setup/apply` | Complete setup. Body: `{interface, backend?, promiscuous?, mode?, dry_run?, api_bind?, api_token?, wireguard?: {enabled, endpoint_host?, nat?}, pihole?: {enabled, url?, password?}}`. Writes validated TOML, starts capture/enforcement/WireGuard, clears `setup_wizard`, and returns `{message, restart_required, token_applied, capture, enforcement, wireguard, initial_restart_required}`. |
+
+`apply` is the only mutation accepted without a token in read-only mode, and
+only from a loopback peer while setup is still required. Once `setup_wizard`
+is false it returns `409`. A non-empty `api_token` is installed immediately in
+the running server (the browser then logs in with `POST /api/v1/session`);
+`api_bind` changes still need a process restart. Invalid interface, bind,
+subnet, WireGuard or Pi-hole settings are rejected before startup, and a data
+path that fails to start leaves the wizard open for correction.
+
 ## Session endpoints
 
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/api/health` | Public liveness: `{status, service, version}`. |
-| `GET` | `/api/v1/session` | Public. Returns `authenticated`, `auth_required`, `read_only`, `actor`, `csrf_token` (when cookie-authenticated), `auth_method`, `demo_only`, `demo_enabled`, `version`. |
+| `GET` | `/api/v1/session` | Public. Returns `authenticated`, `auth_required`, `read_only`, `actor`, `csrf_token` (when cookie-authenticated), `auth_method`, `demo_only`, `demo_enabled`, `setup_required`, `version`. |
 | `POST` | `/api/v1/session` | `{"token":"..."}` — creates a browser session cookie and returns CSRF token. Login failures are rate limited. |
 | `DELETE` | `/api/v1/session` | Removes the current session and expires the cookie. |
 

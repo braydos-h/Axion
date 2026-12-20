@@ -6,14 +6,14 @@
   "sourceDescription": "Axion: a Rust-native deep packet inspection and network enforcement engine",
   "sourceVersion": "1.2.0",
   "rustVersion": "1.95",
-  "commit": "d40fbc2",
+  "commit": "c18f966",
   "ref": "main",
   "docsDirty": true,
   "docsRevision": {
-    "label": "Axion 1.2.0 source tree (main@d40fbc2 + local changes)",
+    "label": "Axion 1.2.0 source tree (main@c18f966 + local changes)",
     "version": "1.2.0",
     "ref": "main",
-    "commit": "d40fbc2",
+    "commit": "c18f966",
     "dirty": true,
     "docsUrl": "https://github.com/braydos-h/Axion/tree/main/docs"
   },

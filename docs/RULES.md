@@ -21,6 +21,9 @@ event_capacity = 4096
 auto_block_confidence = 0.92
 monitor_confidence = 0.50
 log_level = "info"
+# First-boot browser setup gate. The installed bootstrap config sets true;
+# the console wizard writes the real settings and clears it.
+setup_wizard = false
 
 [capture]
 backend = "auto"              # auto | af_packet | libpcap | none
@@ -98,6 +101,11 @@ Notes:
 - `general.auto_block_confidence` controls the built-in proxy block. Set it to
   `1.0` to disable automatic blocking (a score of exactly 1.0 remains possible,
   so explicit rules are the safer way to opt into blocking).
+- `general.setup_wizard` defaults to `false`. A fresh `install.sh` deployment
+  installs `config/axion.bootstrap.toml` with `setup_wizard = true`; the console
+  wizard then writes the capture/API/WireGuard/Pi-hole settings and clears it.
+  While it is true, `POST /api/v1/setup/apply` is accepted from loopback without
+  a token. See [CONSOLE.md](CONSOLE.md#first-boot-setup).
 - `detection.enabled = false` disables automatic monitoring events and the
   built-in proxy auto-block. Explicit rules still run and can log/block.
 - `firewall.fail_open` is mirrored to `NFQA_CFG_F_FAIL_OPEN`. nftables `bypass`

@@ -1,0 +1,23 @@
+# Axion first-boot configuration.
+#
+# This minimal file is installed on a fresh deployment so the service can start
+# safely without capture privileges and the browser console can finish setup.
+# Open http://127.0.0.1:8787/ after installation; the setup wizard writes the
+# real capture, API, WireGuard and Pi-hole settings and turns this flag off.
+#
+# Existing configurations are never replaced by the installer. See
+# config/axion.example.toml for the complete annotated schema.
+
+[general]
+mode = "monitor"
+dry_run = false
+log_level = "info"
+setup_wizard = true
+
+[capture]
+# No packet capture until the wizard configures an interface/backend.
+backend = "none"
+
+[api]
+enabled = true
+bind = "127.0.0.1:8787"

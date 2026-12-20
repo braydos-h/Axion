@@ -31,12 +31,20 @@ enforcement are unchanged.
   persistently instead.
 - Existing state directories are reused; `wireguard.json` is created on first
   WireGuard use with mode `0600`.
+- Fresh installs now receive a minimal bootstrap configuration and the service
+  is started so first-boot setup can be completed at
+  `http://127.0.0.1:8787/`. Existing configurations are kept unchanged. The
+  packaged unit now includes `ReadWritePaths=/etc/axion` and `/etc/axion` may be
+  group-writable so the service user can save setup/policy edits; remove the
+  line (and keep the directory root-owned `0750`) for read-only deployments.
 
 ### Optional setup
 
 1. Replace the binary/archive with `v1.2.0` and verify
    `axion --version` reports `axion 1.2.0`.
 2. Run `axion --config /etc/axion/axion.toml config check` and `axion doctor`.
+   On a fresh install, open the console and complete the first-boot wizard
+   instead of editing TOML by hand.
 3. If desired, configure `[integrations.pihole]` and preferably supply
    `AXION_PIHOLE_PASSWORD` via systemd `Environment=`/`EnvironmentFile=`
    (application password recommended with 2FA). See

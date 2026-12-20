@@ -14,7 +14,13 @@ pub struct DnsInfo {
     pub opcode: u8,
     pub rcode: u8,
     pub questions: Vec<DnsQuestion>,
+    /// Answer records as strings (IP addresses and CNAME/NS/PTR names) kept
+    /// for backwards-compatible classification metadata.
     pub answers: Vec<String>,
+    /// A/AAAA answer addresses only, used for DNS-to-flow correlation.
+    pub answer_ips: Vec<String>,
+    /// CNAME/NS/PTR target names only.
+    pub answer_names: Vec<String>,
     pub truncated: bool,
     pub tcp: bool,
 }
@@ -112,20 +118,23 @@ pub fn parse_dns(data: &[u8], tcp: bool) -> Option<DnsInfo> {
         }
         let rdata = &message[pos..pos + rdlen];
         match rtype {
-            1 if rdlen == 4 => info.answers.push(format!(
-                "{}.{}.{}.{}",
-                rdata[0], rdata[1], rdata[2], rdata[3]
-            )),
+            1 if rdlen == 4 => {
+                let ip = format!("{}.{}.{}.{}", rdata[0], rdata[1], rdata[2], rdata[3]);
+                info.answers.push(ip.clone());
+                info.answer_ips.push(ip);
+            }
             28 if rdlen == 16 => {
                 let mut octets = [0u8; 16];
                 octets.copy_from_slice(rdata);
-                info.answers
-                    .push(std::net::Ipv6Addr::from(octets).to_string());
+                let ip = std::net::Ipv6Addr::from(octets).to_string();
+                info.answers.push(ip.clone());
+                info.answer_ips.push(ip);
             }
             2 | 5 | 12 => {
                 let mut p = pos;
                 if let Some(target) = read_name(message, &mut p, 0) {
-                    info.answers.push(target);
+                    info.answers.push(target.clone());
+                    info.answer_names.push(target);
                 }
             }
             _ => {}

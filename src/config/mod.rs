@@ -68,6 +68,8 @@ pub struct Config {
     pub firewall: FirewallConfig,
     pub detection: DetectionConfig,
     pub policy: PolicyConfig,
+    pub wireguard: WireGuardConfig,
+    pub integrations: IntegrationsConfig,
     pub rules: Vec<RuleConfig>,
 }
 
@@ -288,6 +290,94 @@ impl Default for PolicyConfig {
     }
 }
 
+/// Built-in WireGuard ingress. Axion terminates WireGuard in the Linux kernel
+/// and captures the decrypted inner traffic on the WireGuard interface so the
+/// existing DPI pipeline sees client traffic. Peer and server private keys are
+/// stored separately in the owner-only state directory (`wireguard.json`), not
+/// in this file. Disabled by default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WireGuardConfig {
+    pub enabled: bool,
+    /// Kernel WireGuard interface name (max 15 characters).
+    pub interface: String,
+    /// Server address on the tunnel, e.g. `10.66.0.1/24`. Peers are allocated
+    /// from the same subnet.
+    pub address: String,
+    /// UDP listen port for WireGuard.
+    pub listen_port: u16,
+    /// Public hostname or IP clients dial. When empty, the console/API uses
+    /// the Host header of the request that generated the client config.
+    pub endpoint_host: String,
+    /// DNS server(s) written to generated client configs. Empty omits DNS.
+    pub dns: String,
+    pub mtu: u16,
+    /// Manage a dedicated nftables NAT table (`inet axion_wireguard`) and
+    /// enable IPv4 forwarding so clients can reach the Internet.
+    pub nat: bool,
+    /// Outbound interface for NAT. Empty auto-detects the default-route
+    /// interface.
+    pub nat_interface: String,
+    /// Capture decrypted packets on the WireGuard interface with the passive
+    /// capture pipeline.
+    pub capture_traffic: bool,
+    /// `PersistentKeepalive` written to generated client configs (0 omits it).
+    pub persistent_keepalive_seconds: u16,
+}
+
+impl Default for WireGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interface: "axion-wg".to_string(),
+            address: "10.66.0.1/24".to_string(),
+            listen_port: 51820,
+            endpoint_host: String::new(),
+            dns: "1.1.1.1".to_string(),
+            mtu: 1420,
+            nat: true,
+            nat_interface: String::new(),
+            capture_traffic: true,
+            persistent_keepalive_seconds: 25,
+        }
+    }
+}
+
+/// Optional external integrations. Disabled by default; integration failures
+/// never affect packet processing or NFQUEUE enforcement.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IntegrationsConfig {
+    pub pihole: PiHoleConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PiHoleConfig {
+    pub enabled: bool,
+    pub url: String,
+    pub poll_interval_seconds: u64,
+    pub request_timeout_seconds: u64,
+    pub max_cached_queries: usize,
+    /// Pi-hole password or application password. Prefer AXION_PIHOLE_PASSWORD
+    /// instead of storing it in the file. Redacted from API/config responses
+    /// and diagnostics; never returned to the browser.
+    pub password: Option<String>,
+}
+
+impl Default for PiHoleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: "https://pihole.example.local".to_string(),
+            poll_interval_seconds: 10,
+            request_timeout_seconds: 5,
+            max_cached_queries: 10_000,
+            password: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RuleConfig {
@@ -353,6 +443,46 @@ pub struct MatchConfig {
 pub struct ValidationIssue {
     pub field: String,
     pub message: String,
+}
+
+pub(crate) fn valid_interface_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 15
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+/// Hostname/IPv4/IPv6 address accepted for WireGuard client endpoints.
+/// Rejects `host:port` forms because the listen port is configured separately.
+pub(crate) fn valid_endpoint_host(host: &str) -> bool {
+    let host = host.trim();
+    if host.is_empty() || host.len() > 255 {
+        return false;
+    }
+    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return inner.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    if host.contains(':') {
+        return host.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    if host.len() > 253 {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    })
 }
 
 impl Config {
@@ -435,6 +565,11 @@ impl Config {
         if let Ok(iface) = std::env::var("AXION_INTERFACE") {
             if !iface.is_empty() {
                 self.capture.interface = iface;
+            }
+        }
+        if let Ok(password) = std::env::var("AXION_PIHOLE_PASSWORD") {
+            if !password.is_empty() {
+                self.integrations.pihole.password = Some(password);
             }
         }
         Ok(())
@@ -619,6 +754,134 @@ impl Config {
                 "must be in [10, 86400]",
             );
         }
+        let pihole = &self.integrations.pihole;
+        if pihole.enabled && pihole.url.trim().is_empty() {
+            push(
+                &mut issues,
+                "integrations.pihole.url",
+                "must not be empty when Pi-hole integration is enabled",
+            );
+        } else if !pihole.url.trim().is_empty() {
+            if let Err(err) = crate::integrations::parse_base_url(&pihole.url) {
+                push(&mut issues, "integrations.pihole.url", err);
+            }
+        }
+        if !(2..=3600).contains(&pihole.poll_interval_seconds) {
+            push(
+                &mut issues,
+                "integrations.pihole.poll_interval_seconds",
+                "must be in [2, 3600]",
+            );
+        }
+        if !(1..=60).contains(&pihole.request_timeout_seconds) {
+            push(
+                &mut issues,
+                "integrations.pihole.request_timeout_seconds",
+                "must be in [1, 60]",
+            );
+        }
+        if !(100..=100_000).contains(&pihole.max_cached_queries) {
+            push(
+                &mut issues,
+                "integrations.pihole.max_cached_queries",
+                "must be in [100, 100000]",
+            );
+        }
+        if let Some(password) = &pihole.password {
+            if password.len() > 1024 || password.chars().any(char::is_control) {
+                push(
+                    &mut issues,
+                    "integrations.pihole.password",
+                    "must be at most 1024 characters and contain no control characters",
+                );
+            }
+        }
+        let wg = &self.wireguard;
+        if !valid_interface_name(&wg.interface) {
+            push(
+                &mut issues,
+                "wireguard.interface",
+                "must be 1-15 ASCII letters, digits, '.', '_' or '-'",
+            );
+        }
+        match wg.address.parse::<ipnet::Ipv4Net>() {
+            Ok(net) => {
+                let prefix = net.prefix_len();
+                if !(8..=30).contains(&prefix) {
+                    push(
+                        &mut issues,
+                        "wireguard.address",
+                        "must be an IPv4 CIDR with prefix length in [8, 30]",
+                    );
+                }
+                let ip = net.addr();
+                let ip_u = u32::from(ip);
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u32::MAX << (32 - prefix)
+                };
+                let network = ip_u & mask;
+                let broadcast = network | !mask;
+                if ip.is_unspecified()
+                    || ip.is_loopback()
+                    || ip.is_link_local()
+                    || ip.is_multicast()
+                    || ip.is_broadcast()
+                    || ip_u == network
+                    || ip_u == broadcast
+                {
+                    push(
+                        &mut issues,
+                        "wireguard.address",
+                        "must be a usable non-loopback unicast IPv4 host address inside its subnet",
+                    );
+                }
+            }
+            Err(err) => push(
+                &mut issues,
+                "wireguard.address",
+                format!("invalid IPv4 CIDR: {err}"),
+            ),
+        }
+        if wg.listen_port == 0 {
+            push(
+                &mut issues,
+                "wireguard.listen_port",
+                "must be in [1, 65535]",
+            );
+        }
+        if !wg.endpoint_host.trim().is_empty() && !valid_endpoint_host(wg.endpoint_host.trim()) {
+            push(
+                &mut issues,
+                "wireguard.endpoint_host",
+                "must be a hostname or IP address (optional brackets for IPv6; no port or scheme)",
+            );
+        }
+        if wg.dns.len() > 256 || wg.dns.chars().any(char::is_control) {
+            push(
+                &mut issues,
+                "wireguard.dns",
+                "must be at most 256 characters with no control characters",
+            );
+        }
+        if !(576..=65_535).contains(&wg.mtu) {
+            push(&mut issues, "wireguard.mtu", "must be in [576, 65535]");
+        }
+        if !wg.nat_interface.trim().is_empty() && !valid_interface_name(&wg.nat_interface) {
+            push(
+                &mut issues,
+                "wireguard.nat_interface",
+                "must be empty or 1-15 ASCII letters, digits, '.', '_' or '-'",
+            );
+        }
+        if wg.nat && !wg.nat_interface.trim().is_empty() && wg.nat_interface == wg.interface {
+            push(
+                &mut issues,
+                "wireguard.nat_interface",
+                "must differ from wireguard.interface",
+            );
+        }
         if self.general.mode == Mode::Enforce && self.capture.pcap_file.is_some() {
             push(
                 &mut issues,
@@ -797,6 +1060,103 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.capture.interface, "lo");
+    }
+
+    #[test]
+    fn pihole_section_defaults_disabled_and_validates() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [integrations.pihole]
+            enabled = true
+            url = "https://pihole.example.local"
+            poll_interval_seconds = 10
+            request_timeout_seconds = 5
+            max_cached_queries = 10000
+            "#,
+        )
+        .unwrap();
+        assert!(cfg.integrations.pihole.enabled);
+        assert_eq!(cfg.integrations.pihole.url, "https://pihole.example.local");
+        assert_eq!(cfg.integrations.pihole.max_cached_queries, 10_000);
+        assert!(cfg.integrations.pihole.password.is_none());
+        cfg.validate().unwrap();
+        assert!(!Config::default().integrations.pihole.enabled);
+    }
+
+    #[test]
+    fn pihole_configuration_validation_rejects_unsafe_values() {
+        let base = r#"
+            [integrations.pihole]
+            enabled = true
+            url = "https://pihole.example.local"
+            poll_interval_seconds = 10
+            request_timeout_seconds = 5
+            max_cached_queries = 10000
+            password = "secret"
+        "#;
+        assert!(Config::validate_toml(base).is_ok());
+        for (needle, replacement) in [
+            ("https://pihole.example.local", "ftp://pihole.example.local"),
+            (
+                "https://pihole.example.local",
+                "https://user:pass@pihole.example.local",
+            ),
+            (
+                "https://pihole.example.local",
+                "https://pihole.example.local/?x=1",
+            ),
+            ("poll_interval_seconds = 10", "poll_interval_seconds = 1"),
+            ("request_timeout_seconds = 5", "request_timeout_seconds = 0"),
+            ("max_cached_queries = 10000", "max_cached_queries = 5"),
+        ] {
+            let candidate = base.replace(needle, replacement);
+            assert!(
+                Config::validate_toml(&candidate).is_err(),
+                "expected invalid for {replacement}"
+            );
+        }
+    }
+
+    #[test]
+    fn wireguard_section_defaults_and_validates() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert!(!cfg.wireguard.enabled);
+        assert_eq!(cfg.wireguard.interface, "axion-wg");
+        assert_eq!(cfg.wireguard.listen_port, 51820);
+        cfg.validate().unwrap();
+
+        let configured: Config = toml::from_str(
+            r#"
+            [wireguard]
+            enabled = true
+            address = "10.77.0.1/24"
+            listen_port = 51821
+            endpoint_host = "vpn.example.com"
+            nat = false
+            "#,
+        )
+        .unwrap();
+        assert!(configured.wireguard.enabled);
+        assert_eq!(configured.wireguard.address, "10.77.0.1/24");
+        assert!(!configured.wireguard.nat);
+        configured.validate().unwrap();
+
+        for (needle, replacement) in [
+            ("listen_port = 51821", "listen_port = 0"),
+            ("10.77.0.1/24", "10.77.0.0/24"),
+            ("10.77.0.1/24", "127.0.0.1/24"),
+            ("10.77.0.1/24", "10.77.0.1/33"),
+            ("vpn.example.com", "bad host"),
+            ("vpn.example.com", "https://vpn.example.com"),
+            ("vpn.example.com", "vpn.example.com:51820"),
+            ("nat = false", "nat = true\nnat_interface = \"axion-wg\""),
+        ] {
+            let candidate = configured.to_toml().unwrap().replace(needle, replacement);
+            assert!(
+                Config::validate_toml(&candidate).is_err(),
+                "expected invalid for {replacement}"
+            );
+        }
     }
 
     #[test]

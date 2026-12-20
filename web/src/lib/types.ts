@@ -88,6 +88,217 @@ export interface StatusData {
   flow_actions?: Record<string, number>;
   recent_flows?: Flow[];
   recent_events?: DetectionEvent[];
+  integrations?: {
+    pihole: PiHoleOverview;
+    dns_correlation_note: string;
+  };
+}
+
+export interface PiHoleVersion {
+  core: string | null;
+  web: string | null;
+  ftl: string | null;
+}
+
+export interface PiHoleHealth {
+  integration: string;
+  name: string;
+  enabled: boolean;
+  configured: boolean;
+  state: 'disabled' | 'connecting' | 'connected' | 'degraded' | 'error' | 'simulated' | string;
+  connected: boolean;
+  simulated: boolean;
+  source: string;
+  url: string;
+  transport: string;
+  transport_secure: boolean;
+  has_password: boolean;
+  last_attempt_ms: number | null;
+  last_success_ms: number | null;
+  last_failure_ms: number | null;
+  last_recovery_ms: number | null;
+  consecutive_failures: number;
+  recovery_count: number;
+  next_poll_ms: number | null;
+  last_error: string | null;
+  last_poll_duration_ms: number | null;
+  poll_interval_seconds: number;
+  request_timeout_seconds: number;
+  max_cached_queries: number;
+  cached_queries: number;
+  polls_total: number;
+  polls_failed: number;
+  polls_succeeded: number;
+  session_logins: number;
+  version: PiHoleVersion;
+  blocking_enabled: boolean | null;
+  stale: boolean;
+  demo_label: string | null;
+}
+
+export interface PiHoleOverview {
+  enabled: boolean;
+  configured: boolean;
+  state: string;
+  connected: boolean;
+  simulated: boolean;
+  source: string;
+  stale: boolean;
+  last_success_ms: number | null;
+  last_failure_ms: number | null;
+  last_recovery_ms: number | null;
+  consecutive_failures: number;
+  last_error: string | null;
+  version: PiHoleVersion;
+  demo_label: string | null;
+  stats: {
+    total_queries: number;
+    blocked_queries: number;
+    allowed_queries: number;
+    percent_blocked: number;
+    active_clients: number;
+    unique_domains: number;
+    cached_queries: number;
+    forwarded_queries: number;
+  } | null;
+  top_domains: { name: string; count: number }[];
+}
+
+export interface PiHoleQuery {
+  id: number | null;
+  time_ms: number;
+  query_type: string;
+  domain: string;
+  cname: string | null;
+  status: string;
+  client_ip: string;
+  client_name: string | null;
+  dnssec: string | null;
+  reply_type: string | null;
+  reply_time_seconds: number | null;
+  upstream: string | null;
+  blocked: boolean;
+}
+
+export interface PiHoleHistoryPoint {
+  ts_ms: number;
+  total: number;
+  cached: number;
+  blocked: number;
+  forwarded: number;
+}
+
+export interface PiHoleNamedCount {
+  name: string;
+  count: number;
+}
+
+export interface PiHoleClientCount {
+  ip: string;
+  name: string | null;
+  count: number;
+}
+
+export interface PiHoleUpstream {
+  ip: string | null;
+  name: string | null;
+  port: number;
+  count: number;
+  response_seconds: number;
+  variance_seconds: number;
+}
+
+export interface PiHoleStatsPayload {
+  available: boolean;
+  enabled: boolean;
+  state: string;
+  source: string;
+  simulated: boolean;
+  stale: boolean;
+  fetched_at_ms?: number;
+  poll_duration_ms?: number;
+  version?: PiHoleVersion;
+  blocking_enabled?: boolean | null;
+  stats: {
+    total_queries: number;
+    blocked_queries: number;
+    allowed_queries: number;
+    percent_blocked: number;
+    unique_domains: number;
+    forwarded_queries: number;
+    cached_queries: number;
+    query_frequency: number;
+    active_clients: number;
+    total_clients: number;
+    gravity_domains_blocked: number;
+    gravity_last_update_ms: number | null;
+  } | null;
+  query_types: Record<string, number>;
+  status_counts: Record<string, number>;
+  reply_counts: Record<string, number>;
+  top_domains: PiHoleNamedCount[];
+  top_blocked_domains: PiHoleNamedCount[];
+  top_clients: PiHoleClientCount[];
+  upstreams: {
+    servers: PiHoleUpstream[];
+    forwarded_queries: number;
+    total_queries: number;
+  };
+  history: PiHoleHistoryPoint[];
+  health?: PiHoleHealth;
+  limitations?: string[];
+}
+
+export interface PiHoleQueriesPayload {
+  items: PiHoleQuery[];
+  total: number;
+  limit: number;
+  offset: number;
+  facets: Record<string, Record<string, number>>;
+  source: string;
+  simulated: boolean;
+  stale: boolean;
+  available: boolean;
+  state?: string;
+  synced_ms: number | null;
+}
+
+export interface PiHoleCorrelationsPayload {
+  items: FlowDnsCorrelation[];
+  total: number;
+  limit: number;
+  offset: number;
+  source: string;
+  simulated: boolean;
+  stale: boolean;
+  available: boolean;
+  state?: string;
+  synced_ms: number | null;
+  caveats: string[];
+}
+
+export interface FlowDnsCorrelation {
+  flow_id: number;
+  query_id: number | null;
+  domain: string;
+  client_ip: string;
+  resolved_ips: string[];
+  dns_timestamp_ms: number;
+  flow_started_ms: number;
+  time_delta_ms: number;
+  association: 'confirmed' | 'inferred' | string;
+  confidence: number;
+  evidence: string[];
+  caveats: string[];
+  protocol: string;
+  detected_protocols: string[];
+  sni: string | null;
+  flow_confidence: number;
+  flow_action: string;
+  matched_rule: string | null;
+  pihole_status: string | null;
+  pihole_blocked: boolean;
+  simulated: boolean;
 }
 
 export interface Flow {
@@ -117,6 +328,8 @@ export interface Flow {
   sni: string | null;
   alpn: string[];
   dns_names: string[];
+  dns_queries: string[];
+  dns_answer_ips: string[];
   tls_ja3: string | null;
   tls_version: string | null;
   tls_cipher_count: number;
@@ -133,6 +346,7 @@ export interface Flow {
   matched_rule: string | null;
   blocked: boolean;
   closed: boolean;
+  dns_correlations?: FlowDnsCorrelation[];
 }
 
 export interface DetectionEvent {
@@ -155,6 +369,7 @@ export interface DetectionEvent {
   mode: string;
   sni: string | null;
   dns_names: string[];
+  dns_correlations?: FlowDnsCorrelation[];
 }
 
 export interface TraceStep {
@@ -190,6 +405,8 @@ export interface FlowDetail {
   };
   what_this_does_not_prove: string[];
   rule_context_error: string | null;
+  dns_correlations: FlowDnsCorrelation[];
+  dns_correlation_note: string;
 }
 
 export interface ListResponse<T> {
@@ -407,4 +624,94 @@ export interface DemoSessionDetail extends DemoSessionSummary {
     note: string;
   };
   isolation: DemoIsolation;
+  pihole?: {
+    simulated: boolean;
+    source: string;
+    label: string;
+    note: string;
+    health: PiHoleHealth;
+    snapshot: {
+      fetched_at_ms: number;
+      simulated: boolean;
+      source: string;
+      total_queries: number;
+      blocked_queries: number;
+      percent_blocked: number;
+      allowed_queries?: number;
+      active_clients: number;
+      top_domains: PiHoleNamedCount[];
+      top_blocked_domains: PiHoleNamedCount[];
+      top_clients: PiHoleClientCount[];
+      history: PiHoleHistoryPoint[];
+      query_types?: Record<string, number>;
+      version?: PiHoleVersion;
+    };
+    queries: PiHoleQuery[];
+  };
+  dns_correlations?: FlowDnsCorrelation[];
+}
+
+export interface WireGuardPeer {
+  id: string;
+  name: string;
+  address: string;
+  allowed_ips: string[];
+  public_key: string;
+  created_ms: number;
+  last_handshake_ms: number | null;
+  rx_bytes: number;
+  tx_bytes: number;
+  endpoint: string | null;
+}
+
+export interface WireGuardConfig {
+  enabled: boolean;
+  interface: string;
+  address: string;
+  listen_port: number;
+  endpoint_host: string;
+  dns: string;
+  mtu: number;
+  nat: boolean;
+  nat_interface: string;
+  capture_traffic: boolean;
+  persistent_keepalive_seconds: number;
+}
+
+export interface WireGuardSnapshot extends WireGuardConfig {
+  running: boolean;
+  available: boolean;
+  kernel_available: boolean;
+  ip_available: boolean;
+  nft_available: boolean;
+  state_dir_available: boolean;
+  initialized: boolean;
+  state_error: string | null;
+  last_error: string | null;
+  server_public_key: string | null;
+  active_interface: string | null;
+  subnet: string;
+  nat_active: boolean;
+  active_nat_interface: string | null;
+  started_ms: number | null;
+  restart_required: boolean;
+  peers: WireGuardPeer[];
+}
+
+export interface WireGuardStatusPayload {
+  state: WireGuardSnapshot;
+  config: WireGuardConfig;
+  capture: CaptureState;
+  client_endpoint: string | null;
+  client_endpoint_source: string | null;
+  client_endpoint_error: string | null;
+}
+
+export interface WireGuardPeerCreated {
+  peer: WireGuardPeer;
+  client_config: string;
+  filename: string;
+  endpoint: string;
+  endpoint_source: string;
+  status: WireGuardStatusPayload;
 }

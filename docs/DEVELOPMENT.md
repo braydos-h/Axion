@@ -13,6 +13,7 @@
 ## Repository layout
 
 ```text
+install.sh      build and system install (binary, config, systemd unit, man page)
 src/            Rust library + binary (see docs/ARCHITECTURE.md)
 web/            Svelte 5 + TypeScript + Vite console source
 src/api/web/    committed production console bundle (rust-embed)
@@ -100,12 +101,20 @@ sudo -E cargo test --test live_capture --locked -- --ignored --nocapture
 sudo -E cargo test --test enforcement --locked -- --ignored --nocapture
 ```
 
-`live_capture` exercises AF_PACKET, libpcap (when present) and NFQUEUE
-bind/unbind on loopback. `enforcement` installs a uniquely named nftables table
+Integration tests use a local loopback mock Pi-hole HTTP server
+(`src/integrations/test_support.rs`); CI does not require a real Pi-hole or
+external network. `live_capture` exercises AF_PACKET, libpcap (when present)
+and NFQUEUE bind/unbind on loopback. `enforcement` installs a uniquely named nftables table
 that queues two loopback TCP ports, verifies an allowed handshake completes
 through NFQUEUE ACCEPT and a blocked SYN is dropped, checks counters and removes
 the table in a guard. Both skip cleanly when the kernel or capabilities are
 unavailable.
+
+Kernel WireGuard operations need root/CAP_NET_ADMIN and a `wireguard` module;
+they are not part of the unprivileged suite. Unit tests cover key derivation,
+netlink encoding/parsing, persistence, peer allocation and config validation,
+but do a manual end-to-end tunnel check (client handshake + captured inner
+packets) before deploying changes to `src/wireguard/`.
 
 ## Code conventions
 
@@ -113,6 +122,9 @@ unavailable.
   explicit byte/iteration caps and truncation tests.
 - Any new config field must be added to `Config`/validation, `config/*.toml`,
   `docs/RULES.md`, and serialized config tests as appropriate.
+- External integrations are optional, bounded and read-only by default; never
+  couple them into packet parsing, flow locks or NFQUEUE verdicts. Mock any
+  external service locally in tests and never commit real credentials.
 - Any new API mutation must:
   - validate input and return the shared `ApiError` shape;
   - be audited when it changes runtime/config state;

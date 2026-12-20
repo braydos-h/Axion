@@ -1,5 +1,61 @@
 # Upgrading
 
+## Upgrading to Axion 1.2
+
+Axion 1.2 adds an optional, read-only Pi-hole v6 integration, DNS-to-flow
+correlation, new `/api/v1/integrations/*` endpoints, a new Integrations console
+page and Demo Lab scenario #8. It also adds an optional built-in WireGuard
+ingress with `/api/v1/wireguard/*` endpoints and a WireGuard console page, so
+client VPN traffic can be decrypted and inspected by the DPI pipeline. There
+are no breaking changes: existing configs, CLI flags, legacy `/api/*` and
+`/api/v1/*` routes, packet processing, policy evaluation and NFQUEUE
+enforcement are unchanged.
+
+### Compatibility and defaults
+
+- Existing `axion.toml` files parse unchanged. The new `[integrations.pihole]`
+  and `[wireguard]` sections are optional; both default to disabled
+  (`enabled = false`).
+- If you do not configure Pi-hole or WireGuard, Axion makes no new outbound or
+  listening connections and behaves as in 1.1. `axion inspect`, `inspect
+  --serve` and `axion demo` force real integrations and WireGuard disabled.
+- Config/diagnostics redaction now covers both `api.token` and
+  `integrations.pihole.password`. WireGuard private keys never enter the TOML
+  config; they live in an owner-only state file (`wireguard.json`). Config
+  files containing secrets are written mode `0600`.
+- The embedded console bundle is rebuilt; `src/api/web/` changes are expected
+  as part of the release. Version metadata is 1.2.0.
+- The packaged systemd unit now sets `ProtectKernelTunables=false` so WireGuard
+  NAT can toggle IPv4 forwarding at runtime. If you never use WireGuard NAT,
+  you can restore `true` in a drop-in and set `net.ipv4.ip_forward=1`
+  persistently instead.
+- Existing state directories are reused; `wireguard.json` is created on first
+  WireGuard use with mode `0600`.
+
+### Optional setup
+
+1. Replace the binary/archive with `v1.2.0` and verify
+   `axion --version` reports `axion 1.2.0`.
+2. Run `axion --config /etc/axion/axion.toml config check` and `axion doctor`.
+3. If desired, configure `[integrations.pihole]` and preferably supply
+   `AXION_PIHOLE_PASSWORD` via systemd `Environment=`/`EnvironmentFile=`
+   (application password recommended with 2FA). See
+   [INTEGRATIONS.md](INTEGRATIONS.md).
+4. If desired, configure `[wireguard]`: install the kernel `wireguard` module
+   and `ip` (and `nft` for NAT), keep `CAP_NET_ADMIN`/`CAP_NET_RAW`, set
+   `endpoint_host` to the address clients dial, then use the WireGuard console
+   page to start the tunnel and generate client configs. See
+   [WIREGUARD.md](WIREGUARD.md). Back up `wireguard.json` securely if you need
+   to retain issued client configs.
+5. Restart the service, open Integrations in the console (requires
+   `api.token` for mutations) and use Test connection / Sync now, or query
+   `GET /api/v1/integrations/pihole/health`. Use Control → WireGuard for tunnel
+   status and peer management.
+6. No capability changes are required for integrations. WireGuard needs
+   `CAP_NET_ADMIN` (plus `CAP_NET_RAW` for tunnel capture), already granted by
+   the packaged unit. If host egress is filtered, permit the service user to
+   reach the Pi-hole API port.
+
 ## Upgrading to Axion 1.1
 
 Axion 1.1 is a maintenance release: configuration files, CLI flags, API

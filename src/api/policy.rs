@@ -74,21 +74,51 @@ fn redact_config_text(raw: &str) -> anyhow::Result<String> {
     let mut doc = raw
         .parse::<DocumentMut>()
         .context("parse configuration file for redaction")?;
-    let Some(api) = doc.get_mut("api") else {
-        return Ok(doc.to_string());
-    };
-    match api {
+    if let Some(api) = doc.get_mut("api") {
+        match api {
+            Item::Table(table) => {
+                if table.get("token").is_some() {
+                    table["token"] = toml_edit::value(REDACTED);
+                }
+            }
+            Item::Value(toml_edit::Value::InlineTable(table)) if table.get("token").is_some() => {
+                table.insert("token", toml_edit::Value::from(REDACTED));
+            }
+            _ => {}
+        }
+    }
+    if let Some(integrations) = doc.get_mut("integrations") {
+        match integrations {
+            Item::Table(table) => {
+                if let Some(pihole) = table.get_mut("pihole") {
+                    redact_pihole_item(pihole);
+                }
+            }
+            Item::Value(toml_edit::Value::InlineTable(table)) => {
+                if let Some(toml_edit::Value::InlineTable(pihole)) = table.get_mut("pihole") {
+                    if pihole.get("password").is_some() {
+                        pihole.insert("password", toml_edit::Value::from(REDACTED));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(doc.to_string())
+}
+
+fn redact_pihole_item(item: &mut Item) {
+    match item {
         Item::Table(table) => {
-            if table.get("token").is_some() {
-                table["token"] = toml_edit::value(REDACTED);
+            if table.get("password").is_some() {
+                table["password"] = toml_edit::value(REDACTED);
             }
         }
-        Item::Value(toml_edit::Value::InlineTable(table)) if table.get("token").is_some() => {
-            table.insert("token", toml_edit::Value::from(REDACTED));
+        Item::Value(toml_edit::Value::InlineTable(table)) if table.get("password").is_some() => {
+            table.insert("password", toml_edit::Value::from(REDACTED));
         }
         _ => {}
     }
-    Ok(doc.to_string())
 }
 
 fn file_token_in_doc(doc: &DocumentMut) -> Option<String> {
@@ -106,6 +136,37 @@ fn file_token_in_doc(doc: &DocumentMut) -> Option<String> {
     }
 }
 
+fn file_pihole_password_in_doc(doc: &DocumentMut) -> Option<String> {
+    let integrations = doc.get("integrations")?;
+    match integrations {
+        Item::Table(table) => {
+            let pihole = table.get("pihole")?;
+            match pihole {
+                Item::Table(table) => table
+                    .get("password")
+                    .and_then(Item::as_str)
+                    .map(str::to_string),
+                Item::Value(toml_edit::Value::InlineTable(table)) => table
+                    .get("password")
+                    .and_then(toml_edit::Value::as_str)
+                    .map(str::to_string),
+                _ => None,
+            }
+        }
+        Item::Value(toml_edit::Value::InlineTable(table)) => {
+            let pihole = table.get("pihole")?;
+            match pihole {
+                toml_edit::Value::InlineTable(table) => table
+                    .get("password")
+                    .and_then(toml_edit::Value::as_str)
+                    .map(str::to_string),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Token stored in the config file itself (ignoring environment overrides).
 fn file_config_token(runtime: &Runtime) -> Option<String> {
     std::fs::read_to_string(&runtime.config_path)
@@ -114,37 +175,99 @@ fn file_config_token(runtime: &Runtime) -> Option<String> {
         .and_then(|doc| file_token_in_doc(&doc))
 }
 
-fn unredact_config_text(raw: &str, file_token: Option<&str>) -> String {
-    let Ok(mut doc) = raw.parse::<DocumentMut>() else {
-        return raw.to_string();
-    };
-    let Some(api) = doc.get_mut("api") else {
-        return doc.to_string();
-    };
-    match api {
+fn file_config_pihole_password(runtime: &Runtime) -> Option<String> {
+    std::fs::read_to_string(&runtime.config_path)
+        .ok()
+        .and_then(|raw| raw.parse::<DocumentMut>().ok())
+        .and_then(|doc| file_pihole_password_in_doc(&doc))
+}
+
+fn unredact_pihole_item(item: &mut Item, file_password: Option<&str>) {
+    match item {
         Item::Table(table) => {
-            if table.get("token").and_then(Item::as_str) == Some(REDACTED) {
-                match file_token {
-                    Some(token) => table["token"] = toml_edit::value(token),
+            if table.get("password").and_then(Item::as_str) == Some(REDACTED) {
+                match file_password {
+                    Some(password) => table["password"] = toml_edit::value(password),
                     None => {
-                        table.remove("token");
+                        table.remove("password");
                     }
                 }
             }
         }
         Item::Value(toml_edit::Value::InlineTable(table))
-            if table.get("token").and_then(toml_edit::Value::as_str) == Some(REDACTED) =>
+            if table.get("password").and_then(toml_edit::Value::as_str) == Some(REDACTED) =>
         {
-            match file_token {
-                Some(token) => {
-                    table.insert("token", toml_edit::Value::from(token));
+            match file_password {
+                Some(password) => {
+                    table.insert("password", toml_edit::Value::from(password));
                 }
                 None => {
-                    table.remove("token");
+                    table.remove("password");
                 }
             }
         }
         _ => {}
+    }
+}
+
+fn unredact_config_text(
+    raw: &str,
+    file_token: Option<&str>,
+    file_pihole_password: Option<&str>,
+) -> String {
+    let Ok(mut doc) = raw.parse::<DocumentMut>() else {
+        return raw.to_string();
+    };
+    if let Some(api) = doc.get_mut("api") {
+        match api {
+            Item::Table(table) => {
+                if table.get("token").and_then(Item::as_str) == Some(REDACTED) {
+                    match file_token {
+                        Some(token) => table["token"] = toml_edit::value(token),
+                        None => {
+                            table.remove("token");
+                        }
+                    }
+                }
+            }
+            Item::Value(toml_edit::Value::InlineTable(table))
+                if table.get("token").and_then(toml_edit::Value::as_str) == Some(REDACTED) =>
+            {
+                match file_token {
+                    Some(token) => {
+                        table.insert("token", toml_edit::Value::from(token));
+                    }
+                    None => {
+                        table.remove("token");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(integrations) = doc.get_mut("integrations") {
+        match integrations {
+            Item::Table(table) => {
+                if let Some(pihole) = table.get_mut("pihole") {
+                    unredact_pihole_item(pihole, file_pihole_password);
+                }
+            }
+            Item::Value(toml_edit::Value::InlineTable(table)) => {
+                if let Some(toml_edit::Value::InlineTable(pihole)) = table.get_mut("pihole") {
+                    if pihole.get("password").and_then(toml_edit::Value::as_str) == Some(REDACTED) {
+                        match file_pihole_password {
+                            Some(password) => {
+                                pihole.insert("password", toml_edit::Value::from(password));
+                            }
+                            None => {
+                                pihole.remove("password");
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
     }
     doc.to_string()
 }
@@ -157,10 +280,17 @@ async fn get_config(State(state): State<ApiState>) -> Result<Json<Value>, ApiErr
     let token_configured = current.api.token.is_some();
     let mut clean = (*current).clone();
     clean.api.token = None;
-    let env_sources = ["AXION_API_TOKEN", "AXION_API_BIND", "AXION_INTERFACE"]
-        .into_iter()
-        .filter(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()))
-        .collect::<Vec<_>>();
+    clean.integrations.pihole.password = None;
+    let pihole_password_configured = current.integrations.pihole.password.is_some();
+    let env_sources = [
+        "AXION_API_TOKEN",
+        "AXION_API_BIND",
+        "AXION_INTERFACE",
+        "AXION_PIHOLE_PASSWORD",
+    ]
+    .into_iter()
+    .filter(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()))
+    .collect::<Vec<_>>();
     Ok(Json(json!({
         "version": runtime.config_revision(),
         "path": runtime.config_path.display().to_string(),
@@ -169,6 +299,7 @@ async fn get_config(State(state): State<ApiState>) -> Result<Json<Value>, ApiErr
         "raw": redacted,
         "config": clean,
         "token_configured": token_configured,
+        "pihole_password_configured": pihole_password_configured,
         "environment_overrides": env_sources,
         "restart_required_hint": runtime.enforcement_state().running,
     })))
@@ -186,7 +317,9 @@ fn validate_candidate(
     raw: &str,
 ) -> std::result::Result<Config, Vec<ValidationIssue>> {
     let file_token = file_config_token(runtime);
-    let effective = unredact_config_text(raw, file_token.as_deref());
+    let file_pihole_password = file_config_pihole_password(runtime);
+    let effective =
+        unredact_config_text(raw, file_token.as_deref(), file_pihole_password.as_deref());
     let config = Config::validate_toml(&effective)?;
     if let Err(err) = Rules::from_config(&config) {
         return Err(vec![ValidationIssue {
@@ -215,7 +348,12 @@ async fn put_config(
 ) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
     let file_token = file_config_token(&runtime);
-    let effective = unredact_config_text(&request.raw, file_token.as_deref());
+    let file_pihole_password = file_config_pihole_password(&runtime);
+    let effective = unredact_config_text(
+        &request.raw,
+        file_token.as_deref(),
+        file_pihole_password.as_deref(),
+    );
     let outcome = runtime
         .apply_config_text(
             &effective,
@@ -884,6 +1022,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn redacts_and_unredacts_pihole_password() {
+        let table = r#"
+[integrations.pihole]
+enabled = true
+url = "https://pihole.example.local"
+password = "pihole-super-secret"
+"#;
+        let redacted = redact_config_text(table).unwrap();
+        assert!(!redacted.contains("pihole-super-secret"));
+        assert!(redacted.contains(REDACTED));
+        let restored = unredact_config_text(&redacted, None, Some("file-pihole-secret"));
+        assert!(restored.contains("file-pihole-secret"));
+        assert!(!restored.contains(REDACTED));
+        let removed = unredact_config_text(&redacted, None, None);
+        assert!(!removed.contains("password"));
+        assert!(!removed.contains(REDACTED));
+
+        let inline = r#"integrations = { pihole = { enabled = true, url = "https://pihole.example.local", password = "pihole-super-secret" } }"#;
+        let redacted = redact_config_text(inline).unwrap();
+        assert!(!redacted.contains("pihole-super-secret"));
+        assert!(redacted.contains(REDACTED));
+    }
+
+    #[test]
     fn redacts_table_and_inline_table_tokens() {
         let table = "[api]\ntoken = \"super-secret\"\n";
         let redacted = redact_config_text(table).unwrap();
@@ -899,15 +1061,15 @@ mod tests {
     #[test]
     fn unredacts_with_file_token_not_effective_env_token() {
         let raw = "[api]\ntoken = \"__AXION_REDACTED__\"\nbind = \"127.0.0.1:8787\"\n";
-        let restored = unredact_config_text(raw, Some("file-secret"));
+        let restored = unredact_config_text(raw, Some("file-secret"), None);
         assert!(restored.contains("file-secret"));
         assert!(!restored.contains(REDACTED));
 
         let inline = "api = { token = \"__AXION_REDACTED__\" }\n";
-        let restored = unredact_config_text(inline, Some("file-secret"));
+        let restored = unredact_config_text(inline, Some("file-secret"), None);
         assert!(restored.contains("file-secret"));
 
-        let removed = unredact_config_text(raw, None);
+        let removed = unredact_config_text(raw, None, None);
         assert!(!removed.contains("token"));
     }
 

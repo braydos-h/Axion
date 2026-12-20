@@ -3,8 +3,11 @@
 ## Threat model
 
 Axion consumes hostile packet data and exposes an optional local management API
-and operator console. It does not execute captured payloads, resolve names, or
-fetch external data unless an operator explicitly configures an alert webhook.
+and operator console, plus an optional WireGuard ingress that terminates remote
+clients when explicitly enabled.
+It does not execute captured payloads, resolve names, or
+fetch external data unless an operator explicitly configures an alert webhook or
+the optional Pi-hole integration.
 The main risks are parser memory safety/DoS, accidental traffic black-holing,
 unauthorized policy changes, credential disclosure through config/log
 responses, and browser-based localhost attacks (DNS rebinding/CSRF).
@@ -18,9 +21,9 @@ responses, and browser-based localhost attacks (DNS rebinding/CSRF).
   sizes, DNS pointers, HTTP header lengths and pcap record lengths are all
   validated.
 - No unsafe code is used in parsers/classifier/rules. Unsafe is confined to OS
-  FFI (AF_PACKET, libpcap dynamic loading, NFQUEUE netlink, diagnostics
-  interface/capability helpers, `/proc` clock ticks) with documented
-  pointer/lifetime invariants.
+  FFI (AF_PACKET, libpcap dynamic loading, NFQUEUE netlink, WireGuard generic
+  netlink, diagnostics interface/capability helpers, `/proc` clock ticks) with
+  documented pointer/lifetime invariants.
 - Fragment overlap conflicts discard the whole set; queued out-of-order TCP data
   is capped; parser loops have iteration limits.
 - Flow/event/rate/fragment/capture queues, auth sessions, log/audit rings,
@@ -34,6 +37,10 @@ responses, and browser-based localhost attacks (DNS rebinding/CSRF).
 - Passive capture needs `CAP_NET_RAW` only.
 - Inline NFQUEUE needs `CAP_NET_ADMIN` (or root). This is a high-impact
   capability; use a dedicated service user plus systemd ambient capabilities.
+- WireGuard ingress needs `CAP_NET_ADMIN` (interface, keys, NAT, IPv4
+  forwarding) plus `CAP_NET_RAW` when capturing decrypted traffic, `ip`, and
+  `nft` for NAT. It is disabled by default; see
+  [WireGuard ingress](#wireguard-ingress).
 - The management API defaults to loopback and can require a management token;
   non-loopback without a token is rejected unless `api.allow_insecure_remote =
   true` is explicitly set.
@@ -75,10 +82,99 @@ responses, and browser-based localhost attacks (DNS rebinding/CSRF).
   `Cache-Control: no-store` on `/api/*`.
 - **Demo-only mode (`axion demo`):** default-deny for every non-GET/HEAD route
   outside `/api/demo/*`, returning `403 demo_read_only`.
-- Tokens/secrets are redacted in config responses (`__AXION_REDACTED__`),
-  diagnostics bundles, alert config responses and log fields/messages.
+- Tokens/secrets (including `integrations.pihole.password`) are redacted in
+  config responses (`__AXION_REDACTED__`), diagnostics bundles, alert config
+  responses and log fields/messages. Secret-bearing config files are written
+  owner-only (`0600`).
   Changing `api.token` through the console requires a process restart before
   the new token is accepted; the current token remains active until then.
+
+## External integrations (Pi-hole)
+
+The optional Pi-hole v6 integration is read-only and isolated from the packet
+path:
+
+- **Opt-in and optional:** disabled by default; Axion operates normally if it is
+  disabled, unreachable or misconfigured. Polling runs on a dedicated bounded
+  worker and never holds flow locks or blocks packet/NFQUEUE processing.
+- **Outbound request safety:** only operator-configured `http`/`https` base URLs
+  are accepted. Embedded userinfo (`user:pass@host`), query strings, fragments
+  and `..` path traversal are rejected. TLS certificate verification is always
+  enabled (rustls + webpki roots) with no insecure-certificate option; redirects
+  are rejected (`redirects(0)`) so session credentials cannot be forwarded.
+  HTTP is allowed for local deployments but flagged as unencrypted in health;
+  use HTTPS or a trusted local path.
+- **Credential/session handling:** prefer `AXION_PIHOLE_PASSWORD` or a protected
+  config file; config files containing secrets are written owner-only (`0600`).
+  Passwords/SIDs are never logged, serialized into health responses, returned by
+  the browser or included in diagnostics/config responses/backups displayed
+  through API. Config redaction covers both `api.token` and
+  `integrations.pihole.password` via `__AXION_REDACTED__`. Sessions use the
+  `X-FTL-SID` header (not cookies), renew before expiry and retry once on 401.
+- **Bounded resources/input validation:** 2 MiB response cap, configurable
+  request timeout (1–60 s), interval (2–3600 s), bounded query cache
+  (`max_cached_queries`), history/top/upstream/query-type limits, bounded
+  correlation scan/output limits, one worker thread (sequential requests).
+  External JSON is validated and normalized; malformed required fields fail the
+  poll rather than fabricating values; failures use exponential backoff capped
+  at 300 s and retain stale snapshots with a `stale` flag.
+- **Read-only guarantee:** Axion only performs `POST /api/auth` (session) and
+  read-only `GET` requests. The integration never modifies Pi-hole blocklists,
+  DNS settings or host firewall rules.
+- **Management authorization:** all integration endpoints sit under the normal
+  auth middleware. Configured `api.token` is required for every `/api/*`
+  request; without a token GETs are read-only and test/config/refresh mutations
+  return `403 read_only`; demo-only mode blocks production management routes.
+  Config updates are validated/audited and applied safely at runtime.
+- **DNS correlation:** results are supporting evidence only with explicit
+  `confirmed`/`inferred` labels, evidence and caveats. Correlation is never
+  part of rule evaluation, automatic blocking or NFQUEUE verdicts. Resolved IP
+  evidence comes only from DNS answers observed by Axion, never fabricated from
+  Pi-hole query records.
+- **Demo mode:** `axion demo` makes no external calls and forces real
+  integrations disabled. Simulated Pi-hole data is deterministic and labelled
+  `simulated: true`, `source: "demo_simulated"` and `DEMO DATA`.
+
+## WireGuard ingress
+
+The optional WireGuard ingress is a network service and a privileged control
+surface; treat it accordingly:
+
+- **Opt-in, off by default.** `[wireguard] enabled = false`; `axion inspect`,
+  `inspect --serve` and `axion demo` force it disabled. Enabling it requires
+  `CAP_NET_ADMIN` (and `CAP_NET_RAW` for capture), so run it only on hosts where
+  you intend to expose a VPN.
+- **Key handling:** the server private key and each peer's client private key
+  are generated from `/dev/urandom` and persisted only in
+  `$AXION_STATE_DIR/wireguard.json`, written atomically with mode `0600`.
+  Private keys never enter `axion.toml`, status/peer APIs, diagnostics, logs or
+  audit summaries. `wireguard.json` is a secret: protect the state directory,
+  and treat client `.conf` files as credentials.
+- **Client config exposure:** generated client configs contain the peer private
+  key. They are returned once at peer creation (an authenticated mutation when
+  a token is configured) and from `GET /api/v1/wireguard/peers/{id}/config`,
+  which explicitly rejects unauthenticated (`auth.via == "none"`) access with
+  `403 forbidden`; responses are `Cache-Control: no-store` attachments. Do not
+  paste configs into untrusted channels.
+- **Input validation:** interface name (≤15 chars), endpoint host (hostname or
+  IP literal, no scheme/port), subnet/prefix and peer IPv4 addresses are
+  validated; peers must be inside the subnet, not the server/network/broadcast
+  address, unique and capped at 128. Peer names are 1–64 printable characters.
+  Endpoint Host-header fallback rejects loopback/unspecified addresses so a
+  client config cannot silently target the console's own loopback.
+- **Kernel interaction:** interface operations use fixed `ip` argument vectors
+  (no shell) and netlink encodes bounded attributes; the interface name comes
+  from validated config, never a request string. A pre-existing non-WireGuard
+  interface is refused rather than reconfigured/destroyed.
+- **NAT scope:** Axion manages only its own `inet axion_wireguard` table and
+  restores `net.ipv4.ip_forward` to `0` only if it changed it from `0`. It never
+  edits other nftables tables. Review your host forwarding policy; enabling NAT
+  intentionally routes tunnel clients to the outside world.
+- **Forwarding/inspection bypass:** WireGuard clients are a remote ingress path
+  to your network. Firewall what the tunnel can reach, and remember that inline
+  NFQUEUE rules on the physical interface do not automatically see
+  WireGuard-inner traffic (Axion's passive pipeline inspects it when
+  `capture_traffic = true`).
 
 ## Config/policy write safety
 
@@ -152,7 +248,8 @@ responses, and browser-based localhost attacks (DNS rebinding/CSRF).
 - `axion demo` permits a public bind only for this demo-only runtime with
   production controls denied; use a reverse proxy with TLS and rate limiting.
 - `axion inspect --serve` serves one capture read-only on loopback; it has no
-  capture socket, firewall access or outbound calls.
+  capture socket, firewall access or outbound calls (real integrations are
+  force-disabled).
 
 ## Detection limits as security boundaries
 

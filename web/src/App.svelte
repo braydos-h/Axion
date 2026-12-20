@@ -25,6 +25,8 @@
   import Detections from './routes/Detections.svelte';
   import Policies from './routes/Policies.svelte';
   import Capture from './routes/Capture.svelte';
+  import Integrations from './routes/Integrations.svelte';
+  import WireGuard from './routes/WireGuard.svelte';
   import PcapLab from './routes/PcapLab.svelte';
   import Alerts from './routes/Alerts.svelte';
   import System from './routes/System.svelte';
@@ -37,6 +39,8 @@
     detections: Detections,
     policies: Policies,
     capture: Capture,
+    integrations: Integrations,
+    wireguard: WireGuard,
     pcap: PcapLab,
     alerts: Alerts,
     system: System,

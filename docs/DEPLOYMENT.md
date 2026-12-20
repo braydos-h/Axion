@@ -10,7 +10,9 @@
 | libpcap passive capture | root or `CAP_NET_RAW` + `libpcap.so` |
 | NFQUEUE inline enforcement | root or `CAP_NET_ADMIN` |
 | Installing nftables rules | root or `CAP_NET_ADMIN` in the network namespace |
+| WireGuard ingress | root or `CAP_NET_ADMIN` (+ `CAP_NET_RAW` to capture tunnel traffic); `ip`; `nft` when NAT is enabled; writable state directory |
 | Console config/policy editing | `api.token` set + config file/directory writable by service |
+| Optional Pi-hole integration | outbound TCP to configured Pi-hole API port; no extra capability |
 
 Capability example:
 
@@ -28,6 +30,10 @@ in `packaging/axion.service`.
 - Linux with `AF_PACKET`, `NETLINK_NETFILTER`, `NETFILTER_XT_TARGET_NFQUEUE` or
   nftables `queue`.
 - nftables (`nft`) for inline deployments.
+- For WireGuard ingress: the kernel `wireguard` module (or built-in), `ip`
+  from iproute2, `CAP_NET_ADMIN` (plus `CAP_NET_RAW` for tunnel capture) and a
+  writable state directory; `nft` when NAT is enabled. See
+  [WIREGUARD.md](WIREGUARD.md).
 - Optional libpcap runtime (`libpcap0.8` on Debian/Ubuntu) if using
   `capture.backend = "libpcap"`. Axion loads it dynamically; no build headers are
   needed.
@@ -39,6 +45,14 @@ Check queue support:
 lsmod | grep nfnetlink_queue || sudo modprobe nfnetlink_queue
 cat /proc/net/netfilter/nfnetlink_queue
 nft --version
+```
+
+Check WireGuard support:
+
+```bash
+lsmod | grep wireguard || sudo modprobe wireguard
+ip link add axion-wg-test type wireguard && ip link del axion-wg-test
+axion doctor
 ```
 
 ## Passive monitoring
@@ -149,7 +163,56 @@ NFQUEUE provides ACCEPT and DROP. Axion maps `reject` to DROP
 (`firewall.reject_emulation = "drop"`). If you need TCP RST or ICMP unreachable,
 add a higher-priority nftables reject rule for the target traffic.
 
+## WireGuard ingress
+
+Optional. Axion can terminate WireGuard clients itself and feed the decrypted
+inner packets into the same DPI pipeline. Full details, validation rules and
+troubleshooting are in [WIREGUARD.md](WIREGUARD.md); the short version:
+
+```toml
+[wireguard]
+enabled = true
+address = "10.66.0.1/24"
+listen_port = 51820
+endpoint_host = "vpn.example.com"   # public address clients dial; set for remote clients
+nat = true
+```
+
+```bash
+sudo modprobe wireguard
+axion doctor                      # kernel WireGuard, ip, nft, capabilities, state dir
+sudo axion --config /etc/axion/axion.toml start --interface eth0 --mode monitor
+# Open the console (api.token required to manage) → Control → WireGuard →
+# Start, Add peer, copy/download the client .conf
+```
+
+With `capture_traffic = true` (default), passive capture follows the WireGuard
+interface while the tunnel is running, so decrypted client traffic is inspected
+by the normal flow/DPI/rules/console path. With `nat = true`, Axion creates the
+`inet axion_wireguard` nftables table (forward + masquerade) for the tunnel
+subnet and toggles `net.ipv4.ip_forward`, restoring it on stop. It does not
+touch other tables.
+
+Keys: server and peer private keys are stored only in
+`$AXION_STATE_DIR/wireguard.json` (mode `0600`, atomic write). Back that file up
+securely if you want to retain client configs across reinstalls; deleting it
+invalidates every issued client config. The API/status/diagnostics never return
+private keys, and the per-peer config download requires authenticated
+management access.
+
+In the packaged unit, `ProtectKernelTunables=false` is required for the NAT
+forwarding toggle. If you do not use WireGuard NAT, you can set it back to
+`true` and configure `net.ipv4.ip_forward=1` persistently yourself. The unit
+already grants `CAP_NET_RAW CAP_NET_ADMIN` and creates the state directory.
+
+`axion inspect`, `inspect --serve` and `axion demo` force WireGuard disabled.
+
 ## Run as a service
+
+From a source checkout or an extracted release archive, `sudo ./install.sh`
+performs the steps below (build, `axion` system user/group, binary, config,
+systemd unit and man page; existing config is kept unless `--force-config`).
+Run `./install.sh --help` for options. To install manually:
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin axion
@@ -177,6 +240,45 @@ ReadWritePaths=/etc/axion
 
 Keep it commented for read-only deployments where configuration is managed by
 your config-management tooling.
+
+The packaged unit sets `ProtectKernelTunables=false` so WireGuard NAT can toggle
+`net.ipv4.ip_forward` at runtime; tighten it back to `true` if you never use
+WireGuard NAT. WireGuard also needs the kernel `wireguard` module and
+`CAP_NET_ADMIN`, both already covered by the unit's ambient capabilities.
+
+## Optional Pi-hole integration
+
+Pi-hole is optional and disabled by default. Axion operates normally without
+it. To enable read-only DNS visibility, configure `[integrations.pihole]` (see
+[INTEGRATIONS.md](INTEGRATIONS.md)) and preferably provide the application
+password through the environment:
+
+```ini
+# systemd override or EnvironmentFile with mode 0600
+[Service]
+Environment=AXION_PIHOLE_PASSWORD=your-application-password
+```
+
+```toml
+[integrations.pihole]
+enabled = true
+url = "https://pihole.example.local"
+poll_interval_seconds = 10
+request_timeout_seconds = 5
+max_cached_queries = 10000
+```
+
+Use HTTPS (certificate verification is always on) or a loopback/tailnet path;
+plain HTTP exposes the credential on the wire. The sample systemd unit's
+`RestrictAddressFamilies=AF_INET AF_INET6 ...` already permits outbound HTTPS;
+if a host firewall blocks egress, allow the Axion service user to reach the
+Pi-hole API port. The Pi-hole integration never modifies host firewall rules
+or Pi-hole configuration/blocklists (WireGuard NAT is separate and manages only
+its own table). Verify with `axion config check`, the console's
+Integrations page (Test connection / Sync now, requires `api.token`) or
+`GET /api/v1/integrations/pihole/health`. Integration failures are visible as
+degraded/error health and never interrupt capture or enforcement. Demo mode
+uses clearly labelled simulated data and performs no external calls.
 
 ## Dashboard and API
 
@@ -272,6 +374,10 @@ journalctl -u axion -f
 | Rules reload 400 | `axion rules validate`; prior rules stay active |
 | High capture_drops | raise queue_capacity or reduce packet rate/workers |
 | PCAP upload rejected at 65 MiB | capture exceeds the 64 MiB upload limit; use `axion inspect` |
+| Pi-hole integration error/degraded | Check `GET /api/v1/integrations/pihole/health` `last_error`; validate URL/HTTPS certificate, password/application password (`AXION_PIHOLE_PASSWORD` overrides file), Pi-hole v6 reachability and rate limits. Stale snapshots are retained while backing off; recovery is automatic. See [INTEGRATIONS.md](INTEGRATIONS.md#troubleshooting). |
+| WireGuard unavailable / permission error | `sudo modprobe wireguard`; `axion doctor`; grant `CAP_NET_ADMIN` (+ `CAP_NET_RAW` for capture); check `ip`/`nft` on PATH and a writable state directory. See [WIREGUARD.md](WIREGUARD.md#troubleshooting). |
+| WireGuard clients connect but no flows appear | `capture_traffic = true`, passive capture running on the tunnel interface, `CAP_NET_RAW`; inline enforcement skips the capture switch. |
+| WireGuard NAT clients have no Internet | Check `wireguard.nat_interface`, host forward policy, `net.ipv4.ip_forward`, `nft list table inet axion_wireguard`, client DNS. |
 
 ## Smoke test without privileges
 

@@ -355,6 +355,7 @@ impl AlertManager {
             mode: "test".to_string(),
             sni: Some("test.invalid".to_string()),
             dns_names: Vec::new(),
+            dns_correlations: Vec::new(),
         };
         let now = now_ms();
         let mut state = self.state.lock();
@@ -735,6 +736,7 @@ mod tests {
             mode: "monitor".into(),
             sni: None,
             dns_names: vec![],
+            dns_correlations: vec![],
         }
     }
 

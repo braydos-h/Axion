@@ -30,6 +30,13 @@
     config: Record<string, any>;
     backend: string;
     interfaces: InterfaceInfo[];
+    wireguard?: {
+      enabled: boolean;
+      running: boolean;
+      capture_traffic: boolean;
+      interface: string | null;
+      capture_active: boolean;
+    };
   }
   interface EnforcementPayload {
     state: EnforcementState;
@@ -259,7 +266,7 @@
       <div class="grid" style="grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px">
         {#each [
           { n: 1, title: 'Validate', detail: failures ? `${failures} blocking check(s)` : warnings ? `${warnings} warning(s)` : 'Preflight checks pass', ok: failures === 0, warn: warnings > 0 },
-          { n: 2, title: 'Observe', detail: capture.state.running ? `Capturing on ${capture.config.interface}` : enforcement.state.running ? 'Inline queue attached' : 'No data path running', ok: capture.state.running || enforcement.state.running, warn: false },
+          { n: 2, title: 'Observe', detail: capture.state.running ? `Capturing on ${capture.wireguard?.capture_active ? capture.wireguard.interface : capture.config.interface}` : enforcement.state.running ? 'Inline queue attached' : 'No data path running', ok: capture.state.running || enforcement.state.running, warn: false },
           { n: 3, title: 'Dry-run', detail: enforcement.state.dry_run ? 'Would-be decisions recorded, packets accepted' : 'Dry-run off', ok: enforcement.state.running && enforcement.state.dry_run, warn: enforcement.state.running && !enforcement.state.dry_run },
           { n: 4, title: 'Enforce', detail: enforcement.state.active ? 'Matching blocked flows are dropped' : 'Not dropping packets', ok: enforcement.state.active, warn: enforcement.state.mode === 'enforce' && !enforcement.state.active },
         ] as ladder}
@@ -318,12 +325,23 @@
         </span>
       </div>
       <div class="panel-body stack">
+        {#if capture.wireguard?.running && capture.wireguard?.capture_traffic}
+          <div class="notice info small">
+            <Wifi size={14} />
+            <div class="grow">
+              WireGuard ingress is running: decrypted client packets are captured on <span class="code-inline">{capture.wireguard.interface}</span> instead of the configured external interface. <a href="#/wireguard">Manage WireGuard</a>
+            </div>
+          </div>
+        {/if}
         {#if capture.state.last_error}
           <div class="notice danger"><TriangleAlert size={14} /><span>{capture.state.last_error}</span></div>
         {/if}
         <dl class="kv">
           <dt>Backend</dt><dd class="mono">{capture.backend}</dd>
           <dt>Configured source</dt><dd class="mono">{capture.config.interface} ({capture.config.backend})</dd>
+          {#if capture.wireguard?.running && capture.wireguard?.capture_traffic}
+            <dt>Effective capture source</dt><dd class="mono">{capture.wireguard.interface} (WireGuard ingress)</dd>
+          {/if}
           <dt>Workers</dt><dd class="mono">{capture.state.workers}</dd>
           <dt>Queue drops</dt><dd class="mono">{formatNumber(capture.state.drops)}</dd>
           <dt>State</dt><dd>{capture.state.finished ? 'finished' : capture.state.running ? 'capturing' : 'stopped'}</dd>

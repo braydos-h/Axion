@@ -19,6 +19,7 @@ use crate::packet::IpProtocol;
 use crate::rules::{DecisionTrace, RuleContext};
 use crate::telemetry::{DetectionEvent, MetricsSnapshot};
 
+use super::integrations as integration_api;
 use super::{ApiError, ApiState};
 
 pub(crate) fn router() -> Router<ApiState> {
@@ -84,9 +85,11 @@ async fn overview(State(state): State<ApiState>) -> Result<Json<Value>, ApiError
     let demo_only = state.demo_only;
     let demo_enabled = state.demo.is_some();
     let runtime = state.runtime.clone();
+    let state_for_task = state.clone();
     let value = tokio::task::spawn_blocking(move || {
         let status = status_value(&engine, demo_only, demo_enabled, runtime.as_deref());
-        let flows = engine.flows().snapshots(2_000);
+        let mut flows = engine.flows().snapshots(2_000);
+        integration_api::attach_flow_correlations(&state_for_task, &mut flows, None);
         let mut destinations: BTreeMap<String, (usize, u64)> = BTreeMap::new();
         for flow in &flows {
             let name = flow
@@ -109,11 +112,14 @@ async fn overview(State(state): State<ApiState>) -> Result<Json<Value>, ApiError
         for flow in &flows {
             *action_counts.entry(flow.action.clone()).or_insert(0) += 1;
         }
+        let mut recent_events = engine.telemetry().events.recent(6);
+        integration_api::attach_event_correlations(&state_for_task, &mut recent_events, None);
         let mut body = status;
         body["top_destinations"] = json!(top);
         body["flow_actions"] = json!(action_counts);
         body["recent_flows"] = json!(flows.iter().take(6).collect::<Vec<_>>());
-        body["recent_events"] = json!(engine.telemetry().events.recent(6));
+        body["recent_events"] = json!(recent_events);
+        body["integrations"] = integration_api::overview_summary(&state_for_task);
         body
     })
     .await
@@ -400,8 +406,10 @@ async fn flows(
     Query(query): Query<FlowQuery>,
 ) -> Result<Json<ListResponse<FlowSnapshot>>, ApiError> {
     let engine = state.engine.clone();
+    let state_for_task = state.clone();
     let response = tokio::task::spawn_blocking(move || {
-        let flows = engine.flows().snapshots_all();
+        let mut flows = engine.flows().snapshots_all();
+        integration_api::attach_flow_correlations(&state_for_task, &mut flows, None);
         select_flows(flows, &query)
     })
     .await
@@ -417,6 +425,8 @@ struct FlowDetail {
     thresholds: Value,
     what_this_does_not_prove: Vec<&'static str>,
     rule_context_error: Option<String>,
+    dns_correlations: Vec<crate::integrations::correlation::FlowDnsCorrelation>,
+    dns_correlation_note: &'static str,
 }
 
 pub(crate) fn rule_context_from_flow_direction<'a>(
@@ -506,11 +516,14 @@ async fn flow_detail(
     Path(id): Path<u64>,
 ) -> Result<Json<FlowDetail>, ApiError> {
     let engine = state.engine.clone();
+    let state_for_task = state.clone();
     let detail = tokio::task::spawn_blocking(move || {
-        let flow = engine
+        let mut flow = engine
             .flows()
             .snapshot_by_id(id)
             .ok_or_else(|| ApiError::not_found(format!("flow {id} is no longer in the recent table")))?;
+        integration_api::attach_flow_correlations(&state_for_task, std::slice::from_mut(&mut flow), None);
+        let dns_correlations = flow.dns_correlations.clone();
         let policy = engine.rules().snapshot();
         let (trace, error) = match select_rule_context(&flow, &policy.rules) {
             Ok(ctx) => (Some(policy.rules.evaluate_with_trace(&ctx)), None),
@@ -534,10 +547,13 @@ async fn flow_detail(
                 "An incomplete stream may not have revealed the full handshake.",
                 "Inline verdicts are per packet; earlier packets or fragments may already have passed.",
                 "A heuristic label is evidence, not proof of an application's identity.",
+                "DNS correlation is supporting evidence only; it never triggers automatic blocking.",
             ],
             trace,
             rule_context_error: error,
             flow,
+            dns_correlations,
+            dns_correlation_note: "DNS correlation links external Pi-hole observations with Axion flow metadata. Confirmed associations require an observed DNS answer plus matching client/destination; inferred associations rely on SNI/host, client IP and timing. Neither changes policy verdicts.",
         })
     })
     .await
@@ -685,9 +701,12 @@ async fn events(
     Query(query): Query<EventQuery>,
 ) -> Result<Json<ListResponse<DetectionEvent>>, ApiError> {
     let engine = state.engine.clone();
+    let state_for_task = state.clone();
     let response = tokio::task::spawn_blocking(move || {
         let events = engine.telemetry().events.all();
-        select_events(events, &query)
+        let mut response = select_events(events, &query);
+        integration_api::attach_event_correlations(&state_for_task, &mut response.items, None);
+        response
     })
     .await
     .map_err(|err| ApiError::internal(format!("event query failed: {err}")))?;
@@ -699,13 +718,20 @@ async fn event_detail(
     Path(id): Path<u64>,
 ) -> Result<Json<Value>, ApiError> {
     let engine = state.engine.clone();
+    let state_for_task = state.clone();
     let value = tokio::task::spawn_blocking(move || {
-        let event = engine.telemetry().events.get(id).ok_or_else(|| {
+        let mut event = engine.telemetry().events.get(id).ok_or_else(|| {
             ApiError::not_found(format!("event {id} is no longer in the recent buffer"))
         })?;
+        integration_api::attach_event_correlations(
+            &state_for_task,
+            std::slice::from_mut(&mut event),
+            None,
+        );
         let policy = engine.rules().snapshot();
         Ok::<_, ApiError>(json!({
             "event": event,
+            "dns_correlations": event.dns_correlations,
             "provenance": {
                 "source": "live",
                 "mode": engine.mode().to_string(),

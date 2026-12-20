@@ -24,6 +24,7 @@ pub struct AfPacketSource {
     batch_size: usize,
     name: String,
     snaplen: usize,
+    link_type: LinkType,
 }
 
 impl AfPacketSource {
@@ -68,6 +69,7 @@ impl AfPacketSource {
             batch_size: config.capture.batch_size.clamp(1, 1024),
             snaplen: config.capture.snaplen.clamp(64, 65_535),
             name: format!("af_packet:{}", config.capture.interface),
+            link_type: interface_link_type(&config.capture.interface),
         };
         source.configure(config)?;
         Ok(source)
@@ -174,6 +176,24 @@ impl AfPacketSource {
     }
 }
 
+/// Interfaces such as WireGuard (`ARPHRD_NONE`) or raw-IP tunnels deliver
+/// bare IP packets without an Ethernet header. Detect that from sysfs so the
+/// parser uses `LinkType::RawIp` instead of misreading IP bytes as Ethernet.
+fn interface_link_type(name: &str) -> LinkType {
+    let arp_type = std::fs::read_to_string(format!("/sys/class/net/{name}/type"))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok());
+    link_type_for_arp_type(arp_type)
+}
+
+fn link_type_for_arp_type(arp_type: Option<u32>) -> LinkType {
+    match arp_type {
+        // ARPHRD_NONE (65534) and ARPHRD_RAWIP (519).
+        Some(65_534) | Some(519) => LinkType::RawIp,
+        _ => LinkType::Ethernet,
+    }
+}
+
 impl FrameSource for AfPacketSource {
     fn next_batch(
         &mut self,
@@ -241,7 +261,7 @@ impl FrameSource for AfPacketSource {
                 frames.push(CapturedFrame {
                     data: buf,
                     timestamp: Some(timestamp),
-                    link_type: LinkType::Ethernet,
+                    link_type: self.link_type,
                 });
             } else {
                 pool.release(buf);
@@ -261,5 +281,18 @@ impl Drop for AfPacketSource {
         unsafe {
             libc::close(self.fd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_ip_interfaces_use_raw_link_type() {
+        assert_eq!(link_type_for_arp_type(Some(65_534)), LinkType::RawIp);
+        assert_eq!(link_type_for_arp_type(Some(519)), LinkType::RawIp);
+        assert_eq!(link_type_for_arp_type(Some(1)), LinkType::Ethernet);
+        assert_eq!(link_type_for_arp_type(None), LinkType::Ethernet);
     }
 }

@@ -1,8 +1,11 @@
 # Management API reference
 
 Axion exposes a small HTTP management API and serves the embedded operator
-console from the same listener (default `127.0.0.1:8787`). There are no
-outbound calls, no CORS headers and no external frontend assets.
+console from the same listener (default `127.0.0.1:8787`). There are no CORS
+headers and no external frontend assets. Normally Axion makes no outbound
+network calls; enabling the optional Pi-hole integration adds bounded
+read-only polling of the operator-configured Pi-hole v6 endpoint (and opt-in
+alert webhooks remain separately configured).
 
 - [Authentication and safety model](#authentication-and-safety-model)
 - [Conventions](#conventions)
@@ -13,6 +16,8 @@ outbound calls, no CORS headers and no external frontend assets.
 - [Capture and enforcement](#capture-and-enforcement)
 - [PCAP Lab](#pcap-lab)
 - [Alerts](#alerts)
+- [Integrations](#integrations)
+- [WireGuard](#wireguard)
 - [System and diagnostics](#system-and-diagnostics)
 - [Legacy endpoints](#legacy-endpoints)
 - [Demo endpoints](#demo-endpoints)
@@ -24,7 +29,7 @@ Axion is a **single-operator** console. There are no user accounts or roles.
 
 | Configuration | Behaviour |
 |---|---|
-| `api.token` unset | Console and read-only API are available: GET/HEAD plus side-effect-free config validation, rule lint and policy simulation POSTs. Every state-changing non-demo request returns `403 read_only`. |
+| `api.token` unset | Console and read-only API are available: GET/HEAD plus side-effect-free config validation, rule lint and policy simulation POSTs. Every state-changing non-demo request returns `403 read_only`. WireGuard client-config downloads (they contain private keys) also return `403 forbidden` until a token is configured. |
 | `api.token` set | API requests need a bearer token or a login session. The browser exchanges the token for an `HttpOnly; SameSite=Strict` session cookie. |
 | `axion demo` | Demo-only runtime: only `/api/demo/*` mutations are allowed; everything else returns `403 demo_read_only`. |
 | `axion inspect --serve` | Always loopback, monitor-only, token cleared, read-only mutations rejected. |
@@ -67,8 +72,8 @@ accepted.
 ### Read-only, demo-only and exposure guards
 
 - Static console assets and `/api/health` are public; they contain no live data.
-- `api.token` is never returned by an endpoint; config responses redact it
-  with `__AXION_REDACTED__`.
+- `api.token` and `integrations.pihole.password` are never returned by an
+  endpoint; config responses redact them with `__AXION_REDACTED__`.
 - If `api.bind` is not loopback, configuration validation requires a token
   unless `api.allow_insecure_remote = true` is set explicitly.
 - Security headers on every response: CSP (`default-src 'self'`, no inline
@@ -79,6 +84,12 @@ accepted.
   PCAP uploads use a dedicated 64 MiB streamed limit.
 - Webhooks are opt-in and only triggered by operator configuration. Alert
   secrets are never returned; only whether one is configured and the host.
+- WireGuard private keys are never returned by status/peer/diagnostics
+  endpoints; only server/peer **public** keys appear. Client configs (which
+  contain the peer's private key) are returned once at peer creation and from
+  the dedicated per-peer config endpoint, which requires authenticated
+  management access (`403 forbidden` otherwise). Audit records for WireGuard
+  mutations never log key material.
 
 ## Conventions
 
@@ -153,7 +164,7 @@ does not prove.
 
 ```text
 event: status
-data: {"version":"1.1.0","mode":"monitor", ... }
+data: {"version":"1.2.0","mode":"monitor", ... }
 ```
 
 `curl -N http://127.0.0.1:8787/api/v1/stream` is useful for debugging. The
@@ -182,8 +193,8 @@ concurrency uses the policy version (`expected_version`); stale writes return
 
 | Method | Path | Body / notes |
 |---|---|---|
-| `GET` | `/api/v1/config` | Raw TOML (token redacted), effective config, version, path, writability, state dir and environment override names. |
-| `PUT` | `/api/v1/config` | `{"raw":"<TOML>","expected_version":N}` — validate, compile, back up and apply. Returns `{version, restart_required, backup}`. `__AXION_REDACTED__` token placeholder is replaced with the config-file token (not an environment override). |
+| `GET` | `/api/v1/config` | Raw TOML (token and Pi-hole password redacted), effective config (secrets omitted), version, path, writability, state dir and environment override names. |
+| `PUT` | `/api/v1/config` | `{"raw":"<TOML>","expected_version":N}` — validate, compile, back up and apply. Returns `{version, restart_required, backup}`. `__AXION_REDACTED__` token/password placeholders are replaced with the config-file values (not environment overrides). |
 | `POST` | `/api/v1/config/validate` | `{"raw":"<TOML>"}` — returns `{valid, issues}` without writing. Allowed in read-only mode. |
 | `GET` | `/api/v1/config/backups` | List owner-only backups in the state directory. |
 | `POST` | `/api/v1/config/backups/{name}/restore` | Validate and apply a previous backup. |
@@ -206,8 +217,9 @@ silently half-applied. `SIGHUP` still reloads policy/rules from disk.
 ## Capture and enforcement
 
 These endpoints require the full runtime and a writable/authenticated session
-for mutations. Firewall rules are never modified by Axion; preflight shows what
-is missing or misconfigured.
+for mutations. Axion never installs or edits the NFQUEUE rules; preflight shows
+what is missing or misconfigured. (The optional WireGuard NAT manages only its
+own dedicated `inet axion_wireguard` table.)
 
 | Method | Path | Notes |
 |---|---|---|
@@ -264,6 +276,58 @@ use `Content-Type: application/json`, no redirects, 5-second timeout, up to 3
 attempts, and optional `X-Axion-Signature: sha256=<hex>` HMAC-SHA256 over the
 exact JSON body. The alert inbox retains at most 500 alerts and 200 delivery
 records.
+
+## Integrations
+
+Optional read-only external integrations (currently Pi-hole v6). See
+[INTEGRATIONS.md](INTEGRATIONS.md) for connector/API verification, correlation
+model, security, configuration and troubleshooting. Integration management
+requires an authenticated operator (`api.token`); without a token GET endpoints
+are read-only and test/config/refresh mutations return `403 read_only`.
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/v1/integrations` | Available integrations, enabled/configured/state/connected/simulated flags and redacted health. |
+| `GET` | `/api/v1/integrations/pihole/health` | Connection health, last success/failure/recovery, consecutive failures, backoff next poll, counters, redacted config state and failure isolation. |
+| `GET` | `/api/v1/integrations/pihole/stats` | Total/blocked/allowed/percent, unique domains, cached/forwarded, frequency, active/total clients, gravity, query/status/reply type maps, top domains/blocked domains/clients, upstream stats, version, blocking observation, history and source/simulated/stale metadata. Returns `available: false` when disabled/unavailable rather than fabricating values. |
+| `GET` | `/api/v1/integrations/pihole/queries` | Cached query history pages with `q`, `domain`, `client`, `type`, `status`, `blocked`, `since_ms`, `until_ms`, `limit` (1–500, default 100), `offset`; returns `{items,total,limit,offset,facets,source,simulated,stale,available,synced_ms}`. |
+| `GET` | `/api/v1/integrations/pihole/history?limit=N` | Query history chart time series (≤1440 points). |
+| `GET` | `/api/v1/integrations/pihole/top?limit=N` | Top queried domains, top blocked domains and top clients (≤50 each). |
+| `GET` | `/api/v1/integrations/pihole/correlations` | Bounded DNS-to-flow correlations. Filters: `flow_id`, `domain`, `classification=confirmed|inferred`, `client_ip`, `min_confidence`, `limit` (1–500, default 100), `offset`. Each item carries evidence/caveats and association type; response includes caveats that correlation never triggers blocking. |
+| `POST` | `/api/v1/integrations/pihole/test` | Authenticated connection test with a fresh bounded session. Returns `{ok, latency_ms, authenticated, version, blocking_enabled, message}`; never returns credentials/SIDs. Audited. |
+| `PUT` | `/api/v1/integrations/pihole/config` | `{enabled?, url?, poll_interval_seconds?, request_timeout_seconds?, max_cached_queries?, password?, clear_password?}` — validated, backed up, written atomically and applied at runtime (no restart required for integration fields). Password value is never returned. Audited. |
+| `POST` | `/api/v1/integrations/pihole/refresh` | Wake the background worker for an immediate read-only poll; returns `{queued, health}` or `409` when disabled. Audited. |
+
+Integration responses include `source` (`live`, `demo_simulated` or `none`) and
+`simulated: true` for Demo Lab data. `GET /api/v1/overview` includes a compact
+`integrations.pihole` summary; flow list/detail and event list/detail responses
+attach `dns_correlations` evidence (empty when unavailable). Demo mode exposes
+simulated data with explicit `DEMO DATA` labelling.
+
+## WireGuard
+
+Optional built-in WireGuard ingress; see [WIREGUARD.md](WIREGUARD.md) for
+prerequisites, configuration, keys, capture behaviour and troubleshooting. All
+mutations require authenticated management access (tokenless servers reject
+with `403 read_only`; demo-only with `403 demo_read_only`). WireGuard state and
+peer listings never include private keys; only server/peer **public** keys are
+returned.
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/v1/wireguard` | Status: enabled/running/availability flags, config, server public key, interface, subnet, NAT, capture info, client endpoint resolution (`client_endpoint`, `client_endpoint_source`, `client_endpoint_error`), peers with handshake/transfer stats. |
+| `PUT` | `/api/v1/wireguard/config` | Partial `[wireguard]` update `{enabled?, interface?, address?, listen_port?, endpoint_host?, dns?, mtu?, nat?, nat_interface?, capture_traffic?, persistent_keepalive_seconds?, restart?}` — validated atomic TOML write with backup; returns `{outcome, restart_applied, restart_pending, status}`. Runtime changes restart WireGuard unless `restart: false` (then `restart_pending: true`). Restart failures return `400 configuration saved, but WireGuard restart failed: ...`. Audited. |
+| `POST` | `/api/v1/wireguard/start` | Start the tunnel (requires kernel WireGuard, capabilities, writable state dir). Returns status. Audited. |
+| `POST` | `/api/v1/wireguard/stop` | Stop; returns `{stopped, ...status}`. Audited. |
+| `POST` | `/api/v1/wireguard/restart` | Stop then start. Audited. |
+| `POST` | `/api/v1/wireguard/peers` | `{name, address?}` — generates key pair, allocates the lowest free host address in the subnet (or the requested IPv4, optional `/32`), persists in `wireguard.json` and returns `{peer, client_config, filename, endpoint, endpoint_source, status}`. The client config (private key included) is returned **once** here. Audited. |
+| `DELETE` | `/api/v1/wireguard/peers/{id}` | Remove peer from kernel (when running) and persisted state. Audited. |
+| `GET` | `/api/v1/wireguard/peers/{id}/config` | Download the client config (`text/plain`, `attachment`, `no-store`). **Requires authenticated management access** — a client config contains the peer's private key, so tokenless servers return `403 forbidden` with guidance to configure `api.token`. Audited. |
+
+Endpoint resolution: `wireguard.endpoint_host` wins; otherwise the request `Host`
+header is used only when it is a valid non-loopback hostname/IP (loopback or
+unspecified fallbacks are rejected with a message asking to set
+`endpoint_host`). Peers are capped at 128; peer names 1–64 printable characters.
 
 ## System and diagnostics
 

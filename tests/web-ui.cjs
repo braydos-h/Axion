@@ -77,8 +77,32 @@ for (const marker of [
   "/api/v1/capture/configure",
   "/api/v1/pcap/jobs",
   "/api/v1/system/doctor",
+  "/api/v1/integrations",
+  "/api/v1/integrations/pihole/health",
+  "/api/v1/integrations/pihole/stats",
+  "/api/v1/integrations/pihole/queries",
+  "/api/v1/integrations/pihole/correlations",
   "/api/demo/scenarios",
+  "integrations",
+  "Confirmed observation",
+  "Inferred association",
+  "DEMO DATA · SIMULATED",
+  "Pi-hole connection status",
+  "Connection configuration",
+  "DNS-to-flow correlation",
+  "Simulated Pi-hole DNS integration",
+  "DNS correlation evidence",
   "simulated",
+  "/api/v1/wireguard",
+  "/api/v1/wireguard/config",
+  "/api/v1/wireguard/start",
+  "/api/v1/wireguard/stop",
+  "/api/v1/wireguard/restart",
+  "/api/v1/wireguard/peers",
+  "WireGuard ingress",
+  "Add WireGuard peer",
+  "WireGuard client config",
+  "Download .conf",
 ]) {
   if (!source.includes(marker)) errors.push(`console source is missing expected marker: ${marker}`);
 }
@@ -88,6 +112,10 @@ const apiDir = path.join(root, "src/api");
 let apiSource = "";
 for (const file of walk(apiDir).filter((name) => name.endsWith(".rs"))) {
   apiSource += `\n${fs.readFileSync(file, "utf8")}`;
+}
+let rustSource = apiSource;
+for (const file of walk(path.join(root, "src")).filter((name) => name.endsWith(".rs"))) {
+  rustSource += `\n${fs.readFileSync(file, "utf8")}`;
 }
 for (const route of [
   '"/api/v1/session"',
@@ -102,6 +130,23 @@ for (const route of [
   '"/api/v1/capture/configure"',
   '"/api/v1/enforcement/mode"',
   '"/api/v1/system/doctor"',
+  '"/api/v1/integrations"',
+  '"/api/v1/integrations/pihole/health"',
+  '"/api/v1/integrations/pihole/stats"',
+  '"/api/v1/integrations/pihole/queries"',
+  '"/api/v1/integrations/pihole/top"',
+  '"/api/v1/integrations/pihole/correlations"',
+  '"/api/v1/integrations/pihole/test"',
+  '"/api/v1/integrations/pihole/config"',
+  '"/api/v1/integrations/pihole/refresh"',
+  '"/api/v1/wireguard"',
+  '"/api/v1/wireguard/config"',
+  '"/api/v1/wireguard/start"',
+  '"/api/v1/wireguard/stop"',
+  '"/api/v1/wireguard/restart"',
+  '"/api/v1/wireguard/peers"',
+  '"/api/v1/wireguard/peers/{id}"',
+  '"/api/v1/wireguard/peers/{id}/config"',
 ]) {
   if (!apiSource.includes(route)) errors.push(`API route missing ${route}`);
 }
@@ -117,6 +162,17 @@ if (!apiSource.includes("X_FRAME_OPTIONS")) errors.push("API is missing X-Frame-
 if (!apiSource.includes("DefaultBodyLimit")) errors.push("API is missing request body limits");
 if (/script-src[^;]*unsafe-eval/.test(apiSource)) errors.push("CSP must not allow unsafe-eval");
 if (!apiSource.includes("WebAssets")) errors.push("API does not embed the built console");
+if (!rustSource.includes("X-FTL-SID")) errors.push("Pi-hole connector is missing session header handling");
+if (!rustSource.includes("redirects(0)")) errors.push("Pi-hole connector must reject redirects");
+if (!rustSource.includes("AXION_PIHOLE_PASSWORD")) errors.push("Pi-hole env credential override is missing");
+if (!rustSource.includes("integrations.pihole")) errors.push("Pi-hole configuration redaction/validation missing");
+if (!rustSource.includes("wireguard.json")) errors.push("WireGuard state file name is missing");
+if (!rustSource.includes("client WireGuard configs contain private keys")) {
+  errors.push("WireGuard client config auth guard is missing");
+}
+if (!rustSource.includes("config.wireguard.enabled = false")) {
+  errors.push("demo/inspect modes must force WireGuard disabled");
+}
 
 if (errors.length) {
   console.error("console checks failed:");

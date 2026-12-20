@@ -496,6 +496,7 @@ impl Engine {
                 mode: self.mode().to_string(),
                 sni: analysis.and_then(|a| a.sni.clone()),
                 dns_names: analysis.map(|a| a.dns_names.clone()).unwrap_or_default(),
+                dns_correlations: Vec::new(),
             })
         } else {
             None

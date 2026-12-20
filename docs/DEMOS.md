@@ -59,6 +59,7 @@ bytes come from `tests/fixtures/` through `include_bytes!`.
 | `dns-http` | DNS and HTTP Inspection | `benign_dns.pcap`, `benign_http.pcap` | DNS question/type, HTTP method/host/target and monitor-rule events |
 | `traffic-enforcement` | Traffic Enforcement | TLS, DNS, HTTP, SOCKS5, CONNECT fixtures | Explicit allow/monitor/log/drop rule evaluation; drops are simulated |
 | `mixed-traffic` | Mixed Traffic Simulation | All fixture families | Interleaved timeline, live charts, protocol distribution, flows and events |
+| `pihole-correlation` | Pi-hole DNS Correlation | `dns_response.pcap`, `benign_tls.pcap` | Deterministic simulated Pi-hole v6-format analytics (clearly labelled DEMO DATA) plus confirmed DNS-to-flow correlation from observed DNS answer + client + TLS SNI/flow destination; no real Pi-hole or external call |
 
 The enforcement scenario uses a small demo policy:
 
@@ -277,6 +278,20 @@ recommended loopback setup.
 
 No public hosted instance is maintained by this repository. Do not add a demo
 link to a deployment unless that URL genuinely exists and is operated by you.
+
+### Simulated Pi-hole integration
+
+Scenario #8 reuses the real engine and adds a deterministic in-memory simulated
+Pi-hole dataset (queries, summary, top domains/clients, history, query types,
+upstreams, version). It is always labelled `simulated: true`,
+`source: "demo_simulated"` and **DEMO DATA** in both the session detail API and
+the console; `axion demo` also forces real integrations disabled so no
+outbound network call or credential is ever used. The simulated query records
+correlate with the replayed TLS flow: Axion observed the DNS answer in
+`dns_response.pcap` (client `192.0.2.10`, `www.example.com → 198.51.100.20`)
+and the TLS flow to `198.51.100.20:443`, so the correlation is a **confirmed**
+observation. Demo data is never represented as real telemetry and correlation
+never triggers blocking.
 
 ## What each demo does not prove
 

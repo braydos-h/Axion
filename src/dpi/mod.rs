@@ -50,6 +50,12 @@ pub struct FlowAnalysis {
     pub sni: Option<String>,
     pub alpn: Vec<String>,
     pub dns_names: Vec<String>,
+    /// DNS question names (without answer names/IPs).
+    pub dns_queries: Vec<String>,
+    /// A/AAAA answer addresses observed on the wire.
+    pub dns_answer_ips: Vec<String>,
+    pub dns_is_response: bool,
+    pub dns_rcode: Option<u8>,
     /// Compact TLS metadata retained after parser state is dropped.
     pub tls_version: Option<String>,
     pub tls_cipher_count: usize,
@@ -390,6 +396,10 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
         );
         out.dns_names = dns.questions.iter().map(|q| q.name.clone()).collect();
         out.dns_names.extend(dns.answers.iter().cloned());
+        out.dns_queries = dns.questions.iter().map(|q| q.name.clone()).collect();
+        out.dns_answer_ips = dns.answer_ips.clone();
+        out.dns_is_response = dns.is_response;
+        out.dns_rcode = Some(dns.rcode);
         out.dns_qtype = dns
             .questions
             .first()
@@ -524,6 +534,33 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
     out
 }
 
+fn merge_dns(client: Option<DnsInfo>, server: Option<DnsInfo>) -> Option<DnsInfo> {
+    match (client, server) {
+        (Some(client), Some(server)) => {
+            // Prefer the response so answer IPs are captured, while preserving
+            // questions from either direction if the response omits them.
+            let (mut primary, secondary) = if server.is_response && !client.is_response {
+                (server, client)
+            } else if client.is_response && !server.is_response {
+                (client, server)
+            } else {
+                (server, client)
+            };
+            if primary.questions.is_empty() {
+                primary.questions = secondary.questions;
+            }
+            if primary.answers.is_empty() {
+                primary.answers = secondary.answers;
+                primary.answer_ips = secondary.answer_ips;
+                primary.answer_names = secondary.answer_names;
+            }
+            Some(primary)
+        }
+        (Some(info), None) | (None, Some(info)) => Some(info),
+        (None, None) => None,
+    }
+}
+
 fn detect_dns(
     input: AnalysisInput<'_>,
     client: &[u8],
@@ -539,12 +576,12 @@ fn detect_dns(
         || input.server_port == 5353
         || input.client_port == 5353;
     if udp {
-        if let Some(dns) = parse_dns(client, false).or_else(|| parse_dns(server, false)) {
+        if let Some(dns) = merge_dns(parse_dns(client, false), parse_dns(server, false)) {
             return Some((dns, if dns_port { 0.97 } else { 0.62 }));
         }
     }
     if tcp && dns_port {
-        if let Some(dns) = parse_dns(client, true).or_else(|| parse_dns(server, true)) {
+        if let Some(dns) = merge_dns(parse_dns(client, true), parse_dns(server, true)) {
             return Some((dns, 0.95));
         }
     }

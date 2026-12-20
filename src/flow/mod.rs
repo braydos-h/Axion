@@ -253,6 +253,12 @@ impl FlowState {
         if analysis.incomplete && growth >= 8 {
             return true;
         }
+        // A DNS response arrives in the reverse direction after the query was
+        // already classified at high confidence; re-run analysis so answer
+        // records (resolved IPs) become available for DNS-flow correlation.
+        if analysis.detected_protocols.iter().any(|p| p == "dns") && growth > 0 {
+            return true;
+        }
         // Handshake parsers need the full first flight; protocol changes (for
         // example a DNS response) arrive in the reverse direction.
         if analysis.max_confidence < 0.90 && growth >= 32 {
@@ -338,6 +344,10 @@ impl FlowState {
             sni: analysis.and_then(|a| a.sni.clone()),
             alpn: analysis.map(|a| a.alpn.clone()).unwrap_or_default(),
             dns_names: analysis.map(|a| a.dns_names.clone()).unwrap_or_default(),
+            dns_queries: analysis.map(|a| a.dns_queries.clone()).unwrap_or_default(),
+            dns_answer_ips: analysis
+                .map(|a| a.dns_answer_ips.clone())
+                .unwrap_or_default(),
             tls_ja3: analysis
                 .and_then(|a| a.tls.as_ref())
                 .and_then(|t| t.ja3_hash.clone()),
@@ -360,6 +370,7 @@ impl FlowState {
             matched_rule: decision.and_then(|d| d.matched_rule.clone()),
             blocked: self.blocked,
             closed: self.is_terminated(),
+            dns_correlations: Vec::new(),
         }
     }
 }
@@ -405,6 +416,8 @@ pub struct FlowSnapshot {
     pub sni: Option<String>,
     pub alpn: Vec<String>,
     pub dns_names: Vec<String>,
+    pub dns_queries: Vec<String>,
+    pub dns_answer_ips: Vec<String>,
     pub tls_ja3: Option<String>,
     pub tls_version: Option<String>,
     pub tls_cipher_count: usize,
@@ -421,6 +434,8 @@ pub struct FlowSnapshot {
     pub matched_rule: Option<String>,
     pub blocked: bool,
     pub closed: bool,
+    #[serde(default)]
+    pub dns_correlations: Vec<crate::integrations::correlation::FlowDnsCorrelation>,
 }
 
 pub struct FlowEntry {

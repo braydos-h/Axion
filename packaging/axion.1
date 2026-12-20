@@ -1,4 +1,4 @@
-.TH AXION 1 "2026-12-18" "Axion 1.1.0" "User Commands"
+.TH AXION 1 "2026-12-18" "Axion 1.2.0" "User Commands"
 .SH NAME
 axion \- Rust-native deep packet inspection and Linux traffic enforcement
 .SH SYNOPSIS
@@ -8,10 +8,11 @@ axion \- Rust-native deep packet inspection and Linux traffic enforcement
 .B axion
 parses packets, tracks bidirectional flows, reassembles TCP streams, classifies
 observable protocol metadata, scores proxy-like behaviour, evaluates policy
-rules and, on Linux, can enforce verdicts inline through NFQUEUE. An embedded
-operator console and read-only HTTP API are served on loopback by default.
-Encrypted payloads are not decrypted; only observable metadata and decoded
-plaintext handshakes are classified.
+rules and, on Linux, can enforce verdicts inline through NFQUEUE. It can also
+terminate an optional WireGuard ingress (kernel WireGuard) and inspect the
+decrypted client traffic. An embedded operator console and read-only HTTP API
+are served on loopback by default. Encrypted payloads are not decrypted; only
+observable metadata and decoded plaintext handshakes are classified.
 .SH GLOBAL OPTIONS
 .TP
 .B --config \fIFILE\fR
@@ -64,8 +65,13 @@ Override \fBapi.bind\fR.
 .B AXION_INTERFACE
 Default capture interface.
 .TP
+.B AXION_PIHOLE_PASSWORD
+Optional Pi-hole password/application password override for
+\fBintegrations.pihole\fR. Integration is disabled unless enabled in config.
+.TP
 .B AXION_STATE_DIR
-Persistent state directory (audit, backups, alert state, PCAP jobs).
+Persistent state directory (audit, backups, alert state, PCAP jobs and the
+owner-only WireGuard key/peer state).
 .TP
 .B RUST_LOG
 Tracing filter override.
@@ -75,7 +81,8 @@ Tracing filter override.
 Default configuration path.
 .TP
 .I /var/lib/axion
-Sample systemd state directory (audit.jsonl, backups/, alerts-state.json).
+Sample systemd state directory (audit.jsonl, backups/, alerts-state.json,
+wireguard.json).
 .SH EXIT STATUS
 0 on success, non-zero on configuration, validation, capture, API or query
 failure.
@@ -93,9 +100,13 @@ Passive monitoring with a management token configured in the TOML file:
 The management API is loopback-only by default and plaintext; use SSH
 tunneling or a TLS reverse proxy with \fBapi.allowed_hosts\fR and
 \fBapi.cookie_secure\fR for remote access. NFQUEUE requires CAP_NET_ADMIN;
-passive capture requires CAP_NET_RAW. See /usr/share/doc/axion or the
-repository docs/SECURITY.md and docs/DEPLOYMENT.md for the threat model,
-enforcement safety and nftables examples.
+passive capture requires CAP_NET_RAW. WireGuard ingress requires CAP_NET_ADMIN
+(plus CAP_NET_RAW to capture tunnel traffic) and stores private keys in the
+owner-only state file \fBwireguard.json\fR; generated client configs contain
+private keys and are only served with authenticated management access. See
+/usr/share/doc/axion or the repository docs/SECURITY.md, docs/DEPLOYMENT.md,
+docs/INTEGRATIONS.md and docs/WIREGUARD.md for the threat model, enforcement
+safety, integrations and nftables examples.
 .SH SEE ALSO
 .BR nft (8),
 .BR systemd.unit (5)

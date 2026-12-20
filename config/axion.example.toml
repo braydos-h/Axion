@@ -83,6 +83,44 @@ allow_overrides = true
 allowlist_cidrs = []
 blocklist_cidrs = []
 
+# Optional WireGuard ingress. When enabled, Axion creates a kernel WireGuard
+# interface and feeds decrypted client traffic into the DPI capture pipeline.
+# Client configs are generated from the console/API; server and peer private
+# keys live only in the owner-only state directory (wireguard.json), never here.
+[wireguard]
+enabled = false
+interface = "axion-wg"
+address = "10.66.0.1/24"
+listen_port = 51820
+# Public hostname/IP clients dial. Empty uses the Host header of the request
+# that generated the client config (set this for remote clients).
+endpoint_host = ""
+dns = "1.1.1.1"
+mtu = 1420
+# Dedicated nftables table `inet axion_wireguard` for forwarding + masquerade,
+# and enables IPv4 forwarding. Empty nat_interface auto-detects the default route.
+nat = true
+nat_interface = ""
+# Capture decrypted packets on the WireGuard interface in the passive pipeline.
+capture_traffic = true
+persistent_keepalive_seconds = 25
+
+# Optional external integrations. Completely disabled by default; Axion
+# operates normally without Pi-hole. ClickHouse-style future integrations slot
+# into this section. Pi-hole access is strictly read-only (stats, history,
+# queries, version) and never modifies blocklists, DNS settings or firewall
+# rules.
+[integrations.pihole]
+enabled = false
+url = "https://pihole.example.local"
+poll_interval_seconds = 10
+request_timeout_seconds = 5
+max_cached_queries = 10000
+# Prefer the AXION_PIHOLE_PASSWORD environment variable over storing the
+# password/application password here. If stored in this file, keep permissions
+# owner-only (0600); config responses and diagnostics redact it.
+# password = "use-an-application-password-or-AXION_PIHOLE_PASSWORD"
+
 # Example rules. Remove or adapt them before enforcing.
 [[rules]]
 name = "block-plaintext-proxies"

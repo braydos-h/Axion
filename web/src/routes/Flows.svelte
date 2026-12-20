@@ -9,6 +9,7 @@
   import FlowDrawer from '../lib/FlowDrawer.svelte';
   import EmptyState from '../lib/EmptyState.svelte';
   import type { Flow, ListResponse } from '../lib/types';
+  import { correlationTone } from '../lib/integrations';
   import {
     actionTone,
     formatBytes,
@@ -223,17 +224,17 @@
     <table class="data">
       <thead>
         <tr>
-          <th>Flow</th><th>Last seen</th><th>Client</th><th>Server</th><th>Protocols</th><th>SNI / host / DNS</th>
+          <th>Flow</th><th>Last seen</th><th>Client</th><th>Server</th><th>Protocols</th><th>SNI / host / DNS</th><th>DNS correlation</th>
           <th class="right">Bytes</th><th class="right">Confidence</th><th>Action</th><th>Matched rule</th>
         </tr>
       </thead>
       <tbody>
         {#if loading && !response}
           {#each Array(6) as _}
-            <tr>{#each Array(10) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>
+            <tr>{#each Array(11) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>
           {/each}
         {:else if items.length === 0}
-          <tr><td colspan="10" class="empty-row">
+          <tr><td colspan="11" class="empty-row">
             <EmptyState
               title={total === 0 && !Object.values(router.route.query).length ? 'No flows yet' : 'No flows match these filters'}
               message={total === 0 && !Object.values(router.route.query).length ? 'Start passive capture or replay a fixture in the Demo Lab. Flows appear here as packets are processed.' : 'Try a broader query or reset the filters.'}
@@ -259,6 +260,15 @@
               </td>
               <td class="small truncate" style="max-width: 230px" title={flow.sni ?? flow.http_host ?? flow.dns_names.join(', ') ?? ''}>
                 {flow.sni ?? flow.http_host ?? flow.dns_names[0] ?? '—'}
+              </td>
+              <td style="max-width: 190px">
+                {#if flow.dns_correlations && flow.dns_correlations.length > 0}
+                  {@const correlation = flow.dns_correlations[0]}
+                  <div class="small truncate strong" title={correlation.evidence.join(' · ')}>{correlation.domain}</div>
+                  <span class="badge {correlationTone(correlation.association)}">{correlation.association}{correlation.simulated ? ' · demo' : ''}</span>
+                {:else}
+                  <span class="muted small">—</span>
+                {/if}
               </td>
               <td class="num">{formatBytes(flow.total_bytes)}</td>
               <td class="num">{percent(flow.confidence)}</td>

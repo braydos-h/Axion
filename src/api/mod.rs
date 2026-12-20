@@ -26,10 +26,12 @@ use crate::runtime::Runtime;
 
 mod alerts;
 pub mod auth;
+mod integrations;
 mod pcap;
 mod policy;
 mod query;
 mod system;
+mod wireguard;
 use auth::{
     cookie_value, host_is_allowed, is_safe_method, origin_matches_host, session_cookie,
     token_matches, SessionStore, SESSION_COOKIE, SESSION_TTL_MS,
@@ -167,10 +169,12 @@ fn router(state: ApiState, body_limit: usize) -> Router {
         .fallback(static_asset)
         .route("/api/health", get(health))
         .merge(query::router())
+        .merge(integrations::router())
         .merge(policy::router())
         .merge(pcap::router())
         .merge(system::router())
         .merge(alerts::router())
+        .merge(wireguard::router())
         .route(
             "/api/v1/session",
             get(session_info).post(session_login).delete(session_logout),
@@ -1154,6 +1158,48 @@ mod tests {
             .unwrap()
     }
 
+    fn runtime_state(
+        mut config: Config,
+        token: Option<&str>,
+        allowed_hosts: Vec<&str>,
+    ) -> (ApiState, Arc<Runtime>, std::path::PathBuf) {
+        config.api.enabled = false;
+        if config.capture.backend != crate::config::CaptureBackend::None
+            && config.capture.pcap_file.is_none()
+        {
+            config.capture.backend = crate::config::CaptureBackend::None;
+        }
+        let dir = std::env::temp_dir().join(format!("axion-api-wg-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("axion.toml");
+        std::fs::write(&path, config.to_toml().unwrap()).unwrap();
+        let config = Arc::new(config);
+        let telemetry = Arc::new(Telemetry::new(10, 1000, 32));
+        let rules = RuleStore::new(path.clone(), &config).unwrap();
+        let engine = Engine::new(Arc::clone(&config), rules, telemetry, false, "none").unwrap();
+        let runtime = Runtime::new(
+            engine,
+            path,
+            Some(dir.join("state")),
+            Arc::new(crate::logbuf::LogBuffer::new(128)),
+        )
+        .unwrap();
+        let api_state = ApiState {
+            engine: Arc::clone(&runtime.engine),
+            token: token.map(Arc::from),
+            demo: None,
+            demo_only: false,
+            runtime: Some(Arc::clone(&runtime)),
+            auth: Arc::new(SessionStore::new()),
+            auth_config: Arc::new(ApiAuthConfig {
+                bind: "127.0.0.1:8787".parse().unwrap(),
+                allowed_hosts: allowed_hosts.into_iter().map(str::to_string).collect(),
+                cookie_secure: false,
+            }),
+        };
+        (api_state, runtime, dir)
+    }
+
     #[tokio::test]
     async fn health_is_public() {
         let app = router(state(Some("secret")), 4096);
@@ -1269,12 +1315,176 @@ mod tests {
         assert_eq!(response.headers()["cache-control"], "no-store");
         let json = body_json(response).await;
         let scenarios = json["scenarios"].as_array().expect("scenario list");
-        assert_eq!(scenarios.len(), 7);
+        assert_eq!(scenarios.len(), 8);
         assert!(scenarios
             .iter()
             .any(|scenario| scenario["id"] == "normal-https"));
         assert_eq!(json["isolation"]["real_capture"], false);
         assert_eq!(json["isolation"]["accepts_paths"], false);
+    }
+
+    #[tokio::test]
+    async fn integration_endpoints_require_authentication_and_are_disabled_by_default() {
+        let app = router(state(Some("secret")), 4096);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/integrations/pihole/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/integrations/pihole/health")
+                    .header("x-axion-token", "secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = body_json(response).await;
+        assert_eq!(json["health"]["state"], "disabled");
+        assert_eq!(json["health"]["enabled"], false);
+        assert_eq!(json["snapshot_available"], false);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/integrations/pihole/stats")
+                    .header("x-axion-token", "secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = body_json(response).await;
+        assert_eq!(json["available"], false);
+        assert!(json["stats"].is_null());
+
+        let response = app
+            .oneshot(post_json("/api/v1/integrations/pihole/test", "{}"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn integration_management_is_rejected_in_read_only_mode() {
+        let app = router(state(None), 4096);
+        for (method, uri, body) in [
+            ("POST", "/api/v1/integrations/pihole/test", "{}"),
+            ("POST", "/api/v1/integrations/pihole/refresh", "{}"),
+            (
+                "PUT",
+                "/api/v1/integrations/pihole/config",
+                "{\"enabled\":true}",
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+            let json = body_json(response).await;
+            assert_eq!(json["code"], "read_only");
+        }
+    }
+
+    #[tokio::test]
+    async fn integration_demo_endpoints_are_clearly_simulated() {
+        let (api_state, manager) = demo_state(None, 4, true);
+        let app = router(api_state, 4096);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/integrations/pihole/stats")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = body_json(response).await;
+        assert_eq!(json["simulated"], true);
+        assert_eq!(json["source"], "demo_simulated");
+        assert_eq!(json["stats"]["total_queries"], 6);
+        assert_eq!(json["stats"]["blocked_queries"], 2);
+
+        // Start the dedicated correlation demo and let it run to completion.
+        let response = app
+            .clone()
+            .oneshot(post_json(
+                "/api/demo/sessions",
+                r#"{"scenario_id":"pihole-correlation","speed":2.0}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let session = body_json(response).await;
+        let id = session["id"].as_str().unwrap().to_string();
+        let now = crate::flow::unix_ms() + 120_000;
+        manager.tick_at(now);
+        manager.tick_at(now + 2_000);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/demo/sessions/{id}/status"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let detail = body_json(response).await;
+        assert_eq!(detail["pihole"]["simulated"], true);
+        assert_eq!(detail["pihole"]["source"], "demo_simulated");
+        assert!(detail["pihole"]["label"]
+            .as_str()
+            .unwrap()
+            .contains("DEMO DATA"));
+        assert!(detail["dns_correlations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["association"] == "confirmed" && item["simulated"] == true));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/integrations/pihole/correlations")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = body_json(response).await;
+        assert_eq!(json["simulated"], true);
+        assert_eq!(json["source"], "demo_simulated");
+        assert!(!json["items"].as_array().unwrap().is_empty());
+        assert!(json["caveats"].as_array().unwrap().iter().any(|c| c
+            .as_str()
+            .unwrap()
+            .contains("never triggers automatic traffic blocking")));
     }
 
     #[tokio::test]
@@ -1718,5 +1928,317 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    #[tokio::test]
+    async fn wireguard_status_redacts_private_keys_and_config_download_requires_auth() {
+        let mut config = Config::default();
+        config.wireguard.endpoint_host = "vpn.example.test".to_string();
+        let (api_state, runtime, dir) = runtime_state(config, None, vec![]);
+        let wg_config = runtime.engine.config().wireguard.clone();
+        let peer = runtime
+            .wireguard
+            .add_peer(&wg_config, "laptop", None)
+            .unwrap();
+        let state_raw =
+            std::fs::read_to_string(dir.join("state").join(crate::wireguard::STATE_FILE)).unwrap();
+        let state_json: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
+        let server_private = state_json["server_private_key"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let client_private = state_json["peers"][0]["client_private_key"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let app = router(api_state, 4096);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/wireguard")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(!text.contains(&server_private));
+        assert!(!text.contains(&client_private));
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["state"]["peers"][0]["name"], "laptop");
+        assert_eq!(json["client_endpoint"], "vpn.example.test:51820");
+        assert_eq!(json["client_endpoint_source"], "config");
+        assert!(json.get("server_private_key").is_none());
+        assert!(json["state"].get("server_private_key").is_none());
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/wireguard/peers/{}/config", peer.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let json = body_json(response).await;
+        assert_eq!(json["code"], "forbidden");
+        assert!(json["error"].as_str().unwrap().contains("private keys"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wireguard_peer_crud_and_config_download_with_authentication() {
+        let config = Config::default();
+        let (api_state, runtime, dir) =
+            runtime_state(config, Some("secret"), vec!["vpn.example.test"]);
+        let app = router(api_state, 4096);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/wireguard/peers")
+                    .header("x-axion-token", "secret")
+                    .header("host", "vpn.example.test:8787")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"name":"phone","address":"10.66.0.9/32"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created = body_json(response).await;
+        let peer_id = created["peer"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["peer"]["address"], "10.66.0.9");
+        assert_eq!(created["endpoint"], "vpn.example.test:51820");
+        assert_eq!(created["endpoint_source"], "host_header");
+        assert_eq!(created["filename"], format!("axion-wg-{peer_id}.conf"));
+        let client_config = created["client_config"].as_str().unwrap();
+        assert!(client_config.contains("Address = 10.66.0.9/32"));
+        assert!(client_config.contains("Endpoint = vpn.example.test:51820"));
+
+        let state_raw =
+            std::fs::read_to_string(dir.join("state").join(crate::wireguard::STATE_FILE)).unwrap();
+        let state_json: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
+        let server_private = state_json["server_private_key"].as_str().unwrap();
+        assert!(!created.to_string().contains(server_private));
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/wireguard")
+                    .header("x-axion-token", "secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let status = body_json(response).await;
+        assert_eq!(status["state"]["peers"].as_array().unwrap().len(), 1);
+        assert!(!status.to_string().contains(server_private));
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/wireguard/peers/{peer_id}/config"))
+                    .header("x-axion-token", "secret")
+                    .header("host", "vpn.example.test:8787")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers().get("cache-control").unwrap(), "no-store");
+        assert!(response
+            .headers()
+            .get("content-disposition")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains(&format!("axion-wg-{peer_id}.conf")));
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(String::from_utf8(body.to_vec()).unwrap(), client_config);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/wireguard/peers/{peer_id}"))
+                    .header("x-axion-token", "secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let removed = body_json(response).await;
+        assert_eq!(removed["removed"]["id"], peer_id);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/wireguard/peers/{peer_id}/config"))
+                    .header("x-axion-token", "secret")
+                    .header("host", "vpn.example.test:8787")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        let audit = serde_json::to_string(&runtime.audit.recent(100, None)).unwrap();
+        assert!(!audit.contains(server_private));
+        assert!(!audit.contains(
+            client_config
+                .lines()
+                .find_map(|line| line.strip_prefix("PrivateKey = "))
+                .unwrap()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wireguard_rejects_loopback_endpoint_fallback_before_adding_a_peer() {
+        let config = Config::default();
+        let (api_state, runtime, dir) = runtime_state(config, Some("secret"), vec![]);
+        let app = router(api_state, 4096);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/wireguard/peers")
+                    .header("x-axion-token", "secret")
+                    .header("host", "127.0.0.1:8787")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"name":"laptop"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let json = body_json(response).await;
+        assert!(json["error"]
+            .as_str()
+            .unwrap()
+            .contains("wireguard.endpoint_host"));
+        assert!(runtime
+            .wireguard
+            .snapshot(&runtime.engine.config().wireguard, false)
+            .peers
+            .is_empty());
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/wireguard")
+                    .header("x-axion-token", "secret")
+                    .header("host", "127.0.0.1:8787")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = body_json(response).await;
+        assert!(json["client_endpoint"].is_null());
+        assert!(json["client_endpoint_error"]
+            .as_str()
+            .unwrap()
+            .contains("loopback"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wireguard_config_update_validates_and_writes_toml() {
+        let config = Config::default();
+        let (api_state, _runtime, dir) = runtime_state(config, Some("secret"), vec![]);
+        let app = router(api_state, 4096);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/wireguard/config")
+                    .header("x-axion-token", "secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"listen_port":0}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let json = body_json(response).await;
+        assert_eq!(json["code"], "validation_failed");
+        assert!(json["details"]["issues"]
+            .to_string()
+            .contains("wireguard.listen_port"));
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/wireguard/config")
+                    .header("x-axion-token", "secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"enabled":true,"interface":"wg-axion","address":"10.88.0.1/24","listen_port":51821,"endpoint_host":"vpn.example.test","dns":"","mtu":1380,"nat":false,"nat_interface":"","capture_traffic":true,"persistent_keepalive_seconds":0,"restart":false}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = body_json(response).await;
+        assert_eq!(json["outcome"]["version"], 2);
+        assert!(json["outcome"]["restart_required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "wireguard"));
+        assert_eq!(json["restart_applied"], false);
+        assert_eq!(json["status"]["state"]["listen_port"], 51821);
+        assert_eq!(json["status"]["config"]["enabled"], true);
+        assert_eq!(json["status"]["config"]["interface"], "wg-axion");
+        assert_eq!(json["status"]["client_endpoint"], "vpn.example.test:51821");
+
+        let raw = std::fs::read_to_string(dir.join("axion.toml")).unwrap();
+        assert!(raw.contains("[wireguard]"));
+        assert!(raw.contains("listen_port = 51821"));
+        assert!(raw.contains("endpoint_host = \"vpn.example.test\""));
+        assert!(raw.contains("[general]"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wireguard_endpoints_require_full_runtime() {
+        let app = router(state(None), 4096);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/wireguard")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let json = body_json(response).await;
+        assert_eq!(json["code"], "forbidden");
     }
 }

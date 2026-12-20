@@ -75,6 +75,9 @@ where
     config.general.mode = Mode::Monitor;
     config.general.dry_run = true;
     config.api.enabled = false;
+    config.integrations.pihole.enabled = false;
+    config.integrations.pihole.password = None;
+    config.wireguard.enabled = false;
     let config = Arc::new(config);
     let telemetry = Arc::new(Telemetry::new(
         config.telemetry.history_seconds,

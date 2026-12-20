@@ -23,6 +23,11 @@
   import EmptyState from '../lib/EmptyState.svelte';
   import type { StatusData } from '../lib/types';
   import {
+    formatBlockedPercent,
+    piholeStateLabel,
+    piholeStateTone,
+  } from '../lib/integrations';
+  import {
     actionTone,
     formatBytes,
     formatDuration,
@@ -92,6 +97,10 @@
     }
     return { dropPath, total, share: total > 0 ? dropPath / total : 0 };
   });
+  const pihole = $derived(data?.integrations?.pihole ?? null);
+  const piholeTopDomains = $derived(
+    (pihole?.top_domains ?? []).map((item) => ({ label: item.name, value: item.count })),
+  );
   const attention = $derived.by(() => {
     const items: { tone: 'warn' | 'danger' | 'info'; title: string; detail: string; link?: string }[] = [];
     if (data?.capture?.last_error) {
@@ -111,6 +120,22 @@
         title: 'Packet pressure observed',
         detail: `${metrics.capture_drops} capture, ${metrics.queue_drops} queue and ${metrics.fragment_drops} fragment drops.`,
         link: 'capture',
+      });
+    }
+    if (pihole?.enabled && (pihole.state === 'error' || pihole.state === 'degraded')) {
+      items.push({
+        tone: pihole.state === 'error' ? 'danger' : 'warn',
+        title: pihole.state === 'error' ? 'Pi-hole integration unreachable' : 'Pi-hole integration degraded',
+        detail: `${pihole.last_error ?? 'The optional Pi-hole API poll failed.'} Retained data may be stale; packet processing and enforcement are unaffected.`,
+        link: 'integrations',
+      });
+    }
+    if (pihole?.enabled && pihole.state === 'connected' && pihole.last_recovery_ms) {
+      items.push({
+        tone: 'info',
+        title: 'Pi-hole integration recovered',
+        detail: `Connection restored; last successful sync ${formatTime(pihole.last_success_ms)}.`,
+        link: 'integrations',
       });
     }
     if (data?.runtime && data.runtime.available && !data.runtime.config_writable) {
@@ -214,6 +239,67 @@
     <span class="status-line"><Wifi size={13} /> {data.capture_workers} workers · {data.capture_source}</span>
     <span class="status-line">thresholds {data.auto_block_confidence.toFixed(2)} auto-block / {data.monitor_confidence.toFixed(2)} monitor</span>
   </div>
+
+  {#if pihole}
+    <section class="panel mt-16">
+      <div class="panel-head">
+        <div>
+          <h3>Pi-hole DNS integration</h3>
+          <div class="sub">
+            {#if pihole.simulated}DEMO DATA — simulated integration{:else if pihole.enabled}Optional read-only external visibility correlated with Axion flows{:else}Optional integration · disabled{/if}
+          </div>
+        </div>
+        <div class="row wrap">
+          {#if pihole.simulated}<span class="badge demo">DEMO DATA</span>{/if}
+          {#if pihole.stale}<span class="badge warn">stale</span>{/if}
+          <span class="badge {piholeStateTone(pihole.state)}"><span class="dot {pihole.connected ? 'on' : pihole.state === 'error' ? 'off' : pihole.state === 'degraded' ? 'warn' : ''}"></span>{piholeStateLabel(pihole.state)}</span>
+          <a class="btn small ghost" href="#/integrations">Open Integrations <ArrowUpRight size={13} /></a>
+        </div>
+      </div>
+      <div class="panel-body">
+        {#if pihole.enabled && pihole.stats}
+          <div class="grid main-side">
+            <div class="stack">
+              <div class="grid three">
+                <div class="card">
+                  <div class="kpi-label">Total DNS queries</div>
+                  <div class="kpi-value" style="font-size: 20px">{formatNumber(pihole.stats.total_queries)}</div>
+                  <div class="kpi-sub">{formatNumber(pihole.stats.allowed_queries)} allowed</div>
+                </div>
+                <div class="card">
+                  <div class="kpi-label">Blocked</div>
+                  <div class="kpi-value" style="font-size: 20px">{formatBlockedPercent(pihole.stats.percent_blocked)}</div>
+                  <div class="kpi-sub">{formatNumber(pihole.stats.blocked_queries)} queries blocked by Pi-hole</div>
+                </div>
+                <div class="card">
+                  <div class="kpi-label">Active clients</div>
+                  <div class="kpi-value" style="font-size: 20px">{formatNumber(pihole.stats.active_clients)}</div>
+                  <div class="kpi-sub">{formatNumber(pihole.stats.unique_domains)} unique domains</div>
+                </div>
+              </div>
+              <div class="small muted">
+                Last successful synchronization: <span class="mono">{formatTime(pihole.last_success_ms)}</span>
+                {#if pihole.version?.core} · Pi-hole <span class="mono">{pihole.version.core}</span>{/if}
+                {#if pihole.last_recovery_ms} · last recovery <span class="mono">{formatTime(pihole.last_recovery_ms)}</span>{/if}
+              </div>
+              <div class="small muted">{data?.integrations?.dns_correlation_note ?? 'DNS correlation is supporting evidence only and never triggers automatic traffic blocking.'}</div>
+            </div>
+            <div>
+              <div class="section-title" style="margin-top: 0">Top queried domains</div>
+              <BarList items={piholeTopDomains} empty="No Pi-hole domain statistics yet." />
+            </div>
+          </div>
+        {:else if pihole.enabled}
+          <p class="small muted">{pihole.last_error ?? 'Waiting for the first Pi-hole poll to complete.'} Packet processing and enforcement are unaffected.</p>
+        {:else}
+          <div class="row wrap between">
+            <p class="small muted" style="max-width: 680px">Pi-hole integration is disabled. Axion operates normally without it; enable it in Integrations to view read-only DNS statistics and DNS-to-flow correlation evidence.</p>
+            <a class="btn small" href="#/integrations">Configure Pi-hole</a>
+          </div>
+        {/if}
+      </div>
+    </section>
+  {/if}
 
   {#if onboarding}
     <section class="panel mt-16">

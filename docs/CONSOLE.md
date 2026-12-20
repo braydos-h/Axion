@@ -1,6 +1,6 @@
 # Operator console
 
-The Axion 1.1 console is a self-contained Svelte 5 application compiled into the
+The Axion 1.2 console is a self-contained Svelte 5 application compiled into the
 `axion` binary. It is served from the same listener as the management API — no
 Node.js runtime, CDN, telemetry service or external asset is needed at
 deployment time.
@@ -52,7 +52,10 @@ requests require the CSRF header and a matching Host/Origin. See
 
 `axion inspect --serve` is always a read-only, loopback-only workbench even if
 the loaded config has a token. `axion demo` is a demo-only runtime: production
-controls are disabled and only isolated fixture replay is exposed.
+controls are disabled and only isolated fixture replay is exposed. The same
+guards apply to WireGuard: tokenless servers show the WireGuard page read-only
+(and refuse to serve client configs, which contain private keys), while
+`inspect --serve` and `axion demo` force WireGuard disabled entirely.
 
 ## Screens
 
@@ -111,6 +114,41 @@ Policy Studio is a draft-based workflow:
    swaps the policy atomically with optimistic concurrency. Invalid drafts are
    rejected and the active policy stays in place.
 
+### Integrations
+
+Optional read-only Pi-hole v6 integration page (hidden from demo-only
+navigation; demo simulated data appears in Demo Lab):
+
+- connection status, transport/TLS state, version, last success/failure/
+  recovery, backoff/consecutive failures, poll/session counters, bounded cache
+  usage and diagnostics;
+- connection configuration form (enable, URL, interval, timeout, max cached
+  queries, password/application password with clear option) that writes
+  validated config atomically and applies at runtime; requires authenticated
+  operator access (token mode), with explicit read-only notice otherwise;
+- authenticated **Test connection** and **Sync now** controls;
+- DNS KPIs, query history stacked chart, allowed vs blocked breakdown, top
+  queried/blocked domains, query types, active clients, upstream stats and a
+  filterable/paginated query history table;
+- DNS-to-flow correlation list with confirmed/inferred badges, confidence,
+  evidence/caveat details and a persistent note that correlation never triggers
+  blocking;
+- failure and recovery notices; all simulated demo data is marked `DEMO DATA`
+  and `SIMULATED`.
+
+### Overview, Flows and Detections extensions
+
+- **Overview** adds a compact Pi-hole integration panel (connection state,
+  total/blocked/allowed, active clients, top queried domains, last sync,
+  failure/recovery notices) and links to Integrations.
+- **Flows** adds a DNS correlation column (domain + confirmed/inferred badge);
+  the Flow Decision Trace drawer adds a full DNS correlation evidence section
+  with Pi-hole query time/status, resolved IPs, client/timing, evidence,
+  caveats and explicit “supporting evidence only / never triggers blocking”
+  note.
+- **Detections** adds a DNS correlation column and a correlation evidence
+  section in the detection detail drawer.
+
 ### Capture & Enforcement
 
 Shows the host capability preflight (`axion doctor` checks), discovered
@@ -123,9 +161,33 @@ the enforcement ladder:
 4. Enable enforce mode behind an explicit confirmation dialog.
 
 An **Emergency disarm** action switches to monitor mode and enables dry-run.
-Axion never edits nftables rules for you; the screen shows the expected queue
-rule and points to `scripts/install-nfqueue.sh`. See
-[DEPLOYMENT.md](DEPLOYMENT.md).
+Axion never installs the NFQUEUE rules for you; the screen shows the expected
+queue rule and points to `scripts/install-nfqueue.sh`. See
+[DEPLOYMENT.md](DEPLOYMENT.md). When WireGuard ingress is running with
+`capture_traffic = true`, the screen shows the tunnel interface as the capture
+source plus a WireGuard ingress notice; see [WIREGUARD.md](WIREGUARD.md).
+
+### WireGuard
+
+Optional kernel WireGuard ingress: generate client configs from the Axion web UI
+and route client traffic into the DPI pipeline. The page shows prerequisites,
+running state, server public key, client endpoint resolution, NAT interface and
+per-peer handshake/transfer stats:
+
+- **Configuration** form (enable/interface/address/port/endpoint/DNS/MTU/NAT/
+  capture traffic/keepalive) saved as a validated atomic TOML write with backup;
+  runtime changes restart the tunnel unless you opt out.
+- **Start / Stop / Restart** lifecycle controls (mutations require
+  authenticated management access).
+- **Add peer** (name, optional IPv4) returns a ready-to-use client config once;
+  copy/download it from the peer list or the config modal. Downloading a client
+  config later requires an authenticated management session because it contains
+  the peer's private key.
+- **Remove peer** from the kernel peer list and persisted state.
+
+See [WIREGUARD.md](WIREGUARD.md) for prerequisites, configuration, keys,
+capture behaviour, NAT and troubleshooting. `axion inspect --serve` and
+`axion demo` force WireGuard disabled.
 
 ### PCAP Lab
 
@@ -154,7 +216,8 @@ never waits on disk or network I/O.
 - **Backups**: list and restore configuration backups (owner-only files).
 - **About & diagnostics**: build metadata and a one-click redacted support
   bundle (token and webhook secrets excluded; event metadata may still be
-  sensitive).
+  sensitive). The bundle includes non-secret WireGuard state (public keys,
+  interface, NAT, peer stats) but never private keys.
 
 ### Demo Lab
 
@@ -209,6 +272,8 @@ route coverage.
 - Self-hosted IBM Plex Sans/Mono font subsets (no external font requests).
 - Semantic dark/light design tokens, persisted theme preference.
 - Responsive sidebar/table layouts; reduced-motion-friendly transitions.
+- No external CDNs, hosted assets or new frontend dependencies were introduced
+  for the v1.2 Integrations page or charts.
 - Charts are accessible SVG with labels, tooltips and a table data fallback.
 - All API requests are same-origin, credentials included, `no-store`, and go
   through one typed client that attaches the CSRF header when needed.

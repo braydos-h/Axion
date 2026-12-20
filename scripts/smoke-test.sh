@@ -101,6 +101,7 @@ SMOKEPY
 curl -fsS "http://127.0.0.1:$PORT/$BUNDLE" > "$TMP/console.js"
 grep -q "Demo Lab" "$TMP/console.js"
 grep -q "DEMO DATA" "$TMP/console.js"
+grep -q "Integrations" "$TMP/console.js"
 curl -fsS "http://127.0.0.1:$PORT/api/status" > "$TMP/status.json"
 python3 - "$TMP/status.json" <<'PY'
 import json, sys
@@ -130,6 +131,16 @@ else
   echo "[smoke] tokenless mutation was not rejected" >&2
   exit 1
 fi
+
+curl -fsS "http://127.0.0.1:$PORT/api/v1/integrations/pihole/health" > "$TMP/pihole-health.json"
+python3 - "$TMP/pihole-health.json" <<'PY'
+import json, sys
+health = json.load(open(sys.argv[1]))["health"]
+assert health["enabled"] is False, health
+assert health["state"] == "disabled", health
+assert health["has_password"] is False, health
+print("[smoke] Pi-hole integration available, disabled by default")
+PY
 
 echo "[smoke] CLI status / rules list"
 "$BIN" --config "$TMP/axion.toml" status > "$TMP/cli-status.txt"

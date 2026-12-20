@@ -15,6 +15,8 @@ Update these together:
   or edit after `cargo check --locked`)
 - `web/package.json` `version` (and `web/package-lock.json` root version)
 - `CHANGELOG.md` new section
+- `docs/RELEASE_NOTES_vX.Y.Z.md` prepared release notes (do not publish or push
+  without explicit approval)
 - Any docs that cite the version (normally only examples; don't hardcode
   version numbers elsewhere).
 
@@ -48,8 +50,8 @@ version bump requires rebuilding `src/api/web` only if source files changed;
 4. **Tag and push:**
 
    ```bash
-   git tag -a v1.1.0 -m "Axion v1.1.0"
-   git push origin v1.1.0
+   git tag -a v1.2.0 -m "Axion v1.2.0"
+   git push origin v1.2.0
    ```
 
 5. **Watch the Release workflow:** `.github/workflows/release.yml`:
@@ -58,20 +60,20 @@ version bump requires rebuilding `src/api/web` only if source files changed;
      console checks, smoke, privileged tests).
    - `binaries` builds x86_64 and aarch64 release archives named
      `axion-vX.Y.Z-linux-{arch}.tar.gz` containing the binary, README,
-     LICENSE, CHANGELOG, configs, docs (including screenshots), installer
-     script, systemd unit and man page, then uploads artifacts.
+     LICENSE, CHANGELOG, configs, docs (including screenshots), `install.sh`,
+     systemd unit and man page, then uploads artifacts.
    - `publish` verifies both archives exist, writes `SHA256SUMS`, smoke-tests
      the x86_64 archive, creates a draft GitHub release, verifies asset names
      and flips it public only after the asset check passes.
 6. **Post-release verification:**
 
    ```bash
-   gh release view v1.1.0
+   gh release view v1.2.0
    gh run list --workflow Release --limit 3
    mkdir -p /tmp/axion-release && cd /tmp/axion-release
-   gh release download v1.1.0
+   gh release download v1.2.0
    sha256sum --check SHA256SUMS
-   tar -xzf axion-v1.1.0-linux-x86_64.tar.gz
+   tar -xzf axion-v1.2.0-linux-x86_64.tar.gz
    ./axion --version
    ./axion config example >/dev/null
    ./axion inspect --pcap /path/to/fixture --json >/dev/null

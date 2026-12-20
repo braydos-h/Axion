@@ -56,6 +56,30 @@ bypass_tcp_ports = [22, 8787]
 bypass_cidrs = ["127.0.0.0/8", "::1/128"]
 reject_emulation = "drop"
 
+# Optional external integrations (disabled by default; Axion works without them)
+[integrations.pihole]
+enabled = false
+url = "https://pihole.example.local"
+poll_interval_seconds = 10
+request_timeout_seconds = 5
+max_cached_queries = 10000
+# password = "..."            # prefer AXION_PIHOLE_PASSWORD; redacted in API/logs
+
+# Optional WireGuard ingress (disabled by default; feeds decrypted client
+# traffic into the DPI pipeline). Private keys live in the state directory.
+[wireguard]
+enabled = false
+interface = "axion-wg"
+address = "10.66.0.1/24"
+listen_port = 51820
+endpoint_host = ""            # public hostname/IP clients dial
+dns = "1.1.1.1"
+mtu = 1420
+nat = true
+nat_interface = ""            # empty = default-route interface
+capture_traffic = true
+persistent_keepalive_seconds = 25
+
 [detection]
 enabled = true
 enable_quic_initial = true
@@ -78,6 +102,16 @@ Notes:
   built-in proxy auto-block. Explicit rules still run and can log/block.
 - `firewall.fail_open` is mirrored to `NFQA_CFG_F_FAIL_OPEN`. nftables `bypass`
   is separate; see [DEPLOYMENT.md](DEPLOYMENT.md).
+- `[integrations.pihole]` is optional and defaults to `enabled = false`. It is
+  strictly read-only and uses bounded background polling; see
+  [INTEGRATIONS.md](INTEGRATIONS.md) for validation rules, credentials and
+  DNS-to-flow correlation details. Integration changes apply at runtime without
+  restart.
+- `[wireguard]` is optional and defaults to `enabled = false`. When enabled it
+  requires the kernel `wireguard` module, `ip`, `CAP_NET_ADMIN` (+
+  `CAP_NET_RAW` for capture), `nft` for NAT and a writable state directory.
+  Interface, address, listen port, MTU, NAT and capture-traffic changes require
+  a WireGuard restart; see [WIREGUARD.md](WIREGUARD.md).
 - `capture.backend = "none"` is useful for API-only smoke tests. It cannot
   enforce unless started with `--inline` (NFQUEUE does not use the capture
   backend).
@@ -243,7 +277,8 @@ min_confidence = 0.2
 - Reload/apply covers `[[rules]]`, `[policy]`, `detection.enabled`,
   `general.auto_block_confidence`, `general.monitor_confidence`, `dry_run` and
   `mode` (when supported by the active backend). Capture, firewall/queue, API,
-  telemetry sampling and engine-limit changes report as `restart_required`.
+  WireGuard runtime settings, telemetry sampling and engine-limit changes report
+  as `restart_required`; WireGuard is never started or stopped by a reload.
 - Legacy `POST /api/rules/reload`, `/api/mode`, `/api/dry-run` remain for
   scripts and share the same auth/read-only rules.
 - `axion rules validate` performs the same compile without a daemon.

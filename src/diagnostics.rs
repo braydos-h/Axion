@@ -31,6 +31,8 @@ pub struct Capabilities {
     pub cap_net_admin: bool,
     pub libpcap_present: bool,
     pub nft_present: bool,
+    pub ip_present: bool,
+    pub wireguard_available: bool,
     pub nfqueue_proc_present: bool,
 }
 
@@ -49,6 +51,7 @@ pub struct DoctorInputs<'a> {
     pub capture_running: bool,
     pub capture_error: Option<&'a str>,
     pub enforcement_running: bool,
+    pub capture_source: Option<&'a str>,
     pub config_writable: bool,
     pub token_configured: bool,
     pub state_dir_writable: bool,
@@ -123,6 +126,8 @@ pub fn capabilities() -> Capabilities {
         cap_net_admin: cap_net_admin || euid == 0,
         libpcap_present: crate::capture::libpcap::library_available(),
         nft_present: executable_in_path("nft"),
+        ip_present: executable_in_path("ip"),
+        wireguard_available: crate::wireguard::netlink::family_available().is_ok(),
         nfqueue_proc_present: std::path::Path::new("/proc/net/netfilter/nfnetlink_queue").exists(),
     }
 }
@@ -256,7 +261,9 @@ pub fn doctor(inputs: &DoctorInputs<'_>, interfaces: &[InterfaceInfo]) -> Vec<Do
             "pass",
             format!(
                 "capturing on {} with {} workers",
-                inputs.config.capture.interface,
+                inputs
+                    .capture_source
+                    .unwrap_or(inputs.config.capture.interface.as_str()),
                 inputs.config.effective_worker_threads()
             ),
         )
@@ -337,6 +344,48 @@ pub fn doctor(inputs: &DoctorInputs<'_>, interfaces: &[InterfaceInfo]) -> Vec<Do
         },
         (!caps.nft_present)
             .then(|| "Install nftables and use scripts/install-nfqueue.sh".to_string()),
+    );
+    let wg = &inputs.config.wireguard;
+    let wg_missing = [
+        (!caps.wireguard_available).then_some("kernel wireguard generic-netlink family"),
+        (!caps.ip_present).then_some("ip (iproute2)"),
+        (wg.nat && !caps.nft_present).then_some("nft (nftables)"),
+        (!caps.cap_net_admin).then_some("CAP_NET_ADMIN"),
+        (!inputs.state_dir_writable).then_some("writable state directory"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    let wg_ready = wg_missing.is_empty();
+    push(
+        "wireguard",
+        "WireGuard ingress",
+        if wg_ready {
+            "pass"
+        } else if wg.enabled {
+            "fail"
+        } else {
+            "info"
+        },
+        if wg_ready {
+            format!(
+                "kernel WireGuard is available (interface {}, {}); enable [wireguard] to start ingress",
+                wg.interface, wg.address
+            )
+        } else if wg.enabled {
+            format!(
+                "WireGuard is enabled but unavailable: missing {}",
+                wg_missing.join(", ")
+            )
+        } else {
+            format!(
+                "WireGuard ingress is disabled; missing {}",
+                wg_missing.join(", ")
+            )
+        },
+        (!wg_ready && wg.enabled).then(|| {
+            "Grant CAP_NET_ADMIN, load the wireguard kernel module, install iproute2/nftables, and configure a writable state directory".to_string()
+        }),
     );
     if inputs.enforcement_running {
         push(

@@ -1,0 +1,51 @@
+{
+  "name": "axion-public-site",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Public product website for Axion DPI (braydos-h/Axion). Independent of the Rust engine and embedded operator console.",
+  "scripts": {
+    "prepare:content": "node scripts/prepare-content.mjs",
+    "predev": "npm run prepare:content",
+    "dev": "vite dev",
+    "prebuild": "npm run prepare:content",
+    "build": "vite build",
+    "postbuild": "node scripts/postbuild.mjs",
+    "preview": "node scripts/serve-build.mjs",
+    "precheck": "npm run prepare:content",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "pretest": "npm run prepare:content",
+    "test": "vitest run",
+    "test:unit": "vitest run",
+    "pretest:e2e": "npm run prepare:content",
+    "test:e2e": "node scripts/run-e2e.mjs",
+    "precheck:links": "npm run prepare:content",
+    "check:links": "node scripts/check-links.mjs",
+    "refresh:releases": "node scripts/refresh-releases.mjs",
+    "measure:lab": "node scripts/measure-lab.mjs",
+    "review:manual": "node scripts/manual-browser-review.mjs"
+  },
+  "dependencies": {
+    "@lucide/svelte": "^1.94.0"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "1.66.0",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.5.3",
+    "@sveltejs/ts-content-mapper": "^0.2.1",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@types/node": "^22.20.8",
+    "marked": "^18.4.2",
+    "sanitize-html": "^2.19.0",
+    "svelte": "^5.61.1",
+    "svelte-check": "^4.8.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  },
+  "imports": {
+    "#lib": "./src/lib",
+    "#lib/*": "./src/lib/*"
+  }
+}

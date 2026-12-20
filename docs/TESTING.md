@@ -46,13 +46,35 @@ Ubuntu 24.04 with nftables and libpcap installed.
 | Classifier/scoring | `src/dpi`, `src/detection` | categories, noisy-OR, custom detector trait, event gating/fingerprints |
 | Rules | `src/rules` | priority, allow override, CIDR/SNI/direction, auto-block, monitor |
 | Engine/runtime/API | `src/engine`, `src/runtime`, `src/api`, `src/alerts`, `src/audit`, `src/logbuf`, `src/pcap_jobs`, `src/diagnostics` | multi-packet flows, bypass, auth/session/CSRF, host/origin checks, read-only/demo guards, CSP, config apply/backup/rollback, redaction, PCAP jobs, alerts, mode switching, demo endpoints |
-| Demo playback | `src/demo` | embedded fixtures, real classifier output, lifecycle, speed bounds, session limits, isolation |
+| Demo playback | `src/demo` | embedded fixtures, real classifier output, lifecycle, speed bounds, session limits, isolation, labelled simulated Pi-hole scenario and confirmed correlation |
+| Integrations | `src/integrations` | local mock Pi-hole HTTP server: successful auth, auth failure, passwordless, session expiry/renewal, malformed summary/JSON, missing version endpoint, redirects, oversized responses, unavailable instance, timeouts, bounded history/query parsing, URL validation, manager polling/reconfigure/failure/backoff/recovery, correlation accuracy/ambiguity/shared IP/NAT/cache/blocked, simulated labelling, credential redaction |
+| Integration API | `src/api/integrations.rs`, `src/api/mod.rs` | disabled/read-only/authenticated access, stats/queries/top/history/correlations, connection test, runtime config update, config/diagnostics redaction, demo simulated endpoints/correlations |
+| WireGuard | `src/wireguard` | X25519 key generation/RFC 7748 vector, generic-netlink encoding/parsing, peer lifecycle with private `wireguard.json` permissions, subnet/peer allocation and validation, config rendering, ownership/adoption rules, state-dir unavailability, candidate-config validation against persisted peers |
+| WireGuard runtime/API | `src/runtime.rs`, `src/api/mod.rs`, `src/api/wireguard.rs` | capture override/pcap replacement, restart-required reporting, config apply rejecting subnet changes that orphan peers, status redaction, auth-gated client config download, peer CRUD, loopback endpoint fallback rejection, config update TOML write, full-runtime requirement |
 | CLI/API E2E | `tests/cli.rs` | inspect pcap/pcapng, read-only `inspect --serve` workbench, config round-trip, live API-only daemon, console bundle, token, status/rules CLI, hot reload, `axion demo`, SIGTERM |
 | Flow E2E | `tests/flows.rs` | SYN+out-of-order TCP reassembly, SNI rule drop, reverse-direction verdict, benign TLS no-block |
 | Quality | `tests/detection_quality.rs` | precision/recall on labelled fixtures |
 | Console static/bundle | `tests/web-ui.cjs` | committed asset presence, no legacy dashboard files, console source/API route markers, CSP/no inline scripts/external assets |
 | Console unit/typecheck | `web/src/lib/*.test.ts`, `npm run check` | format helpers, rule reorder semantics, Svelte/TS diagnostics |
 | Privileged | `tests/live_capture.rs`, `tests/enforcement.rs` | real AF_PACKET/libpcap capture, NFQUEUE bind/unbind and actual allow/drop verdicts |
+
+Kernel WireGuard operations (interface creation, key push, peer handshakes,
+NAT) need `CAP_NET_ADMIN` and are not exercised by unprivileged CI: their unit
+tests cover netlink encoding, key derivation, persistence, allocation and
+validation, while the kernel-facing calls are isolated behind small helpers.
+Run a manual end-to-end check on a host with the `wireguard` module and
+`ip`/`nft` before deploying WireGuard (see [WIREGUARD.md](WIREGUARD.md)).
+
+## Integration testing with the mock Pi-hole server
+
+No CI test requires a real Pi-hole installation or external network access.
+`src/integrations/test_support.rs` starts a local loopback HTTP mock that
+implements the Pi-hole v6 endpoints used by the connector and supports
+injected failure modes (authentication rejection, malformed summary, missing
+version endpoint, redirect, oversized response, timeout, session expiry). All
+requests are bound to `127.0.0.1:0`; tests assert only read-only `GET` and
+`POST /api/auth` are issued and that passwords/SIDs never appear in outputs or
+request URLs.
 
 ## Console bundle reproducibility
 
@@ -76,6 +98,7 @@ python3 scripts/make-fixtures.py
 | `benign_http.pcap` | benign | HTTP/1, no security event |
 | `benign_dns.pcap` | benign | DNS query, no security event |
 | `ipv4_fragmented_dns.pcap` | benign | out-of-order fragments reassemble to DNS |
+| `dns_response.pcap` | benign | DNS query + answer `www.example.com → 198.51.100.20` for correlation/demo |
 | `proxy_socks5.pcap` | proxy | SOCKS5 request, 0.97, auto-block decision |
 | `proxy_http_connect.pcap` | proxy | CONNECT, 0.97 |
 | `proxy_vless_plaintext.pcap` | proxy | VLESS request, 0.95 |

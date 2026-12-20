@@ -1,0 +1,76 @@
+:root {
+  color-scheme: dark;
+
+  /* Core palette (from axion-brief/tokens.css) */
+  --bg: #080b11;
+  --strip: #0b1018;
+  --panel: #0f1622;
+  --raised: #131c2a;
+  --selected: #182b46;
+  --border: #1d2a3b;
+  --edge: #2b3d56;
+  --text: #e9eff8;
+  --body: #bcc9dc;
+  --secondary: #95a8c1;
+  --accent: #6ea8ff;
+  --accent-hover: #99c0ff;
+  --accent-ink: #07101f;
+  --allow: #4fd39a;
+  --monitor: #65c7e8;
+  --log: #b9aaff;
+  --threshold: #f0b95b;
+  --drop: #ff7183;
+  --focus: #99c0ff;
+
+  /* Typography */
+  --sans: 'IBM Plex Sans', system-ui, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+  /* Layout */
+  --max-width: 1200px;
+  --gutter: clamp(20px, 5vw, 64px);
+  --gap: clamp(24px, 4vw, 56px);
+  --unit: 4px;
+  --radius-control: 7px;
+  --radius-panel: 14px;
+  --header-height: 76px;
+  --display: clamp(44px, 5.3vw, 76px);
+  --h2: clamp(30px, 3.1vw, 44px);
+  --lead: clamp(17px, 1.42vw, 20px);
+  --body-size: 16px;
+  --label-size: 12px;
+  --motion-quick: 140ms;
+  --motion-change: 220ms;
+  --easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Derived surfaces and state tints */
+  --shadow-panel: 0 18px 50px rgba(0, 0, 0, 0.36);
+  --accent-soft: rgba(110, 168, 255, 0.13);
+  --selected-soft: rgba(110, 168, 255, 0.09);
+  --allow-soft: rgba(79, 211, 154, 0.12);
+  --monitor-soft: rgba(101, 199, 232, 0.12);
+  --log-soft: rgba(185, 170, 255, 0.12);
+  --threshold-soft: rgba(240, 185, 91, 0.12);
+  --drop-soft: rgba(255, 113, 131, 0.12);
+  --allow-line: rgba(79, 211, 154, 0.42);
+  --monitor-line: rgba(101, 199, 232, 0.42);
+  --log-line: rgba(185, 170, 255, 0.42);
+  --threshold-line: rgba(240, 185, 91, 0.45);
+  --drop-line: rgba(255, 113, 131, 0.42);
+  --content-max: 760px;
+}
+
+@media (max-width: 760px) {
+  :root {
+    --header-height: 64px;
+    --radius-panel: 12px;
+    --display: clamp(39px, 12.56vw, 52px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-quick: 0ms;
+    --motion-change: 0ms;
+  }
+}

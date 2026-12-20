@@ -110,6 +110,7 @@ fn doctor_checks(
             capture_running: capture.running,
             capture_error: capture.last_error.as_deref(),
             enforcement_running: enforcement,
+            capture_source: Some(capture.source.as_str()),
             config_writable: runtime.config_writable,
             token_configured: config.api.token.is_some(),
             state_dir_writable: runtime.state_dir.is_some(),
@@ -124,12 +125,16 @@ async fn doctor_endpoint(State(state): State<ApiState>) -> Result<Json<Value>, A
     let runtime = require_runtime(&state)?;
     let value = tokio::task::spawn_blocking(move || {
         let (checks, interfaces, capabilities) = doctor_checks(&runtime);
+        let wireguard = runtime
+            .wireguard
+            .snapshot(&runtime.engine.config().wireguard, true);
         json!({
             "checks": checks,
             "interfaces": interfaces,
             "capabilities": capabilities,
             "capture": runtime.capture_state(),
             "enforcement": runtime.enforcement_state(),
+            "wireguard": wireguard,
         })
     })
     .await
@@ -184,6 +189,7 @@ async fn diagnostics_bundle(State(state): State<ApiState>) -> Result<Json<Value>
         let token_configured = config.api.token.is_some();
         let mut redacted = (*config).clone();
         redacted.api.token = None;
+        redacted.integrations.pihole.password = None;
         let policy = engine.rules().snapshot();
         let (checks, interfaces, capabilities) = doctor_checks(&runtime);
         json!({
@@ -194,12 +200,22 @@ async fn diagnostics_bundle(State(state): State<ApiState>) -> Result<Json<Value>
             "token_configured": token_configured,
             "config_path": runtime.config_path.display().to_string(),
             "config_writable": runtime.config_writable,
+            "pihole_password_configured": config.integrations.pihole.password.is_some(),
             "state_dir": runtime.state_dir.as_ref().map(|p| p.display().to_string()),
             "policy_version": policy.version,
             "rules": policy.config.rules,
             "metrics": engine.telemetry().metrics.snapshot(engine.active_flows()),
             "capture": runtime.capture_state(),
             "enforcement": runtime.enforcement_state(),
+            "wireguard": runtime
+                .wireguard
+                .snapshot(&config.wireguard, false),
+            "integrations": {
+                "pihole": {
+                    "health": runtime.integrations.health(),
+                    "snapshot_available": runtime.integrations.snapshot().is_some(),
+                }
+            },
             "capabilities": capabilities,
             "interfaces": interfaces,
             "doctor": checks,
@@ -216,11 +232,28 @@ async fn diagnostics_bundle(State(state): State<ApiState>) -> Result<Json<Value>
 async fn capture_endpoint(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
     let config = runtime.engine.config();
+    let wg = &config.wireguard;
+    let active_wg_interface = runtime.wireguard.active_interface();
+    let capture_state = runtime.capture_state();
+    let wg_capture_active =
+        active_wg_interface.is_some() && wg.capture_traffic && capture_state.running;
+    let effective_interface = if active_wg_interface.is_some() && wg.capture_traffic {
+        active_wg_interface.clone()
+    } else {
+        Some(config.capture.interface.clone())
+    };
     Ok(Json(json!({
-        "state": runtime.capture_state(),
+        "state": capture_state,
         "config": config.capture,
         "backend": runtime.engine.backend(),
         "interfaces": diagnostics::interfaces(),
+        "wireguard": {
+            "enabled": wg.enabled,
+            "running": runtime.wireguard.is_running(),
+            "capture_traffic": wg.capture_traffic,
+            "interface": effective_interface,
+            "capture_active": wg_capture_active,
+        },
     })))
 }
 

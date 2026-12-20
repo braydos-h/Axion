@@ -8,6 +8,7 @@
   import { toasts } from '../lib/toasts.svelte';
   import Drawer from '../lib/Drawer.svelte';
   import EmptyState from '../lib/EmptyState.svelte';
+  import { correlationLabel, correlationTone } from '../lib/integrations';
   import type { DetectionEvent, ListResponse } from '../lib/types';
   import {
     actionTone,
@@ -238,13 +239,13 @@
   <div class="table-wrap">
     <table class="data">
       <thead>
-        <tr><th>Time</th><th>Flow</th><th>Findings</th><th>Evidence</th><th>Confidence</th><th>Action</th><th>Rule</th></tr>
+        <tr><th>Time</th><th>Flow</th><th>Findings</th><th>DNS correlation</th><th>Evidence</th><th>Confidence</th><th>Action</th><th>Rule</th></tr>
       </thead>
       <tbody>
         {#if loading && !response}
-          {#each Array(5) as _}<tr>{#each Array(7) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>{/each}
+          {#each Array(5) as _}<tr>{#each Array(8) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>{/each}
         {:else if items.length === 0}
-          <tr><td colspan="7" class="empty-row">
+          <tr><td colspan="8" class="empty-row">
             <EmptyState
               title={total === 0 ? 'No detections yet' : 'No detections match these filters'}
               message={total === 0 ? 'Detections appear when the classifier scores a flow or a rule logs a decision. The Demo Lab is the fastest way to see this populate.' : 'Clear a filter or widen the confidence threshold.'}
@@ -268,6 +269,15 @@
               <td>
                 {#each event.protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}
                 {#each event.categories.slice(0, 2) as category}<span class="pill heuristic">{category}</span>{/each}
+              </td>
+              <td style="max-width: 170px">
+                {#if event.dns_correlations && event.dns_correlations.length > 0}
+                  {@const correlation = event.dns_correlations[0]}
+                  <div class="small truncate strong" title={correlation.evidence.join(' · ')}>{correlation.domain}</div>
+                  <span class="badge {correlationTone(correlation.association)}">{correlation.association}</span>
+                {:else}
+                  <span class="muted small">—</span>
+                {/if}
               </td>
               <td style="max-width: 320px"><div class="truncate" title={event.evidence.join(' · ')}>{event.evidence[0] ?? '—'}</div></td>
               <td class="num">{percent(event.confidence)}</td>
@@ -306,6 +316,37 @@
           <div class="notice"><span class="mono small">›</span><span>{item}</span></div>
         {/each}
       </div>
+
+      {#if selected.dns_correlations && selected.dns_correlations.length > 0}
+        <div class="section-title">Pi-hole DNS correlation evidence</div>
+        <div class="notice info small">
+          <span>Correlation is supporting evidence only and never triggers automatic traffic blocking or changes this decision.</span>
+        </div>
+        <div class="stack tight mt-8">
+          {#each selected.dns_correlations as item (`${item.flow_id}-${item.domain}`)}
+            <div class="card">
+              <div class="row wrap between">
+                <div class="row wrap">
+                  <span class="strong">{item.domain}</span>
+                  <span class="badge {correlationTone(item.association)}">{correlationLabel(item.association)}</span>
+                  {#if item.simulated}<span class="badge demo">DEMO DATA</span>{/if}
+                  {#if item.pihole_blocked}<span class="pill drop">{item.pihole_status}</span>{/if}
+                </div>
+                <span class="mono small">confidence {percent(item.confidence, 1)}</span>
+              </div>
+              <div class="small muted mt-8">{item.client_ip} · Pi-hole query {item.query_id !== null ? `#${item.query_id}` : 'record'} at {formatTime(item.dns_timestamp_ms)}{#if item.resolved_ips.length} · resolved {item.resolved_ips.join(', ')}{/if}</div>
+              <ul class="stack tight small mt-8">
+                {#each item.evidence as line}<li>› {line}</li>{/each}
+              </ul>
+              {#if item.caveats.length > 0}
+                <ul class="stack tight small muted mt-8">
+                  {#each item.caveats as line}<li>⚠ {line}</li>{/each}
+                </ul>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
 
       <div class="section-title">Decision</div>
       <div class="card">

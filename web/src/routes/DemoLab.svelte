@@ -13,7 +13,10 @@
   import { router } from '../lib/router.svelte';
   import { toasts } from '../lib/toasts.svelte';
   import TrafficChart from '../lib/TrafficChart.svelte';
+  import DnsChart from '../lib/DnsChart.svelte';
+  import BarList from '../lib/BarList.svelte';
   import EmptyState from '../lib/EmptyState.svelte';
+  import { correlationLabel, correlationTone, formatBlockedPercent } from '../lib/integrations';
   import type {
     DemoIsolation,
     DemoScenario,
@@ -261,7 +264,7 @@
     <div class="panel-head">
       <div>
         <h3>Choose a demonstration</h3>
-        <div class="sub">Seven scenarios share the same real analysis pipeline. Pick one, then start playback.</div>
+        <div class="sub">{scenarios.length} scenarios share the same real analysis pipeline. Pick one, then start playback.</div>
       </div>
       <span class="muted small">{activeSessions}/{maxSessions} active slots · {playingCount} playing</span>
     </div>
@@ -403,6 +406,112 @@
         <div class="kpi-card"><div class="kpi-label">Simulated drops</div><div class="kpi-value">{viewedSession.simulated_drops}</div><div class="kpi-sub">never enforced</div></div>
         <div class="kpi-card"><div class="kpi-label">Progress</div><div class="kpi-value">{percent(viewedSession.progress)}</div><div class="kpi-sub">deterministic timeline</div></div>
       </div>
+
+      {#if detail?.pihole}
+        <section class="panel mt-16">
+          <div class="panel-head">
+            <div>
+              <h3>Simulated Pi-hole DNS integration</h3>
+              <div class="sub">{detail.pihole.label}</div>
+            </div>
+            <span class="badge demo">DEMO DATA · SIMULATED</span>
+          </div>
+          <div class="panel-body stack">
+            <div class="notice warn small">
+              <TriangleAlert size={14} />
+              <span>{detail.pihole.note} No Pi-hole installation, network call or credential is used, and simulated correlation never triggers blocking.</span>
+            </div>
+            <div class="kpi-row">
+              <div class="kpi-card">
+                <div class="kpi-label">Simulated DNS queries</div>
+                <div class="kpi-value">{formatNumber(detail.pihole.snapshot.total_queries)}</div>
+                <div class="kpi-sub">{formatNumber(detail.pihole.snapshot.total_queries - detail.pihole.snapshot.blocked_queries)} allowed</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Simulated blocked</div>
+                <div class="kpi-value">{formatBlockedPercent(detail.pihole.snapshot.percent_blocked)}</div>
+                <div class="kpi-sub">{formatNumber(detail.pihole.snapshot.blocked_queries)} blocked in demo data</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Simulated active clients</div>
+                <div class="kpi-value">{formatNumber(detail.pihole.snapshot.active_clients)}</div>
+                <div class="kpi-sub">not real DNS clients</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Correlations</div>
+                <div class="kpi-value">{formatNumber(detail.dns_correlations?.length ?? 0)}</div>
+                <div class="kpi-sub">evidence only · no blocking</div>
+              </div>
+            </div>
+            <div class="grid two">
+              <div>
+                <div class="section-title" style="margin-top: 0">Simulated query history</div>
+                <DnsChart points={detail.pihole.snapshot.history ?? []} label="Simulated Pi-hole DNS query history (DEMO DATA)" height={200} />
+              </div>
+              <div class="grid two">
+                <div>
+                  <div class="section-title" style="margin-top: 0">Top queried (simulated)</div>
+                  <BarList items={(detail.pihole.snapshot.top_domains ?? []).map((item) => ({ label: item.name, value: item.count }))} empty="No simulated domains." />
+                </div>
+                <div>
+                  <div class="section-title" style="margin-top: 0">Top blocked (simulated)</div>
+                  <BarList items={(detail.pihole.snapshot.top_blocked_domains ?? []).map((item) => ({ label: item.name, value: item.count, color: 'var(--chart-5)' }))} empty="No simulated blocked domains." />
+                </div>
+              </div>
+            </div>
+            <div class="grid two">
+              <div>
+                <div class="section-title" style="margin-top: 0">Simulated query log</div>
+                <div class="table-wrap">
+                  <table class="data">
+                    <thead><tr><th>Time</th><th>Domain</th><th>Client</th><th>Status</th></tr></thead>
+                    <tbody>
+                      {#each detail.pihole.queries as query}
+                        <tr>
+                          <td class="mono muted small nowrap">{formatTime(query.time_ms)}</td>
+                          <td class="small strong">{query.domain}</td>
+                          <td class="mono small">{query.client_ip}</td>
+                          <td><span class="pill {query.blocked ? 'drop' : 'allow'}">{query.status}</span></td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div>
+                <div class="section-title" style="margin-top: 0">Simulated DNS → flow correlation</div>
+                {#if (detail.dns_correlations ?? []).length === 0}
+                  <p class="muted small">Playback has not produced a correlatable flow yet. The correlation appears once the DNS answer and TLS flow frames are processed.</p>
+                {:else}
+                  <div class="stack tight">
+                    {#each detail.dns_correlations ?? [] as item (`${item.flow_id}-${item.domain}`)}
+                      <div class="card">
+                        <div class="row wrap between">
+                          <div class="row wrap">
+                            <span class="strong">{item.domain}</span>
+                            <span class="badge {correlationTone(item.association)}">{correlationLabel(item.association)}</span>
+                            <span class="pill simulated">simulated</span>
+                          </div>
+                          <span class="mono small">{percent(item.confidence, 1)}</span>
+                        </div>
+                        <div class="small muted mt-8">Flow #{item.flow_id} · client {item.client_ip} · resolved {item.resolved_ips.join(', ') || 'not observed'}</div>
+                        <ul class="stack tight small mt-8">
+                          {#each item.evidence as line}<li>› {line}</li>{/each}
+                        </ul>
+                        {#if item.caveats.length > 0}
+                          <ul class="stack tight small muted mt-8">
+                            {#each item.caveats as line}<li>⚠ {line}</li>{/each}
+                          </ul>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            </div>
+          </div>
+        </section>
+      {/if}
 
       <div class="grid main-side mt-16">
         <section class="panel">

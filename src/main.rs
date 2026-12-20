@@ -285,6 +285,7 @@ fn run_doctor(config: Config, path: &Path, args: DoctorArgs) -> Result<()> {
             capture_running: false,
             capture_error: None,
             enforcement_running: false,
+            capture_source: None,
             config_writable: axion::runtime::config_path_is_writable(path),
             token_configured: config.api.token.is_some(),
             state_dir_writable: state_writable,
@@ -570,6 +571,11 @@ async fn run_demo(args: DemoArgs, mut config: Config) -> Result<()> {
     config.telemetry.log_detections = false;
     config.api.enabled = true;
     config.api.allow_insecure_remote = true;
+    // Demo mode never performs real external network calls. The simulated
+    // Pi-hole banner is rendered from deterministic in-memory demo data only.
+    config.integrations.pihole.enabled = false;
+    config.integrations.pihole.password = None;
+    config.wireguard.enabled = false;
     if let Some(bind) = args.bind {
         config.api.bind = bind;
     }
@@ -944,6 +950,11 @@ async fn run_inspect_serve(
     config.api.bind = bind;
     config.api.token = None;
     config.api.allow_insecure_remote = false;
+    // The offline workbench makes no outbound network calls and never touches
+    // kernel networking.
+    config.integrations.pihole.enabled = false;
+    config.integrations.pihole.password = None;
+    config.wireguard.enabled = false;
     config.validate()?;
 
     let config = Arc::new(config);

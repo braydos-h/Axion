@@ -27,12 +27,79 @@ or runtime dependencies.
 > exposes low-confidence heuristics for it and never auto-blocks on those
 > heuristics alone. See [docs/DETECTION.md](docs/DETECTION.md).
 
+## Install
+
+Requirements: Linux (x86_64 or aarch64), Rust 1.95+ and a C linker when
+building from source. Live capture also needs `CAP_NET_RAW`; inline NFQUEUE
+enforcement needs `CAP_NET_ADMIN` and nftables queue rules. The optional
+WireGuard ingress needs the kernel `wireguard` module, `ip`, `CAP_NET_ADMIN`
+(and `CAP_NET_RAW` for tunnel capture), nftables when NAT is enabled and a
+writable state directory; see [docs/WIREGUARD.md](docs/WIREGUARD.md).
+
+Build and install from a source checkout:
+
+```bash
+git clone https://github.com/braydos-h/Axion.git
+cd Axion
+sudo ./install.sh
+```
+
+Or install from a release archive (`axion-vX.Y.Z-linux-x86_64.tar.gz` or
+`-aarch64` from [Releases](https://github.com/braydos-h/Axion/releases)):
+
+```bash
+mkdir axion-vX.Y.Z && tar -xzf axion-vX.Y.Z-linux-x86_64.tar.gz -C axion-vX.Y.Z
+cd axion-vX.Y.Z
+sudo ./install.sh
+```
+
+`install.sh` builds the release binary when run from a source checkout (or
+uses the prebuilt binary in an archive), then installs:
+
+| Path | Contents |
+|---|---|
+| `/usr/local/bin/axion` | release binary |
+| `/etc/axion/axion.toml` | sample config, kept if it already exists (`--force-config` backs up and replaces it) |
+| `/etc/systemd/system/axion.service` | hardened systemd unit, enabled at boot in monitor mode |
+| `/usr/local/share/man/man1/axion.1` | man page |
+
+It also creates the `axion` system user/group and reloads systemd. Edit
+`/etc/axion/axion.toml` for your capture interface (`[capture] interface`) and
+optional console token (`[api] token`), then start the service:
+
+```bash
+sudo systemctl start axion     # omit if you installed with --start
+sudo systemctl status axion
+# Open http://127.0.0.1:8787/ — read-only without api.token
+```
+
+The installer enables the service at boot but leaves it stopped on a fresh
+install unless you pass `--start`. An already running service is restarted to
+pick up the new binary (`--no-start` skips that). `./install.sh --help` lists
+all options (`--prefix`, `--binary`, `--no-systemd`, `--no-start`, `--destdir`
+for staging, `--uninstall`, ...). Inline enforcement is opt-in: install
+NFQUEUE rules first with `sudo scripts/install-nfqueue.sh fail-open 0` — see
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 ## Highlights
 
 - **Operator console** — self-hosted Svelte 5 UI embedded in the binary:
   Overview, Flows with Decision Trace, Detections triage, Policy Studio with
-  lint/simulation/diff/atomic apply, Capture & Enforcement, PCAP Lab, Alerts,
-  System (config/logs/audit/backups/diagnostics), Demo Lab and Reference.
+  lint/simulation/diff/atomic apply, Capture & Enforcement, WireGuard,
+  Integrations, PCAP Lab, Alerts, System (config/logs/audit/backups/
+  diagnostics), Demo Lab and Reference.
+- **Optional Pi-hole v6 integration** — read-only external DNS visibility
+  (totals, blocked percentage, top queried/blocked domains, active clients,
+  query history/types, upstream stats, version) with bounded asynchronous
+  polling, timeouts/backoff, session renewal and DNS-to-flow correlation
+  evidence (`confirmed` vs `inferred`). Completely optional; failures never
+  affect packet processing or enforcement, and correlation never triggers
+  automatic blocking. See [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
+- **Built-in WireGuard ingress** — optional kernel WireGuard server managed
+  from the console/API: generate client configs, manage peers, start/stop the
+  tunnel, and inspect decrypted client traffic with the same DPI pipeline
+  (optional nftables NAT for client Internet access). Private keys stay in the
+  owner-only state directory. See [docs/WIREGUARD.md](docs/WIREGUARD.md).
 - **Control plane** — atomic validated TOML writes with backups, rule CRUD,
   non-mutating policy simulation, capture/NFQUEUE supervision, bounded PCAP
   analysis jobs, redacted diagnostics bundle, audit trail, alert inbox and
@@ -48,7 +115,9 @@ or runtime dependencies.
   VLESS/Trojan, with confidence scoring, evidence and explicit limitations.
 - **Safe inline enforcement** — NFQUEUE with batched verdicts, fail-open
   kernel flag, dry-run, runtime monitor/enforce switching, emergency disarm,
-  management bypasses, and no firewall modification by Axion itself.
+  management bypasses, and no modification of your existing firewall rules
+  by Axion itself (optional WireGuard NAT manages only its own dedicated
+  table).
 - **Production packaging** — single static-ish Linux binary, systemd unit with
   capability bounding and persistent state directory, x86_64/aarch64 release
   archives with checksums, smoke tests and CI.
@@ -128,8 +197,8 @@ axion config check                                # validate config + rules
 
 `--config FILE`, `--verbose/-v` and `--state-dir DIR` are global options;
 `AXION_CONFIG`, `AXION_API_TOKEN`, `AXION_API_BIND`, `AXION_INTERFACE`,
-`AXION_STATE_DIR` and `RUST_LOG` are also honoured. See
-[.env.example](.env.example).
+`AXION_PIHOLE_PASSWORD`, `AXION_STATE_DIR` and `RUST_LOG` are also honoured.
+See [.env.example](.env.example).
 
 ## Operator console
 
@@ -160,6 +229,10 @@ Key workflows:
 - **Investigate captures.** PCAP Lab replays uploads or embedded samples in an
   isolated monitor-only engine; `inspect --serve` gives a zero-privilege local
   workbench.
+- **Bring traffic in.** The WireGuard page (Control → WireGuard) starts an
+  optional kernel WireGuard server, generates downloadable client configs and
+  points passive capture at the tunnel so decrypted client traffic is
+  inspected like any other interface.
 
 ## Live Demos
 
@@ -186,6 +259,7 @@ cargo build --release
 | 5 | DNS and HTTP Inspection | DNS question plus HTTP method/host/target surfaced through real monitor rules. |
 | 6 | Traffic Enforcement | ALLOW, MONITOR, LOG and DROP rule evaluation with the real matched rule; drops are simulated. |
 | 7 | Mixed Traffic Simulation | All fixture families interleaved, including out-of-order IPv4 fragments, with live charts, protocol distribution, flows and events. |
+| 8 | Pi-hole DNS Correlation | Simulated, clearly labelled Pi-hole v6-format DNS analytics correlated with a replayed DNS answer and TLS flow (`confirmed` observation). No Pi-hole installation or network call required. |
 
 Every chart point is a sampled counter from the demo engine; there are no
 hardcoded measurements or fabricated detections. Demo engines are private,
@@ -236,7 +310,36 @@ See [config/axion.example.toml](config/axion.example.toml),
 [firewall]     # queue number, max length, fail-open, bypasses
 [detection]    # parser/heuristic toggles
 [policy]       # default action, allow/block overrides
+[integrations.pihole]  # optional read-only DNS integration (disabled by default)
+[wireguard]    # optional WireGuard ingress feeding the DPI pipeline (disabled by default)
 [[rules]]      # name, priority, action, match, log
+```
+
+Optional Pi-hole integration configuration (see
+[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)):
+
+```toml
+[integrations.pihole]
+enabled = false
+url = "https://pihole.example.local"
+poll_interval_seconds = 10
+request_timeout_seconds = 5
+max_cached_queries = 10000
+# Prefer AXION_PIHOLE_PASSWORD in the environment over storing a password here.
+```
+
+Optional WireGuard ingress configuration (see
+[docs/WIREGUARD.md](docs/WIREGUARD.md)):
+
+```toml
+[wireguard]
+enabled = false
+interface = "axion-wg"
+address = "10.66.0.1/24"
+listen_port = 51820
+endpoint_host = ""          # public hostname/IP clients dial
+nat = true                  # inet axion_wireguard forwarding + masquerade
+capture_traffic = true      # point passive capture at the tunnel
 ```
 
 Rule actions: `allow`, `drop`, `reject`, `log`, `monitor`. Matching supports
@@ -389,12 +492,19 @@ includes no invented line-rate results.
 - Policy hot-reload replaces policy/rule settings from the config file; capture,
   API bind, telemetry and engine limit changes require a restart (reported in
   the API response and console).
-- Alert webhooks are operator-configured outbound calls; review destinations and
-  signing secrets before enabling. No automatic update or telemetry call exists.
+- Alert webhooks and the optional Pi-hole integration are the only
+  operator-configured outbound integrations; review destinations and secrets
+  before enabling. Pi-hole is read-only, disabled by default and never affects
+  packet processing/enforcement. No automatic update or telemetry call exists.
+- DNS-to-flow correlation is supporting evidence only and never triggers
+  automatic blocking; resolved IP evidence comes only from DNS answers observed
+  by Axion, not fabricated from Pi-hole query records.
 
 ## Documentation
 
 - [docs/CONSOLE.md](docs/CONSOLE.md) — console screens, auth/read-only workflow, frontend development.
+- [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) — optional Pi-hole v6 integration, configuration, correlation, security and troubleshooting.
+- [docs/WIREGUARD.md](docs/WIREGUARD.md) — optional built-in WireGuard ingress, client configs, capture, NAT and troubleshooting.
 - [docs/API.md](docs/API.md) — complete management API, auth, CSRF, errors and examples.
 - [docs/DEMOS.md](docs/DEMOS.md) — Live Demo architecture, API, security and hosting.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — modules, buffering, concurrency, control plane.

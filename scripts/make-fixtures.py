@@ -57,6 +57,18 @@ def dns_query(name: str = "www.example.com", ident: int = 0x1234) -> bytes:
     return header + qname + struct.pack("!HH", 1, 1)
 
 
+def dns_response(name: str = "www.example.com", address: str = "198.51.100.20",
+                 ident: int = 0x1234) -> bytes:
+    header = struct.pack("!HHHHHH", ident, 0x8180, 1, 1, 0, 0)
+    qname = b"".join(bytes([len(part)]) + part.encode() for part in name.split(".")) + b"\0"
+    question = qname + struct.pack("!HH", 1, 1)
+    answer = (
+        b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 300, 4)
+        + bytes(map(int, address.split(".")))
+    )
+    return header + question + answer
+
+
 def tls_client_hello(sni: str = "www.example.com") -> bytes:
     session_id = bytes([0x22]) * 32
     ciphers = [0x1301, 0x1302, 0x1303, 0xC02B, 0xC02F]
@@ -175,6 +187,14 @@ def main() -> None:
     dns = dns_query()
     dns_frame = ethernet(udp("192.0.2.10", "198.51.100.53", 53000, 53, dns))
     write_pcap(os.path.join(FIXTURES, "benign_dns.pcap"), [dns_frame])
+
+    dns_r = dns_response("www.example.com", "198.51.100.20", ident=0x2222)
+    dns_resp_frames = [
+        ethernet(udp("192.0.2.10", "198.51.100.53", 53002, 53,
+                     dns_query("www.example.com", ident=0x2222))),
+        ethernet(udp("198.51.100.53", "192.0.2.10", 53, 53002, dns_r)),
+    ]
+    write_pcap(os.path.join(FIXTURES, "dns_response.pcap"), dns_resp_frames)
 
     # IPv4 fragmentation: split the complete UDP datagram at a multiple of 8.
     l4 = struct.pack("!HHHH", 53001, 53, 8 + len(dns), 0) + dns

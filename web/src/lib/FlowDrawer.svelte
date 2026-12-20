@@ -4,6 +4,7 @@
   import { apiFetch } from './session.svelte';
   import { toasts } from './toasts.svelte';
   import { router } from './router.svelte';
+  import { correlationLabel, correlationTone } from './integrations';
   import type { FlowDetail } from './types';
   import {
     actionTone,
@@ -39,6 +40,7 @@
   const flow = $derived(detail?.flow);
   const trace = $derived(detail?.trace);
   const decision = $derived(trace?.decision);
+  const correlations = $derived(detail?.dns_correlations ?? flow?.dns_correlations ?? []);
   const clientShare = $derived(
     flow && flow.total_bytes > 0 ? flow.client_bytes / flow.total_bytes : 0,
   );
@@ -168,6 +170,48 @@
       <div class="stack tight">
         {#each flow.evidence as item}
           <div class="notice"><span class="mono small">›</span><span>{item}</span></div>
+        {/each}
+      </div>
+    {/if}
+
+    {#if correlations.length > 0}
+      <div class="section-title">DNS correlation evidence</div>
+      <div class="notice info small">
+        <span>{detail.dns_correlation_note || 'DNS correlation is supporting evidence only and never triggers automatic traffic blocking.'}</span>
+      </div>
+      <div class="stack tight mt-8">
+        {#each correlations as item (`${item.flow_id}-${item.domain}`)}
+          <div class="card">
+            <div class="row wrap between">
+              <div class="row wrap">
+                <span class="strong">{item.domain}</span>
+                <span class="badge {correlationTone(item.association)}">{correlationLabel(item.association)}</span>
+                {#if item.simulated}<span class="badge demo">DEMO DATA</span>{/if}
+                {#if item.pihole_blocked}<span class="pill drop">{item.pihole_status}</span>{/if}
+              </div>
+              <span class="mono small">confidence {percent(item.confidence, 1)}</span>
+            </div>
+            <dl class="kv mt-8">
+              <dt>Pi-hole query</dt>
+              <dd class="mono small">{item.query_id !== null ? `#${item.query_id}` : 'record'} · {formatDateTime(item.dns_timestamp_ms)} · {item.pihole_status ?? 'unknown status'}</dd>
+              <dt>Flow timing</dt>
+              <dd class="mono small">started {formatDateTime(item.flow_started_ms)} (Δ {formatDurationMs(Math.abs(item.time_delta_ms))} after query)</dd>
+              <dt>Client / resolved IPs</dt>
+              <dd class="mono small">{item.client_ip}{#if item.resolved_ips.length} → {item.resolved_ips.join(', ')}{:else} · no resolved IP from Pi-hole API{/if}</dd>
+              <dt>Flow context</dt>
+              <dd class="small">{item.detected_protocols.join(', ') || item.protocol} · action {item.flow_action}{#if item.matched_rule} · {item.matched_rule}{/if}{#if item.sni} · SNI {item.sni}{/if}</dd>
+            </dl>
+            <div class="section-title" style="margin-top: 12px">Evidence</div>
+            <ul class="stack tight small">
+              {#each item.evidence as line}<li>› {line}</li>{/each}
+            </ul>
+            {#if item.caveats.length > 0}
+              <div class="section-title" style="margin-top: 12px">Caveats and ambiguity</div>
+              <ul class="stack tight small muted">
+                {#each item.caveats as line}<li>⚠ {line}</li>{/each}
+              </ul>
+            {/if}
+          </div>
         {/each}
       </div>
     {/if}

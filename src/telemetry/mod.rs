@@ -36,6 +36,10 @@ pub struct DetectionEvent {
     pub mode: String,
     pub sni: Option<String>,
     pub dns_names: Vec<String>,
+    /// Optional DNS correlation evidence attached by the read-only API layer.
+    /// Never populated by the packet hot path and never used for enforcement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns_correlations: Vec<crate::integrations::correlation::FlowDnsCorrelation>,
 }
 
 #[derive(Debug, Default)]
@@ -418,6 +422,7 @@ mod tests {
                 mode: "monitor".into(),
                 sni: None,
                 dns_names: vec![],
+                dns_correlations: vec![],
             });
         }
         assert_eq!(log.len(), 16);

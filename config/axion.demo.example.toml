@@ -35,6 +35,20 @@ bind = "127.0.0.1:8787"
 allow_insecure_remote = true
 request_body_limit = 65536
 
+# Demo mode uses a deterministic in-memory simulated Pi-hole scenario. Real
+# external integrations are force-disabled by `axion demo`; no network calls.
+[integrations.pihole]
+enabled = false
+url = "https://pihole.example.local"
+poll_interval_seconds = 10
+request_timeout_seconds = 5
+max_cached_queries = 10000
+
+# WireGuard ingress is force-disabled by `axion demo`; the section is shown for
+# schema completeness only.
+[wireguard]
+enabled = false
+
 [telemetry]
 sample_interval_ms = 1000
 history_seconds = 120

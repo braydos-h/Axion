@@ -1,0 +1,32 @@
+{
+  "purpose": "Offline design and test example from the GitHub Releases API. Refresh before using for current downloads.",
+  "asOf": "2026-12-19",
+  "release": {
+    "tag_name": "v1.0.0",
+    "name": "Axion v1.0.0",
+    "published_at": "2026-12-18T02:22:36Z",
+    "html_url": "https://github.com/braydos-h/Axion/releases/tag/v1.0.0",
+    "prerelease": false,
+    "draft": false,
+    "assets": [
+      {
+        "name": "axion-v1.0.0-linux-aarch64.tar.gz",
+        "size": 4225869,
+        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v1.0.0/axion-v1.0.0-linux-aarch64.tar.gz",
+        "digest": "sha256:f08d28f6d41286a5539f3fd747948d8eeef8015468fd5f76ed09c6ea6b3a74b6"
+      },
+      {
+        "name": "axion-v1.0.0-linux-x86_64.tar.gz",
+        "size": 4440959,
+        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v1.0.0/axion-v1.0.0-linux-x86_64.tar.gz",
+        "digest": "sha256:9c0599c3b5a416571653abeecde1bb83d557d57fb733b256e39ed44c4f04c3e9"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 199,
+        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v1.0.0/SHA256SUMS",
+        "digest": "sha256:b21c6dfaf77f2ae9e0c55222e6900ee3e3e71c365d3b9f4b21eba4adb6dd1d30"
+      }
+    ]
+  }
+}

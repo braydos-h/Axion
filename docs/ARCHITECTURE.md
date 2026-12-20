@@ -38,6 +38,13 @@ src/
 ├── runtime.rs              control plane: capture/NFQUEUE supervisors, config
 │                           apply/restore/backups, policy/hit snapshots
 ├── alerts.rs               bounded alert worker, inbox persistence, webhooks
+├── integrations/           optional external integrations framework
+│   ├── mod.rs              manager, bounded worker, health, backoff, URL validation
+│   ├── pihole.rs           read-only Pi-hole v6 connector (ureq/rustls, sessions)
+│   └── correlation.rs      bounded DNS-to-flow correlation (evidence/caveats)
+├── wireguard/              optional built-in WireGuard ingress
+│   ├── mod.rs              manager, persisted keys/peers, start/stop, NAT, config render
+│   └── netlink.rs          kernel WireGuard generic-netlink client (no wg dependency)
 ├── audit.rs                bounded + append-only audit trail
 ├── diagnostics.rs          interface discovery, capabilities, doctor checks
 ├── logbuf.rs               bounded structured log ring + tracing layer
@@ -54,6 +61,9 @@ src/
     ├── pcap.rs             PCAP Lab upload/sample/job lifecycle
     ├── system.rs           doctor, logs, audit, diagnostics, capture/queue ctl
     ├── alerts.rs           alert config, inbox, ack, test delivery
+    ├── integrations.rs     integrations/Pi-hole health, stats, queries,
+    │                       correlations, config, test and refresh
+    ├── wireguard.rs        WireGuard status/config/start/stop/restart and peers
     └── web/                committed Vite/Svelte build (rust-embed)
 ```
 
@@ -77,7 +87,12 @@ needs Node.js.
                        ┌───────────────▼───────────────┐
  Runtime supervisors ─►│ axum API + SSE + embedded     │◄─► single-operator auth
  (capture, NFQUEUE,    │ Svelte console                │    (token/cookie + CSRF)
-  config, audit, jobs) └───────────────────────────────┘
+  config, audit, jobs) └───────────────┬───────────────┘
+                                       │ read snapshots / on-demand correlation
+                       ┌───────────────▼───────────────┐
+                       │ IntegrationManager + worker   │──► Pi-hole v6 read-only API (optional)
+                       │ (bounded cache/health/backoff)│    isolated from packet path
+                       └───────────────────────────────┘
 ```
 
 - **Hot path:** capture worker threads / one NFQUEUE verdict loop call into
@@ -90,8 +105,81 @@ needs Node.js.
   CSRF headers; scripts use bearer headers.
 - **State directory:** owner-only `0700` directory (default
   `$XDG_STATE_HOME/axion`, `~/.local/state/axion` or `/var/lib/axion`) stores
-  `audit.jsonl`, `alerts-state.json`, `backups/` and `pcap-jobs/` temporary
-  uploads. If unavailable, the runtime degrades to memory-only and reports it.
+  `audit.jsonl`, `alerts-state.json`, `backups/`, `pcap-jobs/` temporary
+  uploads and, when WireGuard is used, the owner-only `wireguard.json` key/peer
+  state. If unavailable, the runtime degrades to memory-only and reports it
+  (WireGuard refuses to start because it cannot persist keys).
+
+## Integrations framework
+
+External integrations are optional and live entirely outside the packet hot
+path. `IntegrationManager` owns a bounded worker thread (one per enabled
+integration; currently Pi-hole) and an `RwLock`-protected health/snapshot/cache
+state. The worker performs blocking HTTP calls with bounded timeouts while
+packet workers never wait on a lock held during I/O. `Runtime` owns the manager,
+reconfigures it atomically on validated config apply and stops it on shutdown.
+`axion inspect` and `axion demo` force real integrations disabled, so offline
+workbenches and demos never make outbound calls.
+
+Adding an integration means adding a connector module plus its snapshot/health
+types and API routes; core packet parsing, flow tracking, rules and enforcement
+remain unchanged. Future integrations can share the health/backoff/config
+patterns without changing the engine.
+
+The Pi-hole connector (`integrations/pihole.rs`) speaks the Pi-hole v6 REST API:
+`POST /api/auth` for optional session login, then read-only `GET` requests for
+summary, top domains/clients, query types, upstreams, history, queries,
+version and blocking state. TLS verification is always on (rustls + webpki
+roots), redirects are rejected, URLs are validated (no embedded credentials,
+query/fragment or traversal), responses are capped at 2 MiB, and external JSON
+is validated/normalized into bounded structs. Sessions renew before expiry and
+retry once on `401`. Failures retain the last good snapshot as `stale` and
+exponential backoff caps at 300 s; recovery timestamps/counters are recorded.
+
+DNS-to-flow correlation (`integrations/correlation.rs`) is computed on demand
+with bounded input/output (2,000 recent flows, 2,000 queries, 500 results). It
+combines cached Pi-hole queries with Axion-observed DNS A/AAAA answers (from
+the existing DNS parser, now retaining `dns_answer_ips` separately) and flow
+metadata (client/server, SNI/HTTP host, protocols, confidence, action/rule).
+Associations are `confirmed` only when a wire-observed DNS answer matches the
+flow destination and client plus the Pi-hole query client; otherwise they are
+`inferred` with decaying confidence and caveats for caching/TTL, shared IPs,
+NAT, blocked queries and incomplete observations. Correlation is display/API
+evidence only and is never part of `RuleContext` or verdict evaluation.
+
+## WireGuard ingress
+
+The optional WireGuard ingress (`src/wireguard/`) turns Axion into a VPN
+concentrator whose decrypted traffic feeds the ordinary DPI pipeline.
+
+- `netlink.rs` is a minimal generic-netlink client for the kernel WireGuard
+  family (`WG_CMD_GET_DEVICE`/`SET_DEVICE`): it encodes device/peer/allowed-IP
+  attributes, pushes private keys, listen port, peers and allowed IPs, and
+  parses peer handshake/endpoint/rx/tx statistics. No `wg`/`wg-quick` binary or
+  C library is involved. Interface creation, address/MTU/up and route-state
+  changes use `ip`; NAT and forwarding use `nft` plus
+  `/proc/sys/net/ipv4/ip_forward`.
+- `WireGuardManager` owns persisted state (server key, peer records) in
+  `$state_dir/wireguard.json` (mode `0600`, atomic private write), an
+  `RwLock`/`Mutex` runtime state (running, interface, active config, NAT,
+  ownership) and serializes kernel changes. Private keys are only exposed
+  through `client_config()` for a specific peer; `WireGuardSnapshot`/`PeerView`
+  contain public keys and stats only.
+- `Runtime` owns `Arc<WireGuardManager>`, starts it during `start_initial` when
+  `wireguard.enabled`, and in passive mode redirects capture to the tunnel
+  interface (`capture_config_for_wireguard`): interface override, `pcap_file`
+  cleared, `none` backend promoted to `auto`. AF_PACKET detects the
+  ARPHRD_NONE/RAWIP tunnel link type and reads raw IP; libpcap maps DLT_RAW to
+  the existing raw-IP parser. Inline NFQUEUE mode keeps its own packet path.
+- Start/stop are transactional: failures roll back the interface, NAT table and
+  IPv4 forwarding change; stopping restores the configured capture interface.
+  An adopted pre-existing WireGuard interface is left in place (Axion does
+  not restore its previous configuration); an Axion-created one is deleted.
+- Config apply/SIGHUP validates the WireGuard section (including against
+  persisted peers) and reports interface-level changes as `restart_required`
+  instead of silently half-applying them.
+- `axion inspect`, `inspect --serve` and `axion demo` force WireGuard disabled.
+  See [WIREGUARD.md](WIREGUARD.md).
 
 ## Packet flow
 
@@ -215,6 +303,7 @@ and the `/api/v1/*` control plane) are rejected. See [DEMOS.md](DEMOS.md).
 | Alert inbox / deliveries | 500 / 200 records, queues 256 / 64 |
 | PCAP jobs / uploads | 20 retained, 2 running, ≤64 MiB each, 1 h TTL |
 | Diagnostics bundle | bounded config/log/audit/doctor snapshot |
+| Pi-hole integration | one worker, ≤2 MiB response, cache `max_cached_queries` (default 10,000, max 100,000), ≤1,440 history points, ≤50 top items, ≤64 upstreams/query types, ≤2,000 query page/correlation scan, ≤500 correlation results |
 
 A capture queue overflow drops frames and increments `capture_drops`; it never
 grows unbounded. Flow eviction and fragment expiry run on the telemetry
@@ -252,11 +341,24 @@ engine with `Engine::new_with_classifier`. This is a compile-time trait, not a
 dynamic plugin system. Detectors return findings/evidence; scoring, event gating
 and policy remain centralised.
 
+## Integration non-goals and limits
+
+- Pi-hole is read-only: Axion never modifies blocklists, DNS settings or host
+  firewall rules for the integration and never depends on Pi-hole for packet
+  processing.
+- Pi-hole v6 query records do not expose resolved destination IPs; confirmed
+  correlation requires a DNS answer observed by Axion itself.
+- DNS correlation is supporting evidence and never triggers automatic blocking.
+- Demo simulated Pi-hole data is deterministic, labelled `simulated: true` /
+  `demo_simulated` and never presented as real telemetry.
+
 ## Deliberate non-goals
 
 - No Xray/REALITY code, binaries, configs or subprocesses.
-- No claim to decrypt ordinary TLS, ECH, IPsec, WireGuard, Shadowsocks, or
-  post-Initial QUIC.
+- No claim to decrypt ordinary TLS, ECH, IPsec, third-party WireGuard,
+  Shadowsocks, or post-Initial QUIC. The built-in WireGuard ingress only
+  exposes traffic from clients that terminate on Axion's own configured
+  server; WireGuard observed on a physical link stays opaque.
 - No predefined “block all proxies” magic rule: direct plaintext proxy evidence
   can auto-block, while mimicry categories require explicit operator policy.
 - No built-in TLS termination or multi-user RBAC; Axion is a single-operator

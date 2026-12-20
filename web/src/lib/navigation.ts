@@ -6,9 +6,11 @@ import {
   FlaskConical,
   LayoutDashboard,
   Network,
+  Plug,
   Server,
   Siren,
   SlidersHorizontal,
+  Waypoints,
 } from '@lucide/svelte';
 
 export interface NavItem {
@@ -37,6 +39,8 @@ export const navGroups: NavGroup[] = [
     items: [
       { id: 'policies', label: 'Policies', description: 'Edit, simulate, diff and apply rules', icon: SlidersHorizontal },
       { id: 'capture', label: 'Capture & Enforcement', description: 'Interfaces, queue health and the enforcement ladder', icon: Cable },
+      { id: 'integrations', label: 'Integrations', description: 'Optional Pi-hole DNS visibility and flow correlation', icon: Plug },
+      { id: 'wireguard', label: 'WireGuard', description: 'Generate WireGuard client configs and feed tunnel traffic into DPI', icon: Waypoints },
     ],
   },
   {
@@ -67,6 +71,8 @@ export const pageMeta: Record<string, { title: string; description: string }> = 
   detections: { title: 'Detections', description: 'Triage events with the evidence, confidence and rule that produced them.' },
   policies: { title: 'Policies', description: 'Build rules, simulate against observed traffic and apply atomically.' },
   capture: { title: 'Capture & Enforcement', description: 'Control the data path and move deliberately from monitor to enforcement.' },
+  integrations: { title: 'Integrations', description: 'Optional read-only Pi-hole DNS integration, analytics and flow correlation.' },
+  wireguard: { title: 'WireGuard', description: 'Client WireGuard configs, peer management and decrypted-traffic capture.' },
   pcap: { title: 'PCAP Lab', description: 'Replay a capture through an isolated monitor-only engine.' },
   alerts: { title: 'Alerts', description: 'In-app alerts and opt-in webhook delivery.' },
   system: { title: 'System', description: 'Logs, audit trail, configuration, backups and support diagnostics.' },

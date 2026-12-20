@@ -1,0 +1,308 @@
+{
+  "revision": {
+    "label": "Axion 1.2.0 source tree (main@d40fbc2 + local changes)",
+    "version": "1.2.0",
+    "ref": "main",
+    "commit": "d40fbc2",
+    "dirty": true,
+    "docsUrl": "https://github.com/braydos-h/Axion/tree/main/docs"
+  },
+  "groups": [
+    {
+      "id": "start",
+      "label": "Start and investigate",
+      "description": "Open the console, run the demo and understand what each screen is for."
+    },
+    {
+      "id": "understand",
+      "label": "Understand traffic",
+      "description": "How packets become flows, findings and policy decisions."
+    },
+    {
+      "id": "operate",
+      "label": "Operate",
+      "description": "Capabilities, deployment, security, upgrades and optional integrations."
+    },
+    {
+      "id": "integrate",
+      "label": "Integrate and contribute",
+      "description": "HTTP API, testing, the development workflow and releases."
+    },
+    {
+      "id": "release",
+      "label": "Release notes",
+      "description": "Prepared notes for the current development release."
+    }
+  ],
+  "guides": [
+    {
+      "slug": "console",
+      "file": "CONSOLE.md",
+      "title": "Operator console",
+      "navLabel": "Operator console",
+      "group": "start",
+      "order": 1,
+      "description": "The Axion 1.2 console is a self-contained Svelte 5 application compiled into the axion binary. It is served from the same listener as the management API — no Node.js…",
+      "headingCount": 19,
+      "topHeadings": [
+        "Opening the console",
+        "Screens",
+        "Keyboard shortcuts",
+        "Frontend development"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/CONSOLE.md",
+      "wordCount": 1533
+    },
+    {
+      "slug": "demos",
+      "file": "DEMOS.md",
+      "title": "Live Demos",
+      "navLabel": "Live Demos",
+      "group": "start",
+      "order": 2,
+      "description": "Axion's Live Demo mode is an isolated, deterministic packet replay laboratory. It exists so that anyone can clone the repository, run one command, open the operator…",
+      "headingCount": 12,
+      "topHeadings": [
+        "Quick start",
+        "Scenarios",
+        "Architecture",
+        "API"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DEMOS.md",
+      "wordCount": 1965
+    },
+    {
+      "slug": "architecture",
+      "file": "ARCHITECTURE.md",
+      "title": "Architecture",
+      "navLabel": "Architecture",
+      "group": "understand",
+      "order": 3,
+      "description": "Axion is a single Rust binary plus a reusable library (src/lib.rs). The hot packet path is synchronous; Tokio is used for the management API, SSE, signals, offline j…",
+      "headingCount": 15,
+      "topHeadings": [
+        "Module map",
+        "Process model",
+        "Integrations framework",
+        "WireGuard ingress"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/ARCHITECTURE.md",
+      "wordCount": 2634
+    },
+    {
+      "slug": "detection",
+      "file": "DETECTION.md",
+      "title": "Detection methodology and limitations",
+      "navLabel": "Detection methodology",
+      "group": "understand",
+      "order": 4,
+      "description": "Axion emits Findings with a protocol name, category, confidence in [0,1], and human-readable evidence. Findings are deduplicated per protocol and category scores com…",
+      "headingCount": 14,
+      "topHeadings": [
+        "TLS",
+        "QUIC Initial",
+        "HTTP/1.1, CONNECT, WebSocket",
+        "HTTP/2 and gRPC"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DETECTION.md",
+      "wordCount": 1035
+    },
+    {
+      "slug": "rules",
+      "file": "RULES.md",
+      "title": "Rule and configuration reference",
+      "navLabel": "Rules reference",
+      "group": "understand",
+      "order": 5,
+      "description": "Axion configuration is TOML. Unknown keys are rejected. axion config example prints the full sample; axion config check and axion rules validate validate without sta…",
+      "headingCount": 6,
+      "topHeadings": [
+        "Top-level",
+        "Actions",
+        "Rule schema",
+        "Precedence"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RULES.md",
+      "wordCount": 1193
+    },
+    {
+      "slug": "deployment",
+      "file": "DEPLOYMENT.md",
+      "title": "Deployment and operations",
+      "navLabel": "Deployment",
+      "group": "operate",
+      "order": 6,
+      "description": "CAPNETADMIN is powerful. Prefer a dedicated user and systemd AmbientCapabilities over file capabilities where possible. The sample unit is in packaging/axion.service.",
+      "headingCount": 18,
+      "topHeadings": [
+        "Permissions",
+        "Kernel and package prerequisites",
+        "Passive monitoring",
+        "Inline enforcement with nftables"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DEPLOYMENT.md",
+      "wordCount": 2143
+    },
+    {
+      "slug": "security",
+      "file": "SECURITY.md",
+      "title": "Security model and hardening",
+      "navLabel": "Security model",
+      "group": "operate",
+      "order": 7,
+      "description": "Axion consumes hostile packet data and exposes an optional local management API and operator console, plus an optional WireGuard ingress that terminates remote clien…",
+      "headingCount": 14,
+      "topHeadings": [
+        "Threat model",
+        "Parser and memory safety",
+        "Privilege model",
+        "Authentication and browser protections"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/SECURITY.md",
+      "wordCount": 2224
+    },
+    {
+      "slug": "upgrading",
+      "file": "UPGRADING.md",
+      "title": "Upgrading",
+      "navLabel": "Upgrading",
+      "group": "operate",
+      "order": 8,
+      "description": "Axion 1.2 adds an optional, read-only Pi-hole v6 integration, DNS-to-flow correlation, new /api/v1/integrations/ endpoints, a new Integrations console page and Demo…",
+      "headingCount": 11,
+      "topHeadings": [
+        "Upgrading to Axion 1.2",
+        "Upgrading to Axion 1.1",
+        "Upgrading to Axion 1.0"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/UPGRADING.md",
+      "wordCount": 1178
+    },
+    {
+      "slug": "integrations",
+      "file": "INTEGRATIONS.md",
+      "title": "Integrations",
+      "navLabel": "Integrations",
+      "group": "operate",
+      "order": 9,
+      "description": "Axion v1.2 introduces an optional, modular integrations framework. External integrations add visibility without becoming part of the packet-processing or enforcement…",
+      "headingCount": 12,
+      "topHeadings": [
+        "Supported Pi-hole API",
+        "Configuration",
+        "Behaviour and health states",
+        "DNS-to-flow correlation"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/INTEGRATIONS.md",
+      "wordCount": 1935
+    },
+    {
+      "slug": "wireguard",
+      "file": "WIREGUARD.md",
+      "title": "WireGuard ingress",
+      "navLabel": "WireGuard ingress",
+      "group": "operate",
+      "order": 10,
+      "description": "Axion can run an optional WireGuard server so client traffic is decrypted by Axion and inspected by the same flow tracker, DPI classifier, rule engine and console us…",
+      "headingCount": 8,
+      "topHeadings": [
+        "Prerequisites",
+        "Configuration",
+        "Console workflow",
+        "API"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/WIREGUARD.md",
+      "wordCount": 1575
+    },
+    {
+      "slug": "api",
+      "file": "API.md",
+      "title": "Management API reference",
+      "navLabel": "API reference",
+      "group": "integrate",
+      "order": 11,
+      "description": "Axion exposes a small HTTP management API and serves the embedded operator console from the same listener (default 127.0.0.1:8787). There are no CORS headers and no…",
+      "headingCount": 21,
+      "topHeadings": [
+        "Authentication and safety model",
+        "Conventions",
+        "Session endpoints",
+        "Status and query endpoints"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/API.md",
+      "wordCount": 2349
+    },
+    {
+      "slug": "testing",
+      "file": "TESTING.md",
+      "title": "Testing and measurement",
+      "navLabel": "Testing & measurement",
+      "group": "integrate",
+      "order": 12,
+      "description": "Privileged tests are ignored by default and skip if capabilities/kernel support are absent:",
+      "headingCount": 7,
+      "topHeadings": [
+        "Local/CI commands",
+        "Test layers",
+        "Integration testing with the mock Pi-hole server",
+        "Console bundle reproducibility"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/TESTING.md",
+      "wordCount": 1064
+    },
+    {
+      "slug": "development",
+      "file": "DEVELOPMENT.md",
+      "title": "Development",
+      "navLabel": "Development",
+      "group": "integrate",
+      "order": 13,
+      "description": "npm run dev starts Vite on :5173 and proxies /api to 127.0.0.1:8787. Use axion demo, axion inspect --pcap ... --serve, or an API-only axion start as the backend whil…",
+      "headingCount": 10,
+      "topHeadings": [
+        "Prerequisites",
+        "Repository layout",
+        "Common commands",
+        "Running locally"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DEVELOPMENT.md",
+      "wordCount": 783
+    },
+    {
+      "slug": "releasing",
+      "file": "RELEASING.md",
+      "title": "Releasing",
+      "navLabel": "Releasing",
+      "group": "integrate",
+      "order": 14,
+      "description": "Axion releases are cut from main with a signed/annotated-style tag matching Cargo.toml (vX.Y.Z). The release workflow verifies the tag, runs CI, builds Linux x8664 a…",
+      "headingCount": 4,
+      "topHeadings": [
+        "Version locations",
+        "Release checklist",
+        "Pre-release smoke checks worth running manually",
+        "Rollback"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RELEASING.md",
+      "wordCount": 543
+    },
+    {
+      "slug": "release-notes-v1-2-0",
+      "file": "RELEASE_NOTES_v1.2.0.md",
+      "title": "Axion v1.2.0 — Unified Network Intelligence",
+      "navLabel": "Release notes v1.2.0",
+      "group": "release",
+      "order": 15,
+      "description": "Release status: prepared, not published. No tag, push or GitHub release was created.",
+      "headingCount": 5,
+      "topHeadings": [
+        "Highlights",
+        "Configuration",
+        "API additions",
+        "Compatibility"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RELEASE_NOTES_v1.2.0.md",
+      "wordCount": 512
+    }
+  ]
+}

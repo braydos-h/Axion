@@ -387,7 +387,7 @@ fn demo_command_serves_isolated_playback_without_privileges() {
     let (status, body) = http_request(port, "GET", "/api/demo/scenarios", None, None);
     assert_eq!(status, 200);
     let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(json["scenarios"].as_array().unwrap().len(), 7);
+    assert_eq!(json["scenarios"].as_array().unwrap().len(), 8);
     assert_eq!(json["isolation"]["real_capture"], false);
 
     let (status, body) = http_request(
@@ -428,6 +428,24 @@ fn demo_command_serves_isolated_playback_without_privileges() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(completed, "demo playback did not complete");
+
+    let (status, body) = http_request(
+        port,
+        "GET",
+        "/api/v1/integrations/pihole/health",
+        None,
+        None,
+    );
+    assert_eq!(status, 200);
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["health"]["state"], "simulated");
+    assert_eq!(json["health"]["simulated"], true);
+
+    let (status, body) = http_request(port, "GET", "/api/v1/integrations/pihole/stats", None, None);
+    assert_eq!(status, 200);
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["simulated"], true);
+    assert_eq!(json["source"], "demo_simulated");
 
     let (status, _) = http_request(
         port,

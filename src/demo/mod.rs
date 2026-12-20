@@ -24,6 +24,9 @@ use tokio::task::JoinHandle;
 use crate::config::{Action, Config, MatchConfig, Mode, RuleConfig};
 use crate::engine::Engine;
 use crate::flow::{unix_ms, FlowSnapshot};
+use crate::integrations::correlation::{correlate, FlowDnsCorrelation};
+use crate::integrations::pihole::{simulated_snapshot, PiHoleQuery, PiHoleSnapshot};
+use crate::integrations::{simulated_health, PiHoleHealth};
 use crate::packet::{LinkType, PcapReader};
 use crate::rules::RuleStore;
 use crate::telemetry::{DetectionEvent, MetricsSnapshot, Telemetry};
@@ -109,6 +112,10 @@ const BENIGN_DNS: Fixture = Fixture {
     name: "benign_dns.pcap",
     data: include_bytes!("../../tests/fixtures/benign_dns.pcap"),
 };
+const DNS_RESPONSE: Fixture = Fixture {
+    name: "dns_response.pcap",
+    data: include_bytes!("../../tests/fixtures/dns_response.pcap"),
+};
 const FRAGMENTED_DNS: Fixture = Fixture {
     name: "ipv4_fragmented_dns.pcap",
     data: include_bytes!("../../tests/fixtures/ipv4_fragmented_dns.pcap"),
@@ -135,6 +142,7 @@ const FIXTURES: &[Fixture] = &[
     BENIGN_TLS_NG,
     BENIGN_HTTP,
     BENIGN_DNS,
+    DNS_RESPONSE,
     FRAGMENTED_DNS,
     SOCKS5,
     HTTP_CONNECT,
@@ -381,6 +389,37 @@ pub static SCENARIOS: &[DemoScenario] = &[
         enforcement_demo: true,
         rule_profile: RuleProfile::Mixed,
         interleave: true,
+    },
+    DemoScenario {
+        id: "pihole-correlation",
+        number: 8,
+        title: "Pi-hole DNS Correlation",
+        tagline: "Optional external DNS visibility correlated with observed flows",
+        description: "Replays a DNS answer resolving www.example.com to 198.51.100.20 and a \
+                      TLS ClientHello for the same name from the same client. A deterministic, \
+                      clearly labelled simulated Pi-hole dataset supplies DNS analytics and \
+                      query history; Axion correlates those queries with its own observed flow \
+                      and DNS answer evidence. Every simulated number carries DEMO DATA labels.",
+        fixtures: &["dns_response.pcap", "benign_tls.pcap"],
+        focus: &[
+            "Simulated Pi-hole v6-format DNS analytics (clearly labelled)",
+            "Confirmed correlation from wire DNS answer + client + flow destination",
+            "Evidence, caveats and confidence on each association",
+        ],
+        expected: &[
+            "Flow to 198.51.100.20:443 with SNI www.example.com",
+            "Wire DNS answer 198.51.100.20 observed from 192.0.2.10",
+            "Confirmed Pi-hole correlation for www.example.com; never blocks traffic",
+        ],
+        caveats: &[
+            "The Pi-hole metrics in this scenario are simulated demo data, not real telemetry.",
+            "Pi-hole v6 query records do not include resolved IP addresses; resolved IP evidence here comes from the replayed DNS answer packet.",
+            "DNS correlation is supporting evidence only and never triggers automatic blocking.",
+        ],
+        base_step_ms: 900,
+        enforcement_demo: false,
+        rule_profile: RuleProfile::Inspection,
+        interleave: false,
     },
 ];
 
@@ -728,6 +767,17 @@ pub static ISOLATION: DemoIsolation = DemoIsolation {
 };
 
 #[derive(Debug, Serialize)]
+pub struct DemoPiholeInfo {
+    pub simulated: bool,
+    pub source: &'static str,
+    pub label: &'static str,
+    pub note: &'static str,
+    pub health: PiHoleHealth,
+    pub snapshot: PiHoleSnapshot,
+    pub queries: Vec<PiHoleQuery>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct DemoSessionDetail {
     #[serde(flatten)]
     pub summary: DemoSessionSummary,
@@ -737,6 +787,10 @@ pub struct DemoSessionDetail {
     pub events: Vec<DetectionEvent>,
     pub enforcement: DemoEnforcementInfo,
     pub isolation: &'static DemoIsolation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pihole: Option<DemoPiholeInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns_correlations: Vec<FlowDnsCorrelation>,
 }
 
 impl DemoSession {
@@ -919,12 +973,48 @@ impl DemoSession {
 
     pub fn detail(&self, flow_limit: usize, event_limit: usize, now_ms: u64) -> DemoSessionDetail {
         let (summary, engine) = self.summary_parts(now_ms);
+        let base_ms = summary.created_ms;
         let metrics = engine.telemetry().metrics.snapshot(engine.active_flows());
+        let mut flows = engine.snapshot_flows(flow_limit.clamp(1, 500));
+        let mut events = engine.telemetry().events.recent(event_limit.clamp(1, 500));
+        let (pihole, correlations) = if self.scenario.id == "pihole-correlation" {
+            let (snapshot, queries) = simulated_snapshot(base_ms);
+            let health = simulated_health(&snapshot, base_ms);
+            let correlations = correlate(&queries, &flows, true);
+            for flow in &mut flows {
+                flow.dns_correlations = correlations
+                    .iter()
+                    .filter(|correlation| correlation.flow_id == flow.id)
+                    .cloned()
+                    .collect();
+            }
+            for event in &mut events {
+                event.dns_correlations = correlations
+                    .iter()
+                    .filter(|correlation| correlation.flow_id == event.flow_id)
+                    .cloned()
+                    .collect();
+            }
+            (
+                Some(DemoPiholeInfo {
+                    simulated: true,
+                    source: "demo_simulated",
+                    label: "DEMO DATA — simulated Pi-hole integration",
+                    note: "Deterministic simulated Pi-hole v6-format data replayed for demonstration. Not real telemetry, no network calls, no Pi-hole required.",
+                    health,
+                    snapshot,
+                    queries,
+                }),
+                correlations,
+            )
+        } else {
+            (None, Vec::new())
+        };
         DemoSessionDetail {
             summary,
             scenario: self.scenario,
-            flows: engine.snapshot_flows(flow_limit.clamp(1, 500)),
-            events: engine.telemetry().events.recent(event_limit.clamp(1, 500)),
+            flows,
+            events,
             metrics,
             enforcement: DemoEnforcementInfo {
                 mode: engine.mode().to_string(),
@@ -935,7 +1025,29 @@ impl DemoSession {
                        packet is dropped and no host firewall or NFQUEUE state is touched.",
             },
             isolation: &ISOLATION,
+            pihole,
+            dns_correlations: correlations,
         }
+    }
+
+    /// Deterministic simulated Pi-hole context for API/demo correlation views.
+    pub fn simulated_pihole_context(
+        &self,
+        now_ms: u64,
+    ) -> (
+        u64,
+        PiHoleHealth,
+        PiHoleSnapshot,
+        Vec<PiHoleQuery>,
+        Vec<FlowSnapshot>,
+        Vec<FlowDnsCorrelation>,
+    ) {
+        let base_ms = self.runtime.lock().created_ms;
+        let (snapshot, queries) = simulated_snapshot(base_ms);
+        let health = simulated_health(&snapshot, base_ms);
+        let flows = self.flows(2000, now_ms);
+        let correlations = correlate(&queries, &flows, true);
+        (base_ms, health, snapshot, queries, flows, correlations)
     }
 
     pub fn flows(&self, limit: usize, now_ms: u64) -> Vec<FlowSnapshot> {
@@ -1050,6 +1162,19 @@ impl DemoManager {
             .collect()
     }
 
+    pub fn latest_session(&self) -> Option<Arc<DemoSession>> {
+        let now = unix_ms();
+        {
+            let mut sessions = self.sessions.write();
+            sessions.retain(|_, session| !session.expired(now));
+        }
+        self.sessions
+            .read()
+            .values()
+            .max_by_key(|session| session.runtime.lock().created_ms)
+            .cloned()
+    }
+
     /// Advance sessions using a caller-supplied clock. Kept public so tests and
     /// embedders can drive deterministic playback without a Tokio timer.
     pub fn tick_at(&self, now_ms: u64) {
@@ -1100,7 +1225,7 @@ mod tests {
 
     #[test]
     fn every_scenario_has_embedded_packets_and_isolated_engine() {
-        assert_eq!(scenarios().len(), 7);
+        assert_eq!(scenarios().len(), 8);
         for scenario in scenarios() {
             let manager = manager(4);
             let session = manager.create(scenario.id, Some(1.0)).unwrap();
@@ -1113,6 +1238,34 @@ mod tests {
             assert!(!engine.enforcement_active());
             assert_eq!(engine.backend(), "demo-replay");
         }
+    }
+
+    #[test]
+    fn pihole_correlation_demo_is_simulated_and_confirmed() {
+        let manager = manager(4);
+        let session = manager.create("pihole-correlation", Some(1.0)).unwrap();
+        let start = unix_ms();
+        run_to_completion(&session, start);
+        let detail = session.detail(20, 20, start + 10_000);
+        let pihole = detail.pihole.expect("simulated Pi-hole info");
+        assert!(pihole.simulated);
+        assert_eq!(pihole.source, "demo_simulated");
+        assert!(pihole.label.contains("DEMO DATA"));
+        assert_eq!(pihole.snapshot.source, "demo_simulated");
+        assert!(pihole.health.simulated);
+        assert_eq!(pihole.queries.len(), 6);
+        assert!(!detail.dns_correlations.is_empty());
+        let confirmed = detail
+            .dns_correlations
+            .iter()
+            .find(|c| c.domain == "www.example.com" && c.association == "confirmed")
+            .expect("confirmed correlation for www.example.com");
+        assert_eq!(confirmed.resolved_ips, vec!["198.51.100.20"]);
+        assert!(confirmed.simulated);
+        assert!(detail
+            .flows
+            .iter()
+            .any(|flow| !flow.dns_correlations.is_empty()));
     }
 
     #[test]

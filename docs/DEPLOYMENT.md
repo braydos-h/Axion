@@ -11,6 +11,7 @@
 | NFQUEUE inline enforcement | root or `CAP_NET_ADMIN` |
 | Installing nftables rules | root or `CAP_NET_ADMIN` in the network namespace |
 | WireGuard ingress | root or `CAP_NET_ADMIN` (+ `CAP_NET_RAW` to capture tunnel traffic); `ip`; `nft` when NAT is enabled; writable state directory |
+| First-boot setup wizard | loopback access to the console; writable config directory (the packaged unit grants `ReadWritePaths=/etc/axion`) |
 | Console config/policy editing | `api.token` set + config file/directory writable by service |
 | Optional Pi-hole integration | outbound TCP to configured Pi-hole API port; no extra capability |
 
@@ -210,36 +211,44 @@ already grants `CAP_NET_RAW CAP_NET_ADMIN` and creates the state directory.
 ## Run as a service
 
 From a source checkout or an extracted release archive, `sudo ./install.sh`
-performs the steps below (build, `axion` system user/group, binary, config,
-systemd unit and man page; existing config is kept unless `--force-config`).
-Run `./install.sh --help` for options. To install manually:
+performs the steps below (build, `axion` system user/group, binary, bootstrap
+config, systemd unit and man page; existing config is kept unless
+`--force-config`). On a fresh install it starts the service so the first-boot
+setup wizard is available in the browser. Run `./install.sh --help` for options.
+To install manually:
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin axion
+sudo install -d -m 0770 -o root -g axion /etc/axion
 sudo install -m 0755 target/release/axion /usr/local/bin/axion
-sudo install -m 0644 config/axion.example.toml /etc/axion/axion.toml
+sudo install -m 0640 -o root -g axion config/axion.bootstrap.toml /etc/axion/axion.toml
 sudo install -m 0644 packaging/axion.service /etc/systemd/system/axion.service
 sudo install -m 0644 packaging/axion.1 /usr/local/share/man/man1/axion.1
 sudo systemctl daemon-reload
 sudo systemctl enable --now axion
+# Open http://127.0.0.1:8787/ and finish setup in the browser
 ```
 
-The unit starts in monitor mode. For inline, edit `ExecStart` to add
-`--mode enforce`, install queue rules first, and verify with `axion status`.
+The bootstrap config runs the console/API without capture; the wizard then
+configures the interface, management token, mode, WireGuard and Pi-hole. The
+unit starts in monitor mode. For inline, install queue rules first, then choose
+inline enforcement in the wizard (or edit `ExecStart` to add `--mode enforce`).
 Use systemd overrides (`systemctl edit axion`) rather than editing packaged files.
 
 The sample unit runs with `ProtectSystem=strict` and `ProtectHome=true`. It
 creates `/var/lib/axion` via `StateDirectory=axion` and sets
-`AXION_STATE_DIR=/var/lib/axion` so audit logs, backups, alert state and PCAP
-job temp files persist. Console config edits write `/etc/axion/axion.toml`;
-that path is read-only under `ProtectSystem=strict` unless you opt in with:
+`AXION_STATE_DIR=/var/lib/axion` so audit logs, backups, alert state, PCAP job
+temp files and WireGuard keys persist. Console setup/config edits write
+`/etc/axion/axion.toml`; the packaged unit includes
 
 ```systemd
 ReadWritePaths=/etc/axion
 ```
 
-Keep it commented for read-only deployments where configuration is managed by
-your config-management tooling.
+so the service user can create its atomic temporary file beside the config.
+Remove that line (and keep `/etc/axion` root-owned `0750`) for read-only
+deployments where configuration is managed by your config-management tooling;
+the browser setup wizard can then read but not save.
 
 The packaged unit sets `ProtectKernelTunables=false` so WireGuard NAT can toggle
 `net.ipv4.ip_forward` at runtime; tighten it back to `true` if you never use
@@ -297,16 +306,34 @@ cookie_secure = true                    # when served over HTTPS
 or `AXION_API_TOKEN`. Configuration validation rejects a non-loopback bind
 without a token unless `allow_insecure_remote = true` is explicitly set.
 
+### First-boot setup
+
+A fresh installation uses `config/axion.bootstrap.toml`: API only, no capture,
+and `general.setup_wizard = true`. Open `http://127.0.0.1:8787/` and the console
+shows a guided wizard instead of the normal dashboard. It configures the
+capture interface/backend, monitor vs inline mode, management token, optional
+WireGuard and Pi-hole, then writes `/etc/axion/axion.toml` and starts the data
+path. The setup mutation is accepted without a token only from loopback while
+setup is required; see [CONSOLE.md](CONSOLE.md#first-boot-setup) and
+[API.md](API.md#first-boot-setup).
+
+For remote setup, tunnel the console port (`ssh -L 8787:127.0.0.1:8787 host`)
+or open it on the machine itself. Once a token is configured, normal
+authentication applies. The systemd unit must allow writing `/etc/axion`
+(`ReadWritePaths=`) for the wizard to save the configuration.
+
 ### Read-only vs unlocked console
 
 Without `api.token` the console/API are **read-only**: GET endpoints, policy
 lint/simulation and config validation work, while every mutation is rejected
-with `403 read_only`. Set `api.token` (or `AXION_API_TOKEN`) and restart Axion
+with `403 read_only` (except the loopback first-boot setup above). Set
+`api.token` (or `AXION_API_TOKEN`) and restart Axion
 to enable mode/capture controls, rule/config edits, alerts and acknowledgements.
 The browser exchanges the token for an `HttpOnly; SameSite=Strict` session
 cookie plus a per-session CSRF token; the token is never stored in browser
 storage. Scripts can use `X-Axion-Token` or `Authorization: Bearer`. Changing
-`api.token` requires a restart before the new value is accepted.
+`api.token` in the configuration editor requires a restart before the new value
+is accepted; the first-boot wizard installs its token immediately.
 
 Every data/control API route validates its `Host` header against loopback
 names, the bind IP, literal IPs for wildcard binds, and `api.allowed_hosts`.

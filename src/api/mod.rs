@@ -30,6 +30,7 @@ mod integrations;
 mod pcap;
 mod policy;
 mod query;
+mod setup;
 mod system;
 mod wireguard;
 use auth::{
@@ -51,12 +52,40 @@ pub(crate) struct ApiAuthConfig {
 #[derive(Clone)]
 pub(crate) struct ApiState {
     pub(crate) engine: Arc<Engine>,
-    pub(crate) token: Option<Arc<str>>,
+    pub(crate) token: ApiToken,
     pub(crate) demo: Option<Arc<DemoManager>>,
     pub(crate) demo_only: bool,
     pub(crate) runtime: Option<Arc<Runtime>>,
     auth: Arc<SessionStore>,
     auth_config: Arc<ApiAuthConfig>,
+}
+
+/// Management token shared by every cloned API state. The first-boot setup
+/// endpoint can install a newly configured token without restarting the
+/// listener; ordinary config edits still document a restart.
+#[derive(Clone)]
+pub(crate) struct ApiToken(Arc<parking_lot::RwLock<Option<Arc<str>>>>);
+
+impl ApiToken {
+    pub(crate) fn new(token: Option<&str>) -> Self {
+        Self(Arc::new(parking_lot::RwLock::new(token.map(Arc::from))))
+    }
+
+    pub(crate) fn get(&self) -> Option<Arc<str>> {
+        self.0.read().clone()
+    }
+
+    pub(crate) fn is_some(&self) -> bool {
+        self.0.read().is_some()
+    }
+
+    pub(crate) fn is_none(&self) -> bool {
+        self.0.read().is_none()
+    }
+
+    pub(crate) fn set(&self, token: Option<&str>) {
+        *self.0.write() = token.map(Arc::from);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -129,7 +158,7 @@ async fn serve_internal(
     let demo_ticker = demo.as_ref().map(|manager| manager.spawn_ticker());
     let state = ApiState {
         engine,
-        token: config.token.as_deref().map(Arc::from),
+        token: ApiToken::new(config.token.as_deref()),
         demo,
         demo_only,
         runtime,
@@ -175,6 +204,7 @@ fn router(state: ApiState, body_limit: usize) -> Router {
         .merge(system::router())
         .merge(alerts::router())
         .merge(wireguard::router())
+        .merge(setup::router())
         .route(
             "/api/v1/session",
             get(session_info).post(session_login).delete(session_logout),
@@ -725,8 +755,8 @@ fn resolve_auth(
     headers: &HeaderMap,
     remote: Option<String>,
 ) -> Option<ResolvedAuth> {
-    if let (Some(expected), Some(provided)) = (&state.token, bearer_from_headers(headers)) {
-        if token_matches(&provided, expected) {
+    if let (Some(expected), Some(provided)) = (state.token.get(), bearer_from_headers(headers)) {
+        if token_matches(&provided, &expected) {
             return Some(ResolvedAuth {
                 info: AuthInfo {
                     actor: "bearer".to_string(),
@@ -809,6 +839,7 @@ async fn auth_middleware(
         && !safe
         && !path.starts_with("/api/demo/")
         && !is_read_only_post(&path)
+        && !setup_apply_allowed(&state, &method, &path, remote.as_deref())
     {
         return error_response(
             StatusCode::FORBIDDEN,
@@ -870,6 +901,27 @@ fn is_read_only_post(path: &str) -> bool {
     )
 }
 
+/// The first-boot setup mutation is the one deliberate exception to read-only
+/// mode. It is limited to loopback callers and only while the bootstrap config
+/// still marks setup as required.
+fn setup_apply_allowed(
+    state: &ApiState,
+    method: &Method,
+    path: &str,
+    remote: Option<&str>,
+) -> bool {
+    *method == Method::POST
+        && path == "/api/v1/setup/apply"
+        && setup_required(state)
+        && remote
+            .and_then(|value| value.parse::<std::net::IpAddr>().ok())
+            .is_some_and(|ip| ip.is_loopback())
+}
+
+pub(crate) fn setup_required(state: &ApiState) -> bool {
+    state.runtime.is_some() && !state.demo_only && state.engine.config().general.setup_wizard
+}
+
 fn error_response(status: StatusCode, message: &str, code: &str) -> Response {
     (status, Json(json!({"error": message, "code": code}))).into_response()
 }
@@ -886,6 +938,7 @@ async fn session_info(State(state): State<ApiState>, headers: HeaderMap) -> Resp
         "auth_method": resolved.as_ref().map(|auth| auth.info.via).unwrap_or("none"),
         "demo_only": state.demo_only,
         "demo_enabled": state.demo.is_some(),
+        "setup_required": setup_required(&state),
         "version": env!("CARGO_PKG_VERSION"),
     }))
     .into_response()
@@ -895,7 +948,7 @@ async fn session_login(
     State(state): State<ApiState>,
     request: Request<axum::body::Body>,
 ) -> Response {
-    let Some(expected) = state.token.clone() else {
+    let Some(expected) = state.token.get() else {
         return error_response(
             StatusCode::CONFLICT,
             "management authentication is not configured; console is read-only",
@@ -1119,7 +1172,7 @@ mod tests {
         let engine = Engine::new(Arc::new(config), rules, telemetry, true, "test").unwrap();
         ApiState {
             engine,
-            token: token.map(Arc::from),
+            token: ApiToken::new(token),
             demo: None,
             demo_only: false,
             runtime: None,
@@ -1158,6 +1211,13 @@ mod tests {
             .unwrap()
     }
 
+    fn from_peer(mut request: Request<Body>, ip: [u8; 4]) -> Request<Body> {
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from((ip, 44444))));
+        request
+    }
+
     fn runtime_state(
         mut config: Config,
         token: Option<&str>,
@@ -1186,7 +1246,7 @@ mod tests {
         .unwrap();
         let api_state = ApiState {
             engine: Arc::clone(&runtime.engine),
-            token: token.map(Arc::from),
+            token: ApiToken::new(token),
             demo: None,
             demo_only: false,
             runtime: Some(Arc::clone(&runtime)),
@@ -2240,5 +2300,122 @@ mod tests {
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let json = body_json(response).await;
         assert_eq!(json["code"], "forbidden");
+    }
+
+    #[tokio::test]
+    async fn first_boot_setup_applies_configuration_and_token() {
+        let mut config = Config::default();
+        config.general.setup_wizard = true;
+        config.capture.backend = crate::config::CaptureBackend::None;
+        let (api_state, _runtime, dir) = runtime_state(config, None, vec![]);
+        let app = router(api_state.clone(), 4096);
+
+        let response = app
+            .clone()
+            .oneshot(from_peer(
+                Request::builder()
+                    .uri("/api/v1/setup")
+                    .body(Body::empty())
+                    .unwrap(),
+                [127, 0, 0, 1],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = body_json(response).await;
+        assert_eq!(json["required"], true);
+        assert_eq!(json["allowed"], true);
+        assert_eq!(json["current"]["token_configured"], false);
+        assert!(json["current"].get("token").is_none());
+
+        let token = "correct-horse-battery-staple";
+        let body = format!(r#"{{"interface":"lo","backend":"none","api_token":"{token}"}}"#);
+        let response = app
+            .clone()
+            .oneshot(from_peer(
+                post_json("/api/v1/setup/apply", &body),
+                [127, 0, 0, 1],
+            ))
+            .await
+            .unwrap();
+        let status = response.status();
+        let json = body_json(response).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["token_applied"], true);
+        assert!(json.get("token").is_none());
+        assert!(!api_state.engine.config().general.setup_wizard);
+        assert!(api_state.token.is_some());
+
+        let saved = std::fs::read_to_string(dir.join("axion.toml")).unwrap();
+        assert!(saved.contains("setup_wizard = false"), "{saved}");
+        assert!(saved.contains(token), "{saved}");
+        assert!(!saved.contains("setup_wizard = true"), "{saved}");
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let json = body_json(response).await;
+        assert_eq!(json["setup_required"], false);
+        assert_eq!(json["auth_required"], true);
+
+        let response = app
+            .clone()
+            .oneshot(from_peer(
+                Request::builder()
+                    .uri("/api/v1/setup")
+                    .body(Body::empty())
+                    .unwrap(),
+                [127, 0, 0, 1],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = app
+            .clone()
+            .oneshot(from_peer(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/setup/apply")
+                    .header("x-axion-token", token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+                [127, 0, 0, 1],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn first_boot_setup_mutation_is_loopback_only() {
+        let mut config = Config::default();
+        config.general.setup_wizard = true;
+        config.capture.backend = crate::config::CaptureBackend::None;
+        let (api_state, _runtime, dir) = runtime_state(config, None, vec![]);
+        let app = router(api_state, 4096);
+        let response = app
+            .oneshot(from_peer(
+                post_json(
+                    "/api/v1/setup/apply",
+                    r#"{"interface":"lo","backend":"none"}"#,
+                ),
+                [192, 0, 2, 10],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let json = body_json(response).await;
+        assert_eq!(json["code"], "read_only");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

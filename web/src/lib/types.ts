@@ -715,3 +715,55 @@ export interface WireGuardPeerCreated {
   endpoint_source: string;
   status: WireGuardStatusPayload;
 }
+
+export interface HostCapabilities {
+  uid: number;
+  euid: number;
+  is_root: boolean;
+  cap_net_raw: boolean;
+  cap_net_admin: boolean;
+  libpcap_present: boolean;
+  nft_present: boolean;
+  ip_present: boolean;
+  wireguard_available: boolean;
+  nfqueue_proc_present: boolean;
+}
+
+export interface SetupCurrent {
+  mode: string;
+  dry_run: boolean;
+  interface: string;
+  backend: string;
+  promiscuous: boolean;
+  api_bind: string;
+  token_configured: boolean;
+  wireguard_enabled: boolean;
+  wireguard_running: boolean;
+  pihole_enabled: boolean;
+  pihole_url: string;
+}
+
+export interface SetupStatus {
+  required: boolean;
+  allowed: boolean;
+  config_path: string;
+  config_writable: boolean;
+  state_dir_available: boolean;
+  version: string;
+  interfaces: InterfaceInfo[];
+  capabilities: HostCapabilities;
+  current: SetupCurrent;
+  capture: CaptureState;
+  enforcement: EnforcementState;
+  wireguard: WireGuardSnapshot;
+}
+
+export interface SetupApplyResult {
+  message: string;
+  restart_required: string[];
+  token_applied: boolean;
+  capture: CaptureState;
+  enforcement: EnforcementState;
+  wireguard: WireGuardSnapshot;
+  initial_restart_required: string[];
+}

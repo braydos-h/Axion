@@ -103,6 +103,13 @@ for (const marker of [
   "Add WireGuard peer",
   "WireGuard client config",
   "Download .conf",
+  "/api/v1/setup",
+  "/api/v1/setup/apply",
+  "First boot setup",
+  "Apply and start",
+  "Protect the console with a management token",
+  "WireGuard ingress",
+  "Pi-hole DNS visibility",
 ]) {
   if (!source.includes(marker)) errors.push(`console source is missing expected marker: ${marker}`);
 }
@@ -147,6 +154,8 @@ for (const route of [
   '"/api/v1/wireguard/peers"',
   '"/api/v1/wireguard/peers/{id}"',
   '"/api/v1/wireguard/peers/{id}/config"',
+  '"/api/v1/setup"',
+  '"/api/v1/setup/apply"',
 ]) {
   if (!apiSource.includes(route)) errors.push(`API route missing ${route}`);
 }
@@ -172,6 +181,15 @@ if (!rustSource.includes("client WireGuard configs contain private keys")) {
 }
 if (!rustSource.includes("config.wireguard.enabled = false")) {
   errors.push("demo/inspect modes must force WireGuard disabled");
+}
+if (!apiSource.includes("setup_apply_allowed")) {
+  errors.push("API is missing the first-boot setup guard");
+}
+if (!apiSource.includes("setup_required(state)")) {
+  errors.push("first-boot setup must be gated on setup_required");
+}
+if (!rustSource.includes("setup_wizard")) {
+  errors.push("first-boot setup state flag is missing");
 }
 
 if (errors.length) {

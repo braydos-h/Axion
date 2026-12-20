@@ -61,9 +61,11 @@ jobs:
           smoke/axion config example >/dev/null
           test -x smoke/install.sh
           test -f smoke/config/axion.example.toml
+          test -f smoke/config/axion.bootstrap.toml
           test -f smoke/docs/DETECTION.md
           test -f smoke/docs/CONSOLE.md
           test -f smoke/docs/INTEGRATIONS.md
+          test -f smoke/docs/WIREGUARD.md
           test -f smoke/docs/assets/console-overview.png
           test -f smoke/CHANGELOG.md
           test -f smoke/packaging/axion.service

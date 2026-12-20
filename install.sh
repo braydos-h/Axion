@@ -2,8 +2,10 @@
 # Axion installer.
 #
 # Builds Axion from a source checkout (or uses the prebuilt binary in an
-# extracted release archive) and installs the binary, default configuration,
-# man page and systemd service.
+# extracted release archive) and installs the binary, systemd service and man
+# page. A fresh install gets a minimal bootstrap configuration: the rest of
+# setup (capture interface, console token, WireGuard, Pi-hole) happens in the
+# browser console on first boot.
 #
 # Usage:
 #   sudo ./install.sh [options]
@@ -48,6 +50,8 @@ UNINSTALL=0
 SERVICE_FAILED=0
 SERVICE_INSTALLED=0
 MAN_INSTALLED=0
+FRESH_CONFIG=0
+WEB_SETUP=0
 
 TMP_PATHS=()
 
@@ -211,7 +215,7 @@ MAN_FILE="${MAN_DIR}/axion.1"
 # Paths as seen on the target system (no DESTDIR), used in the unit/summary.
 INSTALLED_BIN="${PREFIX}/bin/axion"
 
-CONFIG_SRC="${CONFIG_SRC:-$SCRIPT_DIR/config/axion.example.toml}"
+CONFIG_SRC="${CONFIG_SRC:-$SCRIPT_DIR/config/axion.bootstrap.toml}"
 UNIT_SRC="$SCRIPT_DIR/packaging/axion.service"
 MAN_SRC="$SCRIPT_DIR/packaging/axion.1"
 
@@ -310,18 +314,29 @@ install_config() {
   fi
   if [[ -e "$CONFIG_FILE" && "$FORCE_CONFIG" -eq 0 ]]; then
     echo "[axion] keeping existing config: $CONFIG_FILE (use --force-config to replace)"
-    return 0
+  else
+    [[ -f "$CONFIG_SRC" ]] || die "config template not found: $CONFIG_SRC (pass --config FILE)"
+    if [[ -e "$CONFIG_FILE" ]]; then
+      local backup
+      backup="${CONFIG_FILE}.bak.$(date +%Y%m%d-%H%M%S)"
+      [[ -e "$backup" ]] && backup="${backup}.$$"
+      cp -p -- "$CONFIG_FILE" "$backup" || die "failed to back up $CONFIG_FILE"
+      echo "[axion] backed up existing config to $backup"
+    fi
+    install_file "$CONFIG_SRC" "$CONFIG_FILE" 0640 "$CONFIG_OWNER"
+    FRESH_CONFIG=1
+    echo "[axion] installed config: $CONFIG_FILE"
   fi
-  [[ -f "$CONFIG_SRC" ]] || die "config template not found: $CONFIG_SRC (pass --config FILE)"
-  if [[ -e "$CONFIG_FILE" ]]; then
-    local backup
-    backup="${CONFIG_FILE}.bak.$(date +%Y%m%d-%H%M%S)"
-    [[ -e "$backup" ]] && backup="${backup}.$$"
-    cp -p -- "$CONFIG_FILE" "$backup" || die "failed to back up $CONFIG_FILE"
-    echo "[axion] backed up existing config to $backup"
+  WEB_SETUP=0
+  if grep -qE '^[[:space:]]*setup_wizard[[:space:]]*=[[:space:]]*true' "$CONFIG_FILE" 2>/dev/null; then
+    WEB_SETUP=1
+    # The service user must be able to create the atomic temporary file beside
+    # the config when setup/policy edits are made from the console.
+    if [[ -z "$DESTDIR" && "$USE_SYSTEMD" -eq 1 ]]; then
+      chmod 0770 -- "$CONFIG_DIR"
+    fi
+    echo "[axion] first-boot browser setup is enabled"
   fi
-  install_file "$CONFIG_SRC" "$CONFIG_FILE" 0640 "$CONFIG_OWNER"
-  echo "[axion] installed config: $CONFIG_FILE"
 }
 
 install_file "$BINARY" "$BIN_DIR/axion" 0755
@@ -380,15 +395,22 @@ install_service() {
   local do_start=0
   case "$START_MODE" in
     always) do_start=1 ;;
-    auto) if systemctl is-active --quiet axion.service; then do_start=1; fi ;;
+    auto)
+      if systemctl is-active --quiet axion.service; then
+        do_start=1
+      elif [[ "$FRESH_CONFIG" -eq 1 && "$WEB_SETUP" -eq 1 ]]; then
+        # Fresh bootstrap config: bring the console up so first-boot setup can
+        # happen in the browser instead of by editing TOML.
+        do_start=1
+      fi
+      ;;
     never) do_start=0 ;;
   esac
   if [[ "$do_start" -eq 1 ]]; then
     if systemctl restart axion.service; then
       echo "[axion] axion.service started"
     else
-      echo "[axion] ERROR: axion.service failed to start. Check [capture] interface in" >&2
-      echo "[axion]        $CONFIG_FILE, then run:" >&2
+      echo "[axion] ERROR: axion.service failed to start. Check the service logs:" >&2
       echo "[axion]        systemctl status axion; journalctl -u axion -n 50 --no-pager" >&2
       SERVICE_FAILED=1
     fi
@@ -409,8 +431,44 @@ else
   echo "[axion] skipped systemd unit (--no-systemd)"
 fi
 
+console_url="http://127.0.0.1:8787/"
+if [[ -f "$CONFIG_FILE" ]]; then
+  api_bind="$(sed -n 's/^[[:space:]]*bind[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' "$CONFIG_FILE" | head -n 1)"
+  if [[ -n "$api_bind" ]]; then
+    api_host="${api_bind%:*}"
+    api_port="${api_bind##*:}"
+    case "$api_host" in
+      0.0.0.0|::|"[::]") api_host="127.0.0.1" ;;
+    esac
+    console_url="http://${api_host}:${api_port}/"
+  fi
+fi
+
+if [[ -t 1 ]]; then
+  BOLD=$'\033[1m'; DIM=$'\033[2m'; ACCENT=$'\033[36m'; GREEN=$'\033[32m'; RESET=$'\033[0m'
+else
+  BOLD=""; DIM=""; ACCENT=""; GREEN=""; RESET=""
+fi
+
 echo
-echo "[axion] $AXION_VERSION installed"
+echo "  ${ACCENT}${BOLD}AXION${RESET} ${DIM}${AXION_VERSION#axion }${RESET}"
+echo
+if [[ -n "$DESTDIR" ]]; then
+  echo "  Staged under ${BOLD}$DESTDIR${RESET} (service user creation and systemctl skipped)."
+elif [[ "$WEB_SETUP" -eq 1 ]]; then
+  echo "  ${BOLD}Finish setup in your browser${RESET}"
+  echo "    ${GREEN}${console_url}${RESET}"
+  echo
+  echo "  ${DIM}The bootstrap config has no capture yet. The wizard sets the interface,${RESET}"
+  echo "  ${DIM}management token, WireGuard and Pi-hole, then starts inspection.${RESET}"
+  if [[ "$SERVICE_INSTALLED" -eq 1 ]] && systemd_live && ! systemctl is-active --quiet axion.service 2>/dev/null; then
+    echo
+    echo "  Start the console first: ${BOLD}sudo systemctl start axion${RESET}"
+  fi
+else
+  echo "  Console: ${GREEN}${console_url}${RESET}"
+fi
+echo
 echo "  binary:  $BIN_DIR/axion"
 echo "  config:  $CONFIG_FILE"
 if [[ "$SERVICE_INSTALLED" -eq 1 ]]; then
@@ -420,33 +478,21 @@ if [[ "$MAN_INSTALLED" -eq 1 ]]; then
   echo "  man:     $MAN_FILE"
 fi
 
-if [[ -n "$DESTDIR" ]]; then
-  echo "[axion] staged under $DESTDIR (service user creation and systemctl skipped)"
-else
+if [[ -z "$DESTDIR" ]]; then
   echo
-  if [[ "$USE_SYSTEMD" -eq 1 && -d /run/systemd/system ]]; then
-    echo "Next steps:"
-    echo "  1. Edit $CONFIG_FILE: set [capture] interface and an optional [api] token."
-    echo "     Without api.token the console at http://127.0.0.1:8787/ is read-only."
-    echo "  2. Start or restart the service:"
-    echo "       sudo systemctl restart axion"
-    echo "       sudo systemctl status axion"
-    echo "  3. Run preflight checks:"
-    echo "       sudo $BIN_DIR/axion doctor"
-    if [[ -x "$SCRIPT_DIR/scripts/install-nfqueue.sh" ]]; then
-      echo "  Optional inline NFQUEUE enforcement (changes firewall rules; see docs/DEPLOYMENT.md):"
-      echo "       sudo $SCRIPT_DIR/scripts/install-nfqueue.sh fail-open 0"
-    fi
-  else
-    echo "Next steps:"
-    echo "  1. Edit $CONFIG_FILE: set [capture] interface and an optional [api] token."
-    echo "     Without api.token the console at http://127.0.0.1:8787/ is read-only."
-    echo "  2. Start in monitor mode (requires root or CAP_NET_RAW):"
-    echo "       sudo $BIN_DIR/axion --config $CONFIG_FILE start --mode monitor"
-    echo "  3. Run preflight checks:"
-    echo "       sudo $BIN_DIR/axion --config $CONFIG_FILE doctor"
+  if [[ "$WEB_SETUP" -eq 1 ]] && ! systemd_live; then
+    echo "  ${DIM}Start manually:${RESET} sudo $BIN_DIR/axion --config $CONFIG_FILE start"
+  fi
+  echo "  ${DIM}Preflight:${RESET} sudo $BIN_DIR/axion doctor"
+  if [[ "$WEB_SETUP" -eq 0 ]]; then
+    echo "  ${DIM}Edit ${CONFIG_FILE} for the capture interface and optional [api] token.${RESET}"
+  fi
+  if [[ -x "$SCRIPT_DIR/scripts/install-nfqueue.sh" ]]; then
+    echo "  ${DIM}Optional inline NFQUEUE enforcement (changes firewall rules; see docs/DEPLOYMENT.md):${RESET}"
+    echo "       sudo $SCRIPT_DIR/scripts/install-nfqueue.sh fail-open 0"
   fi
 fi
+echo
 
 if [[ "$SERVICE_FAILED" -eq 1 ]]; then
   exit 1

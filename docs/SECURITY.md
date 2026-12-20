@@ -60,6 +60,15 @@ responses, and browser-based localhost attacks (DNS rebinding/CSRF).
   `/api/v1/rules/lint`, `/api/v1/rules/simulate`) work; every state-changing
   request (except isolated `/api/demo/*` on demo-enabled servers) returns
   `403 read_only`.
+- **First-boot setup:** while `general.setup_wizard` is true, `POST
+  /api/v1/setup/apply` is additionally accepted without a token, but only from
+  a loopback peer and after the normal Host/Origin checks. It validates all
+  input, writes the config atomically, starts the chosen data path and clears
+  the flag; afterwards the exception disappears. A management token chosen in
+  the wizard is installed in the running server immediately, but it is shown
+  only in the wizard and never returned by the API. Setup responses exclude
+  tokens, passwords and WireGuard private keys. See
+  [CONSOLE.md](CONSOLE.md#first-boot-setup).
 - **Token mode:** every other `/api/*` request needs `X-Axion-Token`,
   `Authorization: Bearer`, or a valid `axion_session` cookie. Token comparison
   is constant-time over SHA-256 digests.

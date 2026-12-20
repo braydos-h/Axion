@@ -36,10 +36,10 @@ Environment=AXION_STATE_DIR=/var/lib/axion
 # Optional Pi-hole integration credential override. Prefer an EnvironmentFile=
 # with mode 0600 for secrets rather than putting a password on the command line:
 # Environment=AXION_PIHOLE_PASSWORD=use-an-application-password
-# Console policy/config editing requires /etc/axion to be writable. Keep this
-# commented for read-only deployments; uncomment if operators should edit
-# rules and configuration from the console.
-# ReadWritePaths=/etc/axion
+# Console policy/config editing and first-boot setup write /etc/axion. Remove
+# this line for read-only deployments where configuration is managed by your
+# config-management tooling (the browser setup wizard then cannot save).
+ReadWritePaths=/etc/axion
 
 [Install]
 WantedBy=multi-user.target

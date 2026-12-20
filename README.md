@@ -59,26 +59,29 @@ uses the prebuilt binary in an archive), then installs:
 | Path | Contents |
 |---|---|
 | `/usr/local/bin/axion` | release binary |
-| `/etc/axion/axion.toml` | sample config, kept if it already exists (`--force-config` backs up and replaces it) |
+| `/etc/axion/axion.toml` | first-boot bootstrap config, kept if it already exists (`--force-config` backs up and replaces it) |
 | `/etc/systemd/system/axion.service` | hardened systemd unit, enabled at boot in monitor mode |
 | `/usr/local/share/man/man1/axion.1` | man page |
 
-It also creates the `axion` system user/group and reloads systemd. Edit
-`/etc/axion/axion.toml` for your capture interface (`[capture] interface`) and
-optional console token (`[api] token`), then start the service:
+It also creates the `axion` system user/group and reloads systemd. On a fresh
+install the service is started with a minimal bootstrap config (API only, no
+capture), and all remaining setup happens in the browser:
 
 ```bash
-sudo systemctl start axion     # omit if you installed with --start
+# install.sh starts the service on a fresh install; otherwise:
+sudo systemctl start axion
 sudo systemctl status axion
-# Open http://127.0.0.1:8787/ — read-only without api.token
+# Open http://127.0.0.1:8787/ and follow the setup wizard
 ```
 
-The installer enables the service at boot but leaves it stopped on a fresh
-install unless you pass `--start`. An already running service is restarted to
-pick up the new binary (`--no-start` skips that). `./install.sh --help` lists
-all options (`--prefix`, `--binary`, `--no-systemd`, `--no-start`, `--destdir`
-for staging, `--uninstall`, ...). Inline enforcement is opt-in: install
-NFQUEUE rules first with `sudo scripts/install-nfqueue.sh fail-open 0` — see
+The wizard configures the capture interface/backend, management token, run
+mode, optional WireGuard ingress and optional Pi-hole integration, writes
+`/etc/axion/axion.toml`, and starts inspecting traffic. No TOML editing is
+required. An already running service is restarted to pick up the new binary
+(`--no-start` skips that); `./install.sh --help` lists all options
+(`--prefix`, `--binary`, `--no-systemd`, `--no-start`, `--destdir` for staging,
+`--uninstall`, ...). Inline enforcement remains opt-in: install NFQUEUE rules
+first with `sudo scripts/install-nfqueue.sh fail-open 0` — see
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Highlights
@@ -88,6 +91,10 @@ NFQUEUE rules first with `sudo scripts/install-nfqueue.sh fail-open 0` — see
   lint/simulation/diff/atomic apply, Capture & Enforcement, WireGuard,
   Integrations, PCAP Lab, Alerts, System (config/logs/audit/backups/
   diagnostics), Demo Lab and Reference.
+- **Browser-first setup** — the installer drops a minimal bootstrap config and
+  starts the service; a guided console wizard configures the capture interface,
+  management token, run mode, WireGuard and Pi-hole, then starts the data path.
+  Setup mutations are accepted only from loopback until a token exists.
 - **Optional Pi-hole v6 integration** — read-only external DNS visibility
   (totals, blocked percentage, top queried/blocked domains, active clients,
   query history/types, upstream stats, version) with bounded asynchronous

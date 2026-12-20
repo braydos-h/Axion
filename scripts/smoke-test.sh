@@ -21,6 +21,9 @@ echo "[smoke] binary: $BIN"
 "$BIN" --version
 "$BIN" --help >/dev/null
 
+echo "[smoke] bootstrap config validates"
+"$BIN" --config "$ROOT/config/axion.bootstrap.toml" config check >/dev/null
+
 echo "[smoke] offline pcap inspection"
 "$BIN" inspect --pcap "$ROOT/tests/fixtures/benign_tls.pcap" --json > "$TMP/tls.json"
 python3 - "$TMP/tls.json" <<'PY'

@@ -20,6 +20,9 @@ event_capacity = 4096
 auto_block_confidence = 0.92
 monitor_confidence = 0.50
 log_level = "info"
+# First-boot browser setup. The installer's bootstrap config sets this to true
+# until the console wizard has written the real configuration.
+setup_wizard = false
 
 [capture]
 # auto | af_packet | libpcap | none

@@ -4,6 +4,40 @@ All notable changes to Axion are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Browser-first installation**: `install.sh` now installs a minimal
+  `config/axion.bootstrap.toml` on a fresh deployment, starts the service, and
+  hands off to a full-screen first-boot setup wizard in the console.
+- **Setup wizard** (`src/api/setup.rs`, `web/src/routes/Setup.svelte`):
+  capture interface/backend/promiscuous selection, monitor vs inline mode with
+  dry-run, generated or custom management token, console bind, optional
+  WireGuard ingress (endpoint/NAT) and Pi-hole integration. It writes validated
+  TOML atomically, starts the selected data path and clears
+  `general.setup_wizard`.
+- `general.setup_wizard` configuration flag (default `false`) and
+  `config/axion.bootstrap.toml`.
+- `GET /api/v1/setup` and `POST /api/v1/setup/apply` endpoints.
+
+### Changed
+
+- The `api.token` is held in shared API state so the token configured by the
+  setup wizard takes effect immediately; bind changes still require a restart.
+- `packaging/axion.service` includes `ReadWritePaths=/etc/axion` by default so
+  the wizard and console can save configuration. Remove it for read-only
+  deployments.
+- `install.sh` makes `/etc/axion` group-writable for the service user when
+  browser setup is enabled and prints a clearer setup summary.
+
+### Security
+
+- The tokenless setup mutation is restricted to loopback peers, only while
+  setup is required, and still passes Host/Origin validation. Setup responses
+  never include the management token, Pi-hole password or WireGuard private
+  keys.
+
 ## [1.2.0] - 2026-12-18
 
 Unified Network Intelligence release: optional, production-quality Pi-hole v6

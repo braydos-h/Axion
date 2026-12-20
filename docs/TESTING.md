@@ -51,11 +51,12 @@ Ubuntu 24.04 with nftables and libpcap installed.
 | Integration API | `src/api/integrations.rs`, `src/api/mod.rs` | disabled/read-only/authenticated access, stats/queries/top/history/correlations, connection test, runtime config update, config/diagnostics redaction, demo simulated endpoints/correlations |
 | WireGuard | `src/wireguard` | X25519 key generation/RFC 7748 vector, generic-netlink encoding/parsing, peer lifecycle with private `wireguard.json` permissions, subnet/peer allocation and validation, config rendering, ownership/adoption rules, state-dir unavailability, candidate-config validation against persisted peers |
 | WireGuard runtime/API | `src/runtime.rs`, `src/api/mod.rs`, `src/api/wireguard.rs` | capture override/pcap replacement, restart-required reporting, config apply rejecting subnet changes that orphan peers, status redaction, auth-gated client config download, peer CRUD, loopback endpoint fallback rejection, config update TOML write, full-runtime requirement |
+| First-boot setup | `src/api/setup.rs`, `src/api/mod.rs` | bootstrap config status, loopback-only apply exception in read-only mode, token installed in the running API, validated TOML write, setup flag cleared, post-setup rejection |
 | CLI/API E2E | `tests/cli.rs` | inspect pcap/pcapng, read-only `inspect --serve` workbench, config round-trip, live API-only daemon, console bundle, token, status/rules CLI, hot reload, `axion demo`, SIGTERM |
 | Flow E2E | `tests/flows.rs` | SYN+out-of-order TCP reassembly, SNI rule drop, reverse-direction verdict, benign TLS no-block |
 | Quality | `tests/detection_quality.rs` | precision/recall on labelled fixtures |
 | Console static/bundle | `tests/web-ui.cjs` | committed asset presence, no legacy dashboard files, console source/API route markers, CSP/no inline scripts/external assets |
-| Console unit/typecheck | `web/src/lib/*.test.ts`, `npm run check` | format helpers, rule reorder semantics, Svelte/TS diagnostics |
+| Console unit/typecheck | `web/src/lib/*.test.ts`, `npm run check` | format helpers, rule reorder semantics, setup token/capability helpers, Svelte/TS diagnostics |
 | Privileged | `tests/live_capture.rs`, `tests/enforcement.rs` | real AF_PACKET/libpcap capture, NFQUEUE bind/unbind and actual allow/drop verdicts |
 
 Kernel WireGuard operations (interface creation, key push, peer handshakes,

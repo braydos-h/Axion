@@ -1,9 +1,9 @@
 {
   "revision": {
-    "label": "Axion 1.2.0 source tree (main@d40fbc2 + local changes)",
+    "label": "Axion 1.2.0 source tree (main@c18f966 + local changes)",
     "version": "1.2.0",
     "ref": "main",
-    "commit": "d40fbc2",
+    "commit": "c18f966",
     "dirty": true,
     "docsUrl": "https://github.com/braydos-h/Axion/tree/main/docs"
   },
@@ -43,15 +43,15 @@
       "group": "start",
       "order": 1,
       "description": "The Axion 1.2 console is a self-contained Svelte 5 application compiled into the axion binary. It is served from the same listener as the management API — no Node.js…",
-      "headingCount": 19,
+      "headingCount": 20,
       "topHeadings": [
         "Opening the console",
+        "First-boot setup",
         "Screens",
-        "Keyboard shortcuts",
-        "Frontend development"
+        "Keyboard shortcuts"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/CONSOLE.md",
-      "wordCount": 1533
+      "wordCount": 1735
     },
     {
       "slug": "demos",
@@ -87,7 +87,7 @@
         "WireGuard ingress"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/ARCHITECTURE.md",
-      "wordCount": 2634
+      "wordCount": 2706
     },
     {
       "slug": "detection",
@@ -123,7 +123,7 @@
         "Precedence"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RULES.md",
-      "wordCount": 1193
+      "wordCount": 1258
     },
     {
       "slug": "deployment",
@@ -133,7 +133,7 @@
       "group": "operate",
       "order": 6,
       "description": "CAPNETADMIN is powerful. Prefer a dedicated user and systemd AmbientCapabilities over file capabilities where possible. The sample unit is in packaging/axion.service.",
-      "headingCount": 18,
+      "headingCount": 19,
       "topHeadings": [
         "Permissions",
         "Kernel and package prerequisites",
@@ -141,7 +141,7 @@
         "Inline enforcement with nftables"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DEPLOYMENT.md",
-      "wordCount": 2143
+      "wordCount": 2374
     },
     {
       "slug": "security",
@@ -159,7 +159,7 @@
         "Authentication and browser protections"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/SECURITY.md",
-      "wordCount": 2224
+      "wordCount": 2310
     },
     {
       "slug": "upgrading",
@@ -176,7 +176,7 @@
         "Upgrading to Axion 1.0"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/UPGRADING.md",
-      "wordCount": 1178
+      "wordCount": 1253
     },
     {
       "slug": "integrations",
@@ -222,15 +222,15 @@
       "group": "integrate",
       "order": 11,
       "description": "Axion exposes a small HTTP management API and serves the embedded operator console from the same listener (default 127.0.0.1:8787). There are no CORS headers and no…",
-      "headingCount": 21,
+      "headingCount": 22,
       "topHeadings": [
         "Authentication and safety model",
         "Conventions",
-        "Session endpoints",
-        "Status and query endpoints"
+        "First-boot setup",
+        "Session endpoints"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/API.md",
-      "wordCount": 2349
+      "wordCount": 2527
     },
     {
       "slug": "testing",
@@ -248,7 +248,7 @@
         "Console bundle reproducibility"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/TESTING.md",
-      "wordCount": 1064
+      "wordCount": 1091
     },
     {
       "slug": "development",

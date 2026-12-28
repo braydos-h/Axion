@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Result};
 use parking_lot::{Mutex, RwLock};
@@ -51,6 +51,16 @@ pub struct Engine {
     backend: RwLock<String>,
     capture_source: RwLock<String>,
     capture_workers: AtomicU64,
+    // Clock: live uses a monotonic Instant anchored to wall time at startup;
+    // replay uses capture timestamps (clamped monotonic; missing inherits the
+    // previous capture time). Results therefore do not depend on replay speed.
+    replay_clock: AtomicBool,
+    replay_seen: AtomicBool,
+    replay_last_ms: AtomicU64,
+    replay_first_ms: AtomicU64,
+    replay_base: Instant,
+    live_started: Instant,
+    live_started_ms: u64,
 }
 
 impl Engine {
@@ -105,7 +115,72 @@ impl Engine {
             capture_source: RwLock::new("none".to_string()),
             capture_workers: AtomicU64::new(0),
             mode: AtomicU8::new(mode),
+            replay_clock: AtomicBool::new(false),
+            replay_seen: AtomicBool::new(false),
+            replay_last_ms: AtomicU64::new(0),
+            replay_first_ms: AtomicU64::new(0),
+            replay_base: Instant::now(),
+            live_started: Instant::now(),
+            live_started_ms: unix_ms(),
         }))
+    }
+
+    /// Use capture timestamps as the engine clock. Called by offline replay
+    /// (`inspect`, PCAP Lab, policy simulation) before processing records.
+    pub fn set_replay_clock(&self, enabled: bool) {
+        self.replay_clock.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn replay_clock_enabled(&self) -> bool {
+        self.replay_clock.load(Ordering::Relaxed)
+    }
+
+    /// Monotonic wall-anchored time in the live pipeline; capture time in replay.
+    pub fn now_ms(&self) -> u64 {
+        if self.replay_clock.load(Ordering::Relaxed) {
+            self.replay_last_ms.load(Ordering::Relaxed)
+        } else {
+            self.live_started_ms
+                .saturating_add(self.live_started.elapsed().as_millis() as u64)
+        }
+    }
+
+    fn packet_now_ms(&self, timestamp: Option<SystemTime>) -> u64 {
+        if !self.replay_clock.load(Ordering::Relaxed) {
+            return self.now_ms();
+        }
+        let raw = timestamp.and_then(system_time_to_ms);
+        if raw.is_none() && !self.replay_seen.load(Ordering::Relaxed) {
+            return 0;
+        }
+        let last = self.replay_last_ms.load(Ordering::Relaxed);
+        let mut now = match raw {
+            // Missing timestamp inherits the previous capture time.
+            None => last,
+            // Backwards timestamps are clamped so durations never go negative
+            // and replay order stays reproducible. Identical timestamps are valid.
+            Some(ts) if self.replay_seen.load(Ordering::Relaxed) => ts.max(last),
+            Some(ts) => ts,
+        };
+        if now == 0 && self.replay_seen.load(Ordering::Relaxed) {
+            now = last;
+        }
+        if !self.replay_seen.swap(true, Ordering::Relaxed) {
+            self.replay_first_ms.store(now, Ordering::Relaxed);
+            self.replay_last_ms.store(now, Ordering::Relaxed);
+        } else if now > last {
+            self.replay_last_ms.store(now, Ordering::Relaxed);
+        }
+        now
+    }
+
+    fn instant_for_ms(&self, now_ms: u64) -> Instant {
+        if self.replay_clock.load(Ordering::Relaxed) {
+            let first = self.replay_first_ms.load(Ordering::Relaxed);
+            self.replay_base + Duration::from_millis(now_ms.saturating_sub(first))
+        } else {
+            Instant::now()
+        }
     }
 
     pub fn config(&self) -> Arc<Config> {
@@ -253,9 +328,10 @@ impl Engine {
         match outcome {
             ParseOutcome::Packet(packet) => self.process_packet(&packet, wire_len),
             ParseOutcome::Fragment(fragment) => {
+                let fragment_now = self.packet_now_ms(fragment.timestamp);
                 let complete = {
                     let mut cache = self.fragments.lock();
-                    cache.insert(&fragment, Instant::now())
+                    cache.insert(&fragment, self.instant_for_ms(fragment_now))
                 };
                 if let Some(reassembled) = complete {
                     if let ParseOutcome::Packet(packet) = packet::parse_reassembled(&reassembled) {
@@ -291,7 +367,7 @@ impl Engine {
             return (ProcessingResult::allow("management/allowlist bypass"), None);
         }
 
-        let now = unix_ms();
+        let now = self.packet_now_ms(packet.timestamp);
         let (entry, _created) = self.flows.get_or_create(packet, now);
         let mut state = entry.state.lock();
         entry.touch(now);
@@ -306,7 +382,18 @@ impl Engine {
             state.decision = None;
         }
         let previous_fingerprint = state.detection_fingerprint;
+        let previous_evictions = self.flows.evictions();
         let observation = state.observe(packet, wire_len, now);
+        let evictions_now = self.flows.evictions().saturating_sub(previous_evictions);
+        if evictions_now > 0 {
+            self.telemetry.metrics.record_flow_expirations(evictions_now);
+        }
+        if observation.reassembly_truncated {
+            self.telemetry.metrics.record_reassembly_truncation();
+        }
+        if observation.datagram_dropped || observation.datagram_truncated {
+            self.telemetry.metrics.record_budget_exhaustion();
+        }
         if state.is_terminated() {
             entry.mark_terminated();
         }
@@ -326,10 +413,14 @@ impl Engine {
                     duration_ms: state.duration_ms(now),
                     client_bytes: state.client_bytes,
                     server_bytes: state.server_bytes,
+                    observed_at_ms: now,
                 };
                 self.classifier.analyze(input, &config.detection)
             };
             current_fingerprint = detection::fingerprint(&analysis);
+            if analysis.incomplete {
+                self.telemetry.metrics.record_parser_truncation();
+            }
             analysis_changed = current_fingerprint != previous_fingerprint;
             state.apply_analysis(analysis, client_len, server_len, now);
         }
@@ -374,6 +465,11 @@ impl Engine {
                     state.duration_ms(now),
                 ),
             };
+        let findings = state
+            .analysis
+            .as_ref()
+            .map(|a| a.findings.as_slice())
+            .unwrap_or(&[]);
         let mut decision = rules.evaluate(&RuleContext {
             src: packet.src,
             dst: packet.dst,
@@ -388,6 +484,7 @@ impl Engine {
             dns_names,
             total_bytes,
             duration_ms,
+            findings,
             proxy_score: state
                 .analysis
                 .as_ref()
@@ -496,6 +593,10 @@ impl Engine {
                 mode: self.mode().to_string(),
                 sni: analysis.and_then(|a| a.sni.clone()),
                 dns_names: analysis.map(|a| a.dns_names.clone()).unwrap_or_default(),
+                findings: analysis.map(|a| a.findings.clone()).unwrap_or_default(),
+                matched_protocol: decision.matched_protocol.clone(),
+                matched_confidence: decision.matched_confidence,
+                reason_codes: decision.reason_codes.clone(),
                 dns_correlations: Vec::new(),
             })
         } else {
@@ -513,13 +614,21 @@ impl Engine {
         if newly_blocked {
             self.telemetry.metrics.record_blocked_flow();
         }
+        if analysis_changed && state.first_finding_ms.is_none() {
+            if state
+                .analysis
+                .as_ref()
+                .is_some_and(|analysis| !analysis.findings.is_empty())
+            {
+                state.first_finding_ms = Some(now);
+            }
+        }
         if observation.should_analyze {
             if let Some(analysis) = state.analysis.as_mut() {
                 analysis.compact();
             }
         }
-        state.blocked = effective_blocked;
-        state.decision = Some(decision.clone());
+        state.record_decision(decision.clone(), effective_blocked, now);
 
         let result = ProcessingResult {
             action: decision.action,
@@ -550,7 +659,7 @@ impl Engine {
 
     /// Periodic maintenance: flow GC, fragment expiry, rate sampling.
     pub fn maintenance(&self) {
-        let now = unix_ms();
+        let now = self.now_ms();
         let idle_timeout_ms = self
             .rules
             .snapshot()
@@ -558,11 +667,28 @@ impl Engine {
             .general
             .flow_idle_timeout_seconds
             * 1000;
-        self.flows.gc(now, idle_timeout_ms);
-        self.fragments.lock().expire(Instant::now());
+        let expired = self.flows.gc(now, idle_timeout_ms);
+        if expired > 0 {
+            self.telemetry.metrics.record_flow_expirations(expired as u64);
+        }
+        self.fragments.lock().expire(self.instant_for_ms(now));
         let active = self.flows.active_flows();
         self.telemetry.metrics.set_active_flows(active);
-        self.telemetry.metrics.sample();
+        self.telemetry
+            .metrics
+            .set_finalized_flows(self.flows.finalized_total());
+        if !self.replay_clock_enabled() {
+            self.telemetry.metrics.sample();
+        }
+    }
+
+    /// Finalize active flows at EOF without mutating the bounded active view.
+    pub fn finalize_active_flows(&self, reason: &str) -> usize {
+        self.flows.finalize_active(self.now_ms(), reason)
+    }
+
+    pub fn final_flow_records(&self) -> Vec<crate::flow::FinalFlowRecord> {
+        self.flows.final_records()
     }
 
     pub fn snapshot_flows(&self, limit: usize) -> Vec<crate::flow::FlowSnapshot> {
@@ -572,6 +698,12 @@ impl Engine {
     pub fn active_flows(&self) -> usize {
         self.flows.active_flows()
     }
+}
+
+fn system_time_to_ms(time: SystemTime) -> Option<u64> {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_millis() as u64)
 }
 
 fn mix_hash(mut hash: u64, value: &str) -> u64 {

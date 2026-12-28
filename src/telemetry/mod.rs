@@ -15,7 +15,7 @@ pub struct RatePoint {
     pub bps: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DetectionEvent {
     pub id: u64,
     pub ts_ms: u64,
@@ -36,6 +36,15 @@ pub struct DetectionEvent {
     pub mode: String,
     pub sni: Option<String>,
     pub dns_names: Vec<String>,
+    /// Structured findings carried through events, APIs and webhooks.
+    #[serde(default)]
+    pub findings: Vec<crate::dpi::Finding>,
+    #[serde(default)]
+    pub matched_protocol: Option<String>,
+    #[serde(default)]
+    pub matched_confidence: Option<f32>,
+    #[serde(default)]
+    pub reason_codes: Vec<String>,
     /// Optional DNS correlation evidence attached by the read-only API layer.
     /// Never populated by the packet hot path and never used for enforcement.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -64,6 +73,13 @@ pub struct Metrics {
     detections_total: AtomicU64,
     blocked_flows: AtomicU64,
     active_flows: AtomicU64,
+    parser_truncations: AtomicU64,
+    reassembly_truncations: AtomicU64,
+    flow_expirations: AtomicU64,
+    ambiguities: AtomicU64,
+    budget_exhaustions: AtomicU64,
+    finalized_flows: AtomicU64,
+    flow_reuses: AtomicU64,
     protocols: Mutex<BTreeMap<String, u64>>,
     history: Mutex<VecDeque<RatePoint>>,
     sampler: Mutex<Sampler>,
@@ -90,6 +106,13 @@ impl Metrics {
             detections_total: AtomicU64::new(0),
             blocked_flows: AtomicU64::new(0),
             active_flows: AtomicU64::new(0),
+            parser_truncations: AtomicU64::new(0),
+            reassembly_truncations: AtomicU64::new(0),
+            flow_expirations: AtomicU64::new(0),
+            ambiguities: AtomicU64::new(0),
+            budget_exhaustions: AtomicU64::new(0),
+            finalized_flows: AtomicU64::new(0),
+            flow_reuses: AtomicU64::new(0),
             protocols: Mutex::new(BTreeMap::new()),
             history: Mutex::new(VecDeque::with_capacity(max_history)),
             sampler: Mutex::new(Sampler::default()),
@@ -145,6 +168,34 @@ impl Metrics {
 
     pub fn record_detection(&self) {
         self.detections_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_parser_truncation(&self) {
+        self.parser_truncations.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_reassembly_truncation(&self) {
+        self.reassembly_truncations.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_flow_expirations(&self, count: u64) {
+        self.flow_expirations.fetch_add(count, Ordering::Relaxed);
+    }
+
+    pub fn record_ambiguity(&self) {
+        self.ambiguities.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_budget_exhaustion(&self) {
+        self.budget_exhaustions.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_flow_reuse(&self) {
+        self.flow_reuses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn set_finalized_flows(&self, count: u64) {
+        self.finalized_flows.store(count, Ordering::Relaxed);
     }
 
     pub fn set_active_flows(&self, value: usize) {
@@ -217,6 +268,13 @@ impl Metrics {
             detections_total: self.detections_total.load(Ordering::Relaxed),
             blocked_flows: self.blocked_flows.load(Ordering::Relaxed),
             active_flows: active_flows as u64,
+            parser_truncations: self.parser_truncations.load(Ordering::Relaxed),
+            reassembly_truncations: self.reassembly_truncations.load(Ordering::Relaxed),
+            flow_expirations: self.flow_expirations.load(Ordering::Relaxed),
+            ambiguities: self.ambiguities.load(Ordering::Relaxed),
+            budget_exhaustions: self.budget_exhaustions.load(Ordering::Relaxed),
+            finalized_flows: self.finalized_flows.load(Ordering::Relaxed),
+            flow_reuses: self.flow_reuses.load(Ordering::Relaxed),
             pps: last.as_ref().map(|p| p.pps).unwrap_or(0.0),
             bps: last.as_ref().map(|p| p.bps).unwrap_or(0.0),
             cpu_percent,
@@ -242,6 +300,13 @@ pub struct MetricsSnapshot {
     pub detections_total: u64,
     pub blocked_flows: u64,
     pub active_flows: u64,
+    pub parser_truncations: u64,
+    pub reassembly_truncations: u64,
+    pub flow_expirations: u64,
+    pub ambiguities: u64,
+    pub budget_exhaustions: u64,
+    pub finalized_flows: u64,
+    pub flow_reuses: u64,
     pub pps: f64,
     pub bps: f64,
     pub cpu_percent: f32,
@@ -423,6 +488,7 @@ mod tests {
                 sni: None,
                 dns_names: vec![],
                 dns_correlations: vec![],
+                ..Default::default()
             });
         }
         assert_eq!(log.len(), 16);

@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 
 use crate::config::{Action, Config, DirectionMatch, RuleConfig};
+use crate::dpi::{Finding, CAT_OBFUSCATION, CAT_PROXY, CAT_PROXY_TRANSPORT};
 use crate::flow::Direction;
 use crate::packet::IpProtocol;
 
@@ -22,6 +23,14 @@ pub struct Decision {
     pub matched_rule: Option<String>,
     pub reason: String,
     pub log: bool,
+    /// Protocol of the specific finding that satisfied the matched rule/builtin.
+    #[serde(default)]
+    pub matched_protocol: Option<String>,
+    /// Confidence of that same finding (never an unrelated flow maximum).
+    #[serde(default)]
+    pub matched_confidence: Option<f32>,
+    #[serde(default)]
+    pub reason_codes: Vec<String>,
 }
 
 impl Decision {
@@ -31,6 +40,9 @@ impl Decision {
             matched_rule: None,
             reason: "default allow".to_string(),
             log: false,
+            matched_protocol: None,
+            matched_confidence: None,
+            reason_codes: Vec::new(),
         }
     }
 
@@ -98,6 +110,19 @@ pub struct RuleTraceStep {
     pub matched: bool,
     pub reason: String,
     pub source: String,
+    /// Specific evidence behind a match or the reason a stronger claim failed.
+    #[serde(default)]
+    pub finding_protocol: Option<String>,
+    #[serde(default)]
+    pub finding_confidence: Option<f32>,
+    #[serde(default)]
+    pub finding_stage: Option<String>,
+    #[serde(default)]
+    pub finding_direction: Option<String>,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    #[serde(default)]
+    pub limitation: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,7 +131,8 @@ pub struct DecisionTrace {
     pub steps: Vec<RuleTraceStep>,
 }
 
-fn trace_step(
+#[allow(clippy::too_many_arguments)]
+fn trace_step_finding(
     trace: &mut Option<&mut Vec<RuleTraceStep>>,
     rule: &str,
     priority: i32,
@@ -114,6 +140,7 @@ fn trace_step(
     matched: bool,
     reason: &str,
     source: &str,
+    finding: Option<&Finding>,
 ) {
     if let Some(steps) = trace.as_deref_mut() {
         steps.push(RuleTraceStep {
@@ -123,8 +150,29 @@ fn trace_step(
             matched,
             reason: reason.to_string(),
             source: source.to_string(),
+            finding_protocol: finding.map(|f| f.protocol.clone()),
+            finding_confidence: finding.map(|f| f.confidence),
+            finding_stage: finding.map(|f| f.handshake_stage.clone()),
+            finding_direction: finding.map(|f| f.direction.clone()),
+            evidence: finding.map(|f| f.evidence.clone()).unwrap_or_default(),
+            limitation: finding.map(|f| f.limitation.clone()),
         });
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn trace_step(
+    trace: &mut Option<&mut Vec<RuleTraceStep>>,
+    rule: &str,
+    priority: i32,
+    action: Action,
+    matched: bool,
+    reason: &str,
+    source: &str,
+) {
+    trace_step_finding(
+        trace, rule, priority, action, matched, reason, source, None,
+    );
 }
 
 #[derive(Debug, Clone)]
@@ -157,6 +205,19 @@ pub struct RuleContext<'a> {
     pub proxy_score: f32,
     pub proxy_transport_score: f32,
     pub obfuscation_score: f32,
+    /// Structured findings for this flow. Protocol/category/confidence rule
+    /// matching is evaluated against a single finding from this slice.
+    pub findings: &'a [Finding],
+}
+
+/// Result of matching a compiled rule against a flow context.
+enum RuleMatch<'a> {
+    No,
+    /// Matched using legacy flow-level semantics (rule has no protocol or
+    /// category selector).
+    Legacy,
+    /// Matched a specific finding which supplied protocol/category/confidence.
+    Finding(&'a Finding),
 }
 
 impl Rules {
@@ -219,6 +280,9 @@ impl Rules {
                 matched_rule: Some("global:allowlist".to_string()),
                 reason: "address matched policy.allowlist_cidrs".to_string(),
                 log: true,
+                matched_protocol: None,
+                matched_confidence: None,
+                reason_codes: vec!["global_allowlist".to_string()],
             };
         }
         let blocklist_hit = self.matches_any(&self.blocklist, ctx.src, ctx.dst);
@@ -237,25 +301,34 @@ impl Rules {
                 matched_rule: Some("global:blocklist".to_string()),
                 reason: "address matched policy.blocklist_cidrs".to_string(),
                 log: true,
+                matched_protocol: None,
+                matched_confidence: None,
+                reason_codes: vec!["global_blocklist".to_string()],
             };
         }
 
         let mut evaluate = |rule: &CompiledRule, reason: &str| -> Option<Decision> {
             let matched = rule.matches(ctx);
-            trace_step(
+            let matched_finding = match &matched {
+                RuleMatch::Finding(finding) => Some(*finding),
+                RuleMatch::Legacy | RuleMatch::No => None,
+            };
+            let matched_bool = !matches!(matched, RuleMatch::No);
+            trace_step_finding(
                 &mut trace,
                 &rule.name,
                 rule.priority,
                 rule.action,
-                matched,
+                matched_bool,
                 reason,
                 "rule",
+                matched_finding,
             );
-            if matched {
+            if matched_bool {
                 if record_hits {
                     rule.stats.hit();
                 }
-                Some(decision_for(rule, reason))
+                Some(decision_for(rule, reason, matched_finding))
             } else {
                 None
             }
@@ -280,50 +353,107 @@ impl Rules {
         drop(evaluate);
 
         if self.detection_enabled {
-            let strongest = ctx
-                .proxy_score
-                .max(ctx.proxy_transport_score)
-                .max(ctx.obfuscation_score);
-            let auto_hit = ctx.proxy_score >= self.auto_block_confidence;
-            trace_step(
+            // Default automatic action requires positive, eligible direct-proxy
+            // evidence from one finding. Weak heuristics and noisy-OR category
+            // aggregation can never trigger it, and threshold 0 with no
+            // evidence does not match.
+            let strongest_auto = ctx
+                .findings
+                .iter()
+                .filter(|f| f.is_auto_action_eligible())
+                .max_by(|a, b| {
+                    a.confidence
+                        .partial_cmp(&b.confidence)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            let auto_hit = strongest_auto.is_some_and(|f| {
+                f.confidence > 0.0 && f.confidence >= self.auto_block_confidence
+            });
+            let auto_reason = match strongest_auto {
+                Some(f) if auto_hit => format!(
+                    "eligible {} finding {:.2} >= auto-block threshold {:.2}",
+                    f.protocol, f.confidence, self.auto_block_confidence
+                ),
+                _ => "no positive eligible direct proxy finding vs auto-block threshold".to_string(),
+            };
+            trace_step_finding(
                 &mut trace,
                 "builtin:auto-block-proxy",
                 -1000,
                 Action::Drop,
                 auto_hit,
-                "direct proxy evidence vs auto-block threshold",
+                &auto_reason,
                 "builtin",
+                if auto_hit { strongest_auto } else { None },
             );
             if auto_hit {
+                let f = strongest_auto.expect("auto_hit requires finding");
                 return Decision {
                     action: Action::Drop,
                     matched_rule: Some("builtin:auto-block-proxy".to_string()),
                     reason: format!(
-                        "direct proxy evidence {:.2} >= auto-block threshold {:.2}",
-                        ctx.proxy_score, self.auto_block_confidence
+                        "eligible {} evidence {:.2} >= auto-block threshold {:.2}",
+                        f.protocol, f.confidence, self.auto_block_confidence
                     ),
                     log: true,
+                    matched_protocol: Some(f.protocol.clone()),
+                    matched_confidence: Some(f.confidence),
+                    reason_codes: vec![
+                        "builtin_auto_block".to_string(),
+                        "auto_action_eligible".to_string(),
+                    ],
                 };
             }
-            let monitor_hit = strongest >= self.monitor_confidence;
-            trace_step(
+            let strongest = ctx
+                .findings
+                .iter()
+                .filter(|f| {
+                    matches!(
+                        f.category.as_str(),
+                        CAT_PROXY | CAT_PROXY_TRANSPORT | CAT_OBFUSCATION
+                    )
+                })
+                .max_by(|a, b| {
+                    a.confidence
+                        .partial_cmp(&b.confidence)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            let monitor_hit = strongest.is_some_and(|f| {
+                f.confidence > 0.0 && f.confidence >= self.monitor_confidence
+            });
+            let monitor_reason = match strongest {
+                Some(f) if monitor_hit => format!(
+                    "{} finding {:.2} >= monitor threshold {:.2}",
+                    f.protocol, f.confidence, self.monitor_confidence
+                ),
+                _ => "no security finding above monitor threshold".to_string(),
+            };
+            trace_step_finding(
                 &mut trace,
                 "builtin:monitor-suspicion",
                 -1000,
                 Action::Monitor,
                 monitor_hit,
-                "strongest heuristic score vs monitor threshold",
+                &monitor_reason,
                 "builtin",
+                if monitor_hit { strongest } else { None },
             );
             if monitor_hit {
+                let f = strongest.expect("monitor_hit requires finding");
                 return Decision {
                     action: Action::Monitor,
                     matched_rule: Some("builtin:monitor-suspicion".to_string()),
                     reason: format!(
-                        "suspicion score {:.2} >= monitor threshold {:.2}",
-                        strongest, self.monitor_confidence
+                        "{} finding {:.2} >= monitor threshold {:.2}",
+                        f.protocol, f.confidence, self.monitor_confidence
                     ),
                     log: true,
+                    matched_protocol: Some(f.protocol.clone()),
+                    matched_confidence: Some(f.confidence),
+                    reason_codes: vec![
+                        "builtin_monitor".to_string(),
+                        "not_auto_action_eligible".to_string(),
+                    ],
                 };
             }
         }
@@ -342,6 +472,9 @@ impl Rules {
             matched_rule: None,
             reason: "policy default".to_string(),
             log: false,
+            matched_protocol: None,
+            matched_confidence: None,
+            reason_codes: vec!["default_action".to_string()],
         }
     }
 
@@ -387,31 +520,41 @@ impl Rules {
     }
 }
 
-fn decision_for(rule: &CompiledRule, reason: &str) -> Decision {
+fn decision_for(rule: &CompiledRule, reason: &str, finding: Option<&Finding>) -> Decision {
+    let mut reason_codes = vec!["rule_match".to_string()];
+    if let Some(finding) = finding {
+        reason_codes.push("finding_scoped_match".to_string());
+        reason_codes.extend(finding.reason_codes.iter().cloned());
+    } else {
+        reason_codes.push("legacy_flow_level_match".to_string());
+    }
     Decision {
         action: rule.action,
         matched_rule: Some(rule.name.clone()),
         reason: format!("{reason}: {}", rule.name),
         log: rule.log,
+        matched_protocol: finding.map(|f| f.protocol.clone()),
+        matched_confidence: finding.map(|f| f.confidence),
+        reason_codes,
     }
 }
 
 impl CompiledRule {
-    fn matches(&self, ctx: &RuleContext<'_>) -> bool {
+    fn matches<'a>(&self, ctx: &'a RuleContext<'_>) -> RuleMatch<'a> {
         let m = &self.matcher;
         let src_ok = m.src_cidrs.is_empty() || m.src_cidrs.iter().any(|n| n.contains(&ctx.src));
         let dst_ok = m.dst_cidrs.is_empty() || m.dst_cidrs.iter().any(|n| n.contains(&ctx.dst));
         if !src_ok || !dst_ok {
-            return false;
+            return RuleMatch::No;
         }
         if !m.ports.is_empty()
             && !m.ports.contains(&ctx.src_port)
             && !m.ports.contains(&ctx.dst_port)
         {
-            return false;
+            return RuleMatch::No;
         }
         if !m.src_ports.is_empty() && !m.src_ports.contains(&ctx.src_port) {
-            return false;
+            return RuleMatch::No;
         }
         if !m.transports.is_empty()
             && !m
@@ -419,30 +562,14 @@ impl CompiledRule {
                 .iter()
                 .any(|t| t.eq_ignore_ascii_case(ctx.transport.as_str()))
         {
-            return false;
-        }
-        if !m.protocols.is_empty()
-            && !ctx
-                .protocols
-                .iter()
-                .any(|p| m.protocols.iter().any(|q| q.eq_ignore_ascii_case(p)))
-        {
-            return false;
-        }
-        if !m.categories.is_empty()
-            && !m
-                .categories
-                .iter()
-                .any(|c| ctx.categories.get(c).copied().unwrap_or(0.0) > 0.0)
-        {
-            return false;
+            return RuleMatch::No;
         }
         if !m.sni.is_empty() {
             let Some(sni) = ctx.sni else {
-                return false;
+                return RuleMatch::No;
             };
             if !m.sni.iter().any(|pattern| wildcard_match(pattern, sni)) {
-                return false;
+                return RuleMatch::No;
             }
         }
         if !m.dns.is_empty()
@@ -451,40 +578,79 @@ impl CompiledRule {
                 .iter()
                 .any(|name| m.dns.iter().any(|pattern| wildcard_match(pattern, name)))
         {
-            return false;
+            return RuleMatch::No;
         }
         match m.direction {
             DirectionMatch::Either => {}
             DirectionMatch::ClientToServer => {
                 if ctx.direction != Direction::ClientToServer {
-                    return false;
+                    return RuleMatch::No;
                 }
             }
             DirectionMatch::ServerToClient => {
                 if ctx.direction != Direction::ServerToClient {
-                    return false;
+                    return RuleMatch::No;
                 }
-            }
-        }
-        if ctx.confidence < m.min_confidence {
-            return false;
-        }
-        if let Some(max) = m.max_confidence {
-            if ctx.confidence > max {
-                return false;
             }
         }
         if let Some(min) = m.min_bytes {
             if ctx.total_bytes < min {
-                return false;
+                return RuleMatch::No;
             }
         }
         if let Some(min) = m.min_duration_ms {
             if ctx.duration_ms < min {
-                return false;
+                return RuleMatch::No;
             }
         }
-        true
+
+        let has_protocol = !m.protocols.is_empty();
+        let has_category = !m.categories.is_empty();
+        if has_protocol || has_category {
+            // Protocol, category and min/max confidence must all be satisfied
+            // by the *same* finding: a weak finding cannot borrow the
+            // confidence of an unrelated strong finding on the flow.
+            for finding in ctx.findings {
+                if has_protocol
+                    && !m
+                        .protocols
+                        .iter()
+                        .any(|p| p.eq_ignore_ascii_case(&finding.protocol))
+                {
+                    continue;
+                }
+                if has_category
+                    && !m
+                        .categories
+                        .iter()
+                        .any(|c| c.eq_ignore_ascii_case(&finding.category))
+                {
+                    continue;
+                }
+                if finding.confidence < m.min_confidence {
+                    continue;
+                }
+                if let Some(max) = m.max_confidence {
+                    if finding.confidence > max {
+                        continue;
+                    }
+                }
+                return RuleMatch::Finding(finding);
+            }
+            return RuleMatch::No;
+        }
+
+        // Legacy rules without protocol/category selectors keep their
+        // documented flow-level confidence semantics.
+        if ctx.confidence < m.min_confidence {
+            return RuleMatch::No;
+        }
+        if let Some(max) = m.max_confidence {
+            if ctx.confidence > max {
+                return RuleMatch::No;
+            }
+        }
+        RuleMatch::Legacy
     }
 }
 
@@ -687,6 +853,7 @@ mod tests {
             proxy_score: 0.0,
             proxy_transport_score: 0.0,
             obfuscation_score: 0.0,
+            findings: &[],
         }
     }
 
@@ -749,19 +916,37 @@ mod tests {
     }
 
     #[test]
-    fn auto_blocks_only_direct_proxy_score() {
+    fn auto_blocks_only_eligible_direct_proxy_finding() {
         let rules = Rules::from_config(&Config::default()).unwrap();
-        let protocols = vec![];
+        let protocols = vec!["socks5".to_string()];
         let mut categories = std::collections::BTreeMap::new();
         categories.insert(crate::dpi::CAT_PROXY.to_string(), 0.96f32);
+        let findings = vec![Finding::new(
+            "socks5",
+            crate::dpi::CAT_PROXY,
+            0.97,
+            vec!["SOCKS5 CONNECT request".into()],
+        )];
         let mut c = ctx(&protocols, &categories, None);
-        c.proxy_score = 0.96;
+        c.findings = &findings;
+        c.proxy_score = 0.97;
         let d = rules.evaluate(&c);
         assert_eq!(d.action, Action::Drop);
         assert_eq!(d.matched_rule.as_deref(), Some("builtin:auto-block-proxy"));
+        assert_eq!(d.matched_protocol.as_deref(), Some("socks5"));
+        assert_eq!(d.matched_confidence, Some(0.97));
 
+        // Weak heuristic categories never auto-block.
+        let weak = vec![Finding::new(
+            "reality-suspected",
+            crate::dpi::CAT_OBFUSCATION,
+            0.24,
+            vec!["TLS mimicry".into()],
+        )];
+        let mut c = ctx(&protocols, &categories, None);
+        c.findings = &weak;
         c.proxy_score = 0.0;
-        c.obfuscation_score = 0.25;
+        c.obfuscation_score = 0.24;
         let d = rules.evaluate(&c);
         assert_eq!(d.action, Action::Allow);
     }
@@ -771,13 +956,160 @@ mod tests {
         let mut cfg = Config::default();
         cfg.general.auto_block_confidence = 0.9;
         let rules = Rules::from_config(&cfg).unwrap();
-        let protocols = vec![];
+        let protocols = vec!["http-connect".to_string()];
         let categories = std::collections::BTreeMap::new();
+        // Greeting-stage SOCKS5 is a proxy finding but not eligible for the
+        // automatic block; it becomes a monitor decision.
+        let findings = vec![Finding::new(
+            "socks5",
+            crate::dpi::CAT_PROXY,
+            0.72,
+            vec!["SOCKS5 greeting".into()],
+        )
+        .with_stage("greeting")];
         let mut c = ctx(&protocols, &categories, None);
-        c.proxy_score = 0.7;
+        c.findings = &findings;
+        c.proxy_score = 0.72;
         let d = rules.evaluate(&c);
         assert_eq!(d.action, Action::Monitor);
         assert!(!d.action.is_blocking());
+    }
+
+    #[test]
+    fn weak_reality_finding_cannot_borrow_tls_confidence() {
+        let mut m = MatchConfig::default();
+        m.protocols = vec!["reality-suspected".into()];
+        m.min_confidence = 0.90;
+        let rules = Rules::from_config(&config_with_rules(vec![rule(
+            "deny-reality",
+            100,
+            Action::Drop,
+            m,
+        )]))
+        .unwrap();
+        let protocols = vec!["tls".to_string(), "reality-suspected".to_string()];
+        let categories = std::collections::BTreeMap::new();
+        let findings = vec![
+            Finding::new("tls", crate::dpi::CAT_ENCRYPTED, 0.99, vec!["TLS".into()]),
+            Finding::new(
+                "reality-suspected",
+                crate::dpi::CAT_OBFUSCATION,
+                0.20,
+                vec!["weak hint".into()],
+            ),
+        ];
+        let mut c = ctx(&protocols, &categories, None);
+        c.findings = &findings;
+        c.confidence = 0.99;
+        let d = rules.evaluate(&c);
+        assert_eq!(d.action, Action::Allow, "weak REALITY hint must not borrow TLS 0.99");
+        let trace = rules.evaluate_with_trace(&c);
+        assert!(!trace.steps.iter().any(|s| s.rule == "deny-reality" && s.matched));
+
+        // The same rule matches when its own finding is strong enough.
+        let strong = vec![Finding::new(
+            "reality-suspected",
+            crate::dpi::CAT_OBFUSCATION,
+            0.95,
+            vec!["strong".into()],
+        )];
+        let mut c = ctx(&protocols, &categories, None);
+        c.findings = &strong;
+        let d = rules.evaluate(&c);
+        assert_eq!(d.action, Action::Drop);
+        assert_eq!(d.matched_protocol.as_deref(), Some("reality-suspected"));
+        assert_eq!(d.matched_confidence, Some(0.95));
+    }
+
+    #[test]
+    fn category_and_confidence_must_match_same_finding() {
+        let mut m = MatchConfig::default();
+        m.categories = vec!["obfuscation".into()];
+        m.min_confidence = 0.90;
+        let rules = Rules::from_config(&config_with_rules(vec![rule(
+            "block-obfuscation-strong",
+            10,
+            Action::Drop,
+            m,
+        )]))
+        .unwrap();
+        let protocols = vec!["tls".into(), "reality-suspected".into()];
+        let categories = std::collections::BTreeMap::new();
+        let findings = vec![
+            Finding::new("tls", crate::dpi::CAT_ENCRYPTED, 0.99, vec![]),
+            Finding::new(
+                "reality-suspected",
+                crate::dpi::CAT_OBFUSCATION,
+                0.20,
+                vec![],
+            ),
+        ];
+        let mut c = ctx(&protocols, &categories, None);
+        c.findings = &findings;
+        c.confidence = 0.99;
+        assert_eq!(rules.evaluate(&c).action, Action::Allow);
+    }
+
+    #[test]
+    fn zero_threshold_without_evidence_never_auto_blocks() {
+        let mut cfg = Config::default();
+        cfg.general.auto_block_confidence = 0.0;
+        cfg.general.monitor_confidence = 0.0;
+        let rules = Rules::from_config(&cfg).unwrap();
+        let protocols = vec![];
+        let categories = std::collections::BTreeMap::new();
+        let c = ctx(&protocols, &categories, None);
+        let d = rules.evaluate(&c);
+        assert_eq!(d.action, Action::Allow);
+        assert_eq!(d.matched_rule, None);
+
+        // TLS alone is not security-relevant, even with zero thresholds.
+        let findings = vec![Finding::new("tls", crate::dpi::CAT_ENCRYPTED, 0.99, vec![])];
+        let mut c = ctx(&protocols, &categories, None);
+        c.findings = &findings;
+        assert_eq!(rules.evaluate(&c).action, Action::Allow);
+
+        // A positive eligible finding still matches threshold zero.
+        let findings = vec![Finding::new(
+            "socks5",
+            crate::dpi::CAT_PROXY,
+            0.97,
+            vec!["request".into()],
+        )];
+        let mut c = ctx(&protocols, &categories, None);
+        c.findings = &findings;
+        assert_eq!(rules.evaluate(&c).action, Action::Drop);
+    }
+
+    #[test]
+    fn simulation_and_live_use_same_trace_semantics() {
+        let mut m = MatchConfig::default();
+        m.protocols = vec!["socks5".into()];
+        m.min_confidence = 0.9;
+        let rules = Rules::from_config(&config_with_rules(vec![rule(
+            "socks",
+            50,
+            Action::Drop,
+            m,
+        )]))
+        .unwrap();
+        let protocols = vec!["tls".into(), "socks5".into()];
+        let categories = std::collections::BTreeMap::new();
+        let findings = vec![
+            Finding::new("tls", crate::dpi::CAT_ENCRYPTED, 0.99, vec![]),
+            Finding::new("socks5", crate::dpi::CAT_PROXY, 0.20, vec!["greeting".into()])
+                .with_stage("greeting"),
+        ];
+        let mut c = ctx(&protocols, &categories, None);
+        c.findings = &findings;
+        c.confidence = 0.99;
+        assert_eq!(rules.evaluate(&c).action, Action::Allow);
+        let trace = rules.evaluate_with_trace(&c);
+        assert_eq!(trace.decision.action, Action::Allow);
+        assert!(trace
+            .steps
+            .iter()
+            .any(|s| s.rule == "socks" && !s.matched));
     }
 
     #[test]

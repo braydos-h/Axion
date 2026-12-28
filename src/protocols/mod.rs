@@ -6,8 +6,10 @@ pub mod http;
 pub mod http2;
 pub mod plaintext_proxy;
 pub mod quic;
+pub mod registry;
 pub mod socks;
 pub mod tls;
+pub mod vpn;
 
 /// Protocol parsers never examine more than this many bytes of a single
 /// direction. Flow reassembly additionally caps retained bytes.

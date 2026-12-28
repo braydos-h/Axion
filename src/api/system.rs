@@ -702,7 +702,11 @@ trait FlowAnalysisExt {
 
 impl FlowAnalysisExt for crate::flow::FlowSnapshot {
     fn analysis_is_heuristic_generation(&self) -> bool {
-        self.categories
+        self.findings.iter().any(|f| {
+            matches!(f.category.as_str(), "proxy_transport" | "obfuscation")
+                || f.evidence_strength == "weak_heuristic"
+        }) || self
+            .categories
             .keys()
             .any(|key| matches!(key.as_str(), "proxy_transport" | "obfuscation"))
     }

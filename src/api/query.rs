@@ -485,6 +485,7 @@ pub(crate) fn rule_context_from_flow_direction<'a>(
             .get(crate::dpi::CAT_OBFUSCATION)
             .copied()
             .unwrap_or(0.0),
+        findings: &flow.findings,
     })
 }
 

@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::config::{Config, Mode};
 use crate::engine::Engine;
-use crate::flow::FlowSnapshot;
+use crate::flow::{FinalFlowRecord, FlowSnapshot};
 use crate::packet::PcapReader;
 use crate::rules::RuleStore;
 use crate::telemetry::{DetectionEvent, MetricsSnapshot, Telemetry};
@@ -22,7 +22,15 @@ pub struct InspectReport {
     pub records: u64,
     pub link_types: Vec<String>,
     pub metrics: MetricsSnapshot,
+    /// One snapshot per finalized flow instance (close, timeout, eviction,
+    /// tuple reuse and EOF), independent of the bounded event ring.
     pub flows: Vec<FlowSnapshot>,
+    /// Streaming evaluator records with finalization reason, findings and
+    /// action transitions.
+    pub flow_records: Vec<FinalFlowRecord>,
+    pub finalized_total: u64,
+    pub finalized_dropped: u64,
+    pub processing_ms: u64,
     pub events: Vec<DetectionEvent>,
 }
 
@@ -92,25 +100,48 @@ where
         false,
         "pcap-file",
     )?;
+    // Offline replay uses capture timestamps for every time-dependent decision.
+    engine.set_replay_clock(true);
+    let started = std::time::Instant::now();
     let mut records = 0u64;
     let mut link_types = BTreeSet::new();
     while let Some(record) = reader.next_record()? {
         records += 1;
         link_types.insert(record.link_type.name().to_string());
         engine.process_link_frame(record.link_type, &record.data, record.timestamp);
+        // Periodic maintenance lets idle/closed flows finalize on capture time
+        // rather than waiting for wall-clock ticks.
+        if records.is_multiple_of(256) {
+            engine.maintenance();
+        }
         if !on_record(records) {
             return Ok(None);
         }
     }
     engine.maintenance();
-    let limit = limit.clamp(1, 10_000);
+    engine.finalize_active_flows("eof");
+    let flow_records = engine.final_flow_records();
+    let flows: Vec<FlowSnapshot> = flow_records
+        .iter()
+        .take(100_000)
+        .map(|record| record.snapshot.clone())
+        .collect();
+    let finalized_total = engine.flows().finalized_total();
+    let finalized_dropped = engine.flows().finalized_dropped();
+    let limit = limit.clamp(1, 100_000);
+    engine.telemetry().metrics.set_finalized_flows(finalized_total);
+    let metrics = engine.telemetry().metrics.snapshot(engine.active_flows());
     Ok(Some(InspectReport {
         pcap: label.to_string(),
         records,
         link_types: link_types.into_iter().collect(),
-        flows: engine.snapshot_flows(limit),
+        flows,
+        flow_records,
+        finalized_total,
+        finalized_dropped,
+        processing_ms: started.elapsed().as_millis() as u64,
         events: engine.telemetry().events.recent(limit),
-        metrics: engine.telemetry().metrics.snapshot(engine.active_flows()),
+        metrics,
     }))
 }
 

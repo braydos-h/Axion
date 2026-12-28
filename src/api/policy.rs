@@ -915,6 +915,8 @@ async fn simulate(
                     limit,
                 )
                 .map_err(|err| ApiError::bad_request(format!("capture replay failed: {err:#}")))?;
+                // Re-classify with the candidate rules on the recorded flows so
+                // simulation and live evaluation use identical finding context.
                 report.flows
             }
             "pcap_job" => {

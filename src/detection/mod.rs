@@ -88,6 +88,10 @@ mod tests {
     use super::*;
     use crate::dpi::Finding;
 
+    fn finding(protocol: &str, category: &str, confidence: f32) -> Finding {
+        Finding::new(protocol, category, confidence, vec![])
+    }
+
     fn analysis(findings: Vec<Finding>) -> FlowAnalysis {
         FlowAnalysis {
             findings,
@@ -97,24 +101,14 @@ mod tests {
 
     #[test]
     fn tls_alone_is_not_security_relevant() {
-        let a = analysis(vec![Finding {
-            protocol: "tls".into(),
-            category: "encrypted".into(),
-            confidence: 0.99,
-            evidence: vec![],
-        }]);
+        let a = analysis(vec![finding("tls", "encrypted", 0.99)]);
         let assessment = assess(&a, true, 0.5);
         assert!(!assessment.should_emit);
     }
 
     #[test]
     fn proxy_emits_above_threshold() {
-        let a = analysis(vec![Finding {
-            protocol: "socks5".into(),
-            category: "proxy".into(),
-            confidence: 0.97,
-            evidence: vec![],
-        }]);
+        let a = analysis(vec![finding("socks5", "proxy", 0.97)]);
         let assessment = assess(&a, true, 0.5);
         assert!(assessment.should_emit);
         assert_eq!(assessment.strongest.unwrap().protocol, "socks5");
@@ -122,24 +116,14 @@ mod tests {
 
     #[test]
     fn disabled_detection_suppresses_automatic_events() {
-        let a = analysis(vec![Finding {
-            protocol: "socks5".into(),
-            category: "proxy".into(),
-            confidence: 0.97,
-            evidence: vec![],
-        }]);
+        let a = analysis(vec![finding("socks5", "proxy", 0.97)]);
         let assessment = assess(&a, false, 0.5);
         assert!(!assessment.should_emit);
     }
 
     #[test]
     fn weak_heuristic_below_threshold_does_not_emit() {
-        let a = analysis(vec![Finding {
-            protocol: "reality-suspected".into(),
-            category: "obfuscation".into(),
-            confidence: 0.24,
-            evidence: vec![],
-        }]);
+        let a = analysis(vec![finding("reality-suspected", "obfuscation", 0.24)]);
         let assessment = assess(&a, true, 0.5);
         assert!(!assessment.should_emit);
         assert!(assessment.security_relevant);
@@ -147,12 +131,7 @@ mod tests {
 
     #[test]
     fn fingerprint_changes_with_protocols() {
-        let a = analysis(vec![Finding {
-            protocol: "tls".into(),
-            category: "encrypted".into(),
-            confidence: 0.9,
-            evidence: vec![],
-        }]);
+        let a = analysis(vec![finding("tls", "encrypted", 0.9)]);
         let mut b = a.clone();
         b.detected_protocols = vec!["tls".into(), "websocket".into()];
         assert_ne!(fingerprint(&a), fingerprint(&b));

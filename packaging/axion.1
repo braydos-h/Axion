@@ -15,7 +15,10 @@ policies, and, on Linux, can enforce verdicts inline through NFQUEUE. It can als
 terminate an optional WireGuard ingress (kernel WireGuard) and inspect the
 decrypted client traffic. An embedded operator console and HTTP API are served
 on loopback by default. Encrypted payloads are not decrypted; only observable
-metadata and decoded plaintext handshakes are classified.
+metadata and decoded plaintext handshakes are classified. Rules may carry an
+optional Unix-millisecond \fBexpires_ms\fR; expired rules are skipped (for
+example a temporary ALLOW exception), and Decision Trace records the skipped
+step.
 .PP
 The installer recommends \fBQuick Monitor\fR on a fresh host. It selects a
 capture interface, generates a real passive monitor configuration with a
@@ -90,6 +93,8 @@ Configuration path when \fB--config\fR is omitted.
 .TP
 .B AXION_API_TOKEN
 Management token override; without a token the console/API are read-only.
+Prefer this environment variable or the root-only config over \fB--token\fR so
+the token is not exposed in local process arguments.
 .TP
 .B AXION_API_BIND
 Override \fBapi.bind\fR.
@@ -102,8 +107,10 @@ Optional Pi-hole password/application password override for
 \fBintegrations.pihole\fR. Integration is disabled unless enabled in config.
 .TP
 .B AXION_STATE_DIR
-Persistent state directory (audit, backups, alert state, PCAP jobs and the
-owner-only WireGuard key/peer state).
+Persistent runtime state directory (audit, config backups, alert state, PCAP
+jobs and the owner-only WireGuard key/peer state). The nftables helper
+\fBscripts/install-nfqueue.sh\fR uses \fB/var/lib/axion-nft\fR by default (or
+its own root-owned 0700 non-symlink \fBAXION_STATE_DIR\fR override).
 .TP
 .B RUST_LOG
 Tracing filter override.
@@ -123,8 +130,19 @@ and features: passive monitor grants only \fBCAP_NET_RAW\fR; inline enforcement
 or WireGuard add \fBCAP_NET_ADMIN\fR.
 .TP
 .I /var/lib/axion
-State directory (audit.jsonl, backups/, alerts-state.json, wireguard.json and
-install-backups/ containing the installer's known-good snapshots).
+Runtime service state directory (audit.jsonl, config backups/,
+alerts-state.json, wireguard.json).
+.TP
+.I /var/lib/axion-install-backups
+Root-only (0700 root:root) installer snapshots, latest-known-good pointer and
+pre-rollback backups. Kept outside the service-writable runtime state dir;
+snapshot directories are validated and symlinked backup paths or entries are
+refused.
+.TP
+.I /var/lib/axion-nft
+Default root-only state root for \fBscripts/install-nfqueue.sh\fR (owner record,
+table snapshots and lock); defaults to 0700 root:root with symlink and
+ownership checks.
 .SH MANAGEMENT API
 The embedded console and API listen on \fBhttp://127.0.0.1:8787/\fR by default.
 Important read-only endpoints:
@@ -162,6 +180,21 @@ tunneling or a TLS reverse proxy with \fBapi.allowed_hosts\fR and
 \fBapi.cookie_secure\fR for remote access. Quick Monitor stores the generated
 token only in \fB/etc/axion/axion.toml\fR (0640 root:axion) and
 \fB/etc/axion/axion.token\fR (0600 root:root); never place it in URLs or logs.
+Configured management tokens must be at least 12 characters. Tokenless
+first-boot setup is accepted only from a direct loopback TCP peer with an
+explicit loopback Host header and no reverse-proxy forwarding headers. The
+installed binary is always mode 0755 root:root (never inherits setuid/setgid/
+sticky or group/world write bits). `--uninstall --purge` archives first and
+removes config, runtime state and installer snapshots plus the user/group,
+refusing to proceed if its root-only backup archive cannot be created. Control
+tokens/sessions and random IDs use the OS CSPRNG (failing closed if
+unavailable). Webhook URLs reject embedded credentials and fragments; stored
+display hosts omit userinfo/path/query/fragment and transport errors redact
+URLs/query tokens. Management-port exemptions in the engine apply only to the
+flow's server/destination TCP port (plus configured bypass CIDRs), never to a
+client-chosen source port 22/8787. With \fBfirewall.fail_open = false\fR,
+parser-malformed or unsupported L3 payloads are dropped and counted as
+enforcement errors; fail-open accepts them.
 Classification logs/exports omit proxy credentials, SOCKS user IDs, VLESS
 identifiers, Trojan secrets, cookies, auth headers, full query URLs and raw
 payloads. For example:

@@ -351,9 +351,10 @@ Options:
   --diagnostics        Print redacted environment/installation diagnostics.
   --uninstall          Remove binary, man page and unit; keeps config, state
                        and the axion user unless --purge is given.
-  --purge              With --uninstall: remove config, state, token copy, user
-                       and group too. Requires interactive confirmation or
-                       --yes; makes a root-only backup first.
+  --purge              With --uninstall: remove config, state, installer
+                       snapshots, token copy, user and group too. Requires
+                       interactive confirmation or --yes; makes a root-only
+                       backup archive first (including installer snapshots).
   --yes, -y            Noninteractive consent for the selected defaults (Quick
                        Monitor on a fresh install). No prompts.
   --non-interactive    Never prompt; same defaults as --yes but does not by
@@ -1237,6 +1238,8 @@ Configuration path when \fB--config\fR is omitted.
 .TP
 .B AXION_API_TOKEN
 Management token override; without a token the console/API are read-only.
+Prefer this environment variable or the root-only config over \fB--token\fR so
+the token is not exposed in local process arguments.
 .TP
 .B AXION_API_BIND
 Override \fBapi.bind\fR.

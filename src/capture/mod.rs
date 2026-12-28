@@ -82,15 +82,18 @@ impl BufferPool {
     pub fn acquire(&self) -> Vec<u8> {
         let mut buffers = self.buffers.lock();
         if let Some(mut buf) = buffers.pop() {
-            buf.clear();
-            buf.resize(self.snaplen, 0);
+            if buf.len() != self.snaplen {
+                buf.resize(self.snaplen, 0);
+            }
+            // Buffers keep their full length between reuses; live backends
+            // overwrite the prefix and truncate to the received frame length,
+            // avoiding a per-packet zero-fill under the pool lock.
             return buf;
         }
         vec![0u8; self.snaplen]
     }
 
-    pub fn release(&self, mut buf: Vec<u8>) {
-        buf.clear();
+    pub fn release(&self, buf: Vec<u8>) {
         let mut buffers = self.buffers.lock();
         if buffers.len() < self.max_buffers {
             buffers.push(buf);

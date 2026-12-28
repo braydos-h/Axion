@@ -496,12 +496,22 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                 .push("Proxy-Authorization header present (credentials not retained)".to_string());
         }
         if info.connect {
+            let connect_evidence = if info
+                .host
+                .as_deref()
+                .and_then(|host| host.parse::<std::net::IpAddr>().ok())
+                .is_some_and(|ip| ip.is_ipv6())
+            {
+                format!("HTTP CONNECT request to {target} (ipv6 authority)")
+            } else {
+                format!("HTTP CONNECT request to {target}")
+            };
             add_directed(
                 &mut out,
                 "http-connect",
                 CAT_PROXY,
                 0.97,
-                vec![format!("HTTP CONNECT request to {target}")],
+                vec![connect_evidence],
                 "client_to_server",
                 "connect_request",
                 &["http_connect_request"],

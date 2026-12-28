@@ -242,12 +242,33 @@ pub(crate) fn status_value(
 }
 
 async fn stream(State(state): State<ApiState>) -> Response {
+    static ACTIVE_STREAMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    const MAX_ACTIVE_STREAMS: usize = 32;
+    struct StreamGuard;
+    impl Drop for StreamGuard {
+        fn drop(&mut self) {
+            ACTIVE_STREAMS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    if ACTIVE_STREAMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MAX_ACTIVE_STREAMS {
+        ACTIVE_STREAMS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "too many live status streams; close another dashboard or use the 3s polling fallback",
+                "code": "stream_limit"
+            })),
+        )
+            .into_response();
+    }
+    let _guard = StreamGuard;
     let engine = state.engine.clone();
     let demo_only = state.demo_only;
     let demo_enabled = state.demo.is_some();
     let runtime = state.runtime.clone();
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(8);
     tokio::spawn(async move {
+        let _guard = _guard;
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {

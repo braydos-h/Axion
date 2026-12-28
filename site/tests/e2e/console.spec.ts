@@ -106,8 +106,27 @@ test.describe('operator console tour', () => {
 
     // Supporting text is complete and links to the guides.
     const body = await page.locator('.supporting-section').innerText();
-    for (const phrase of ['PCAP Lab', 'Alerts', 'audit', 'diagnostics', 'backups', 'Read-only by default', 'Pi-hole']) {
-      expect(body).toContain(phrase);
+    for (const phrase of [
+      'PCAP Lab',
+      'Alerts',
+      'audit',
+      'diagnostics',
+      'backups',
+      'Read-only by default',
+      'Pi-hole',
+      'three answer cards',
+      'Am I seeing traffic?',
+      'What was detected?',
+      'What would happen if I enabled blocking?',
+      'small-VPS profile',
+      'proc/meminfo',
+      'expires_ms',
+      'rule expired',
+      'two-VPS lab summary schema',
+      'Handshake stage timeline',
+      'arm-enforcement'
+    ]) {
+      expect(body.toLowerCase()).toContain(phrase.toLowerCase());
     }
     await expect(page.locator('.support-links a[href="' + appPath('/docs/console/') + '"]').first()).toBeVisible();
     await expect(page.locator('.support-links a[href="' + appPath('/docs/integrations/') + '"]').first()).toBeVisible();

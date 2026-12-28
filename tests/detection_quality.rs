@@ -1,5 +1,6 @@
-//! Measured precision/recall over the labelled synthetic fixture set.
-//! This is a regression guard, not a claim about arbitrary Internet traffic.
+//! Exact protocol/stage/action evaluation over the labelled synthetic fixture
+//! set. This is a deterministic parser regression suite, not a claim about
+//! Internet-wide accuracy; real lab sessions are evaluated separately.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,84 +11,479 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-struct Label {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Disposition {
+    MustAutoBlock,
+    MustNotBlock,
+}
+
+struct Case {
     file: &'static str,
-    proxy: bool,
+    family: &'static str,
+    protocol: &'static str,
+    stage: Option<&'static str>,
+    disposition: Disposition,
+    extra: ExtraCheck,
+}
+
+#[derive(Clone, Copy)]
+enum ExtraCheck {
+    None,
+    NoSecrets,
+    QueryStripped,
+    TlsPair,
+    ConnectAuthRequired,
+    TupleReuse,
+    MultiDatagram,
+}
+
+fn run_inspect(file: &str) -> (serde_json::Value, String) {
+    let path = fixture(file);
+    let output = Command::new(env!("CARGO_BIN_EXE_axion"))
+        .arg("inspect")
+        .arg("--pcap")
+        .arg(&path)
+        .arg("--json")
+        .output()
+        .expect("run inspect");
+    assert!(
+        output.status.success(),
+        "inspect {} failed: {}",
+        file,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|err| {
+        panic!(
+            "inspect {file} did not return JSON: {err}: {}",
+            &text[..text.len().min(400)]
+        )
+    });
+    (report, text)
+}
+
+fn snapshot_findings(report: &serde_json::Value) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    if let Some(records) = report["flow_records"].as_array() {
+        for record in records {
+            if let Some(findings) = record["snapshot"]["findings"].as_array() {
+                out.extend(findings.iter().cloned());
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(flows) = report["flows"].as_array() {
+            for flow in flows {
+                if let Some(findings) = flow["findings"].as_array() {
+                    out.extend(findings.iter().cloned());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn flow_snapshots(report: &serde_json::Value) -> Vec<serde_json::Value> {
+    if let Some(records) = report["flow_records"].as_array() {
+        return records
+            .iter()
+            .filter_map(|record| {
+                record["snapshot"]
+                    .as_object()
+                    .map(|_| record["snapshot"].clone())
+            })
+            .collect();
+    }
+    report["flows"].as_array().cloned().unwrap_or_default()
 }
 
 #[test]
-fn labelled_fixture_precision_and_recall() {
-    let labels = [
-        Label {
+fn labelled_fixture_exact_protocol_stage_and_disposition() {
+    let cases = vec![
+        Case {
             file: "benign_tls.pcap",
-            proxy: false,
+            family: "tls",
+            protocol: "tls",
+            stage: Some("client_hello"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
         },
-        Label {
+        Case {
             file: "benign_http.pcap",
-            proxy: false,
+            family: "http",
+            protocol: "http1",
+            stage: Some("request"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
         },
-        Label {
+        Case {
             file: "benign_dns.pcap",
-            proxy: false,
+            family: "dns",
+            protocol: "dns",
+            stage: Some("query"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
         },
-        Label {
+        Case {
             file: "ipv4_fragmented_dns.pcap",
-            proxy: false,
+            family: "dns",
+            protocol: "dns",
+            stage: None,
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
         },
-        Label {
+        Case {
+            file: "benign_http_absolute.pcap",
+            family: "http_proxy_control",
+            protocol: "http-forward",
+            stage: Some("absolute_form_request"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "benign_http_incomplete.pcap",
+            family: "http_incomplete",
+            protocol: "http1",
+            stage: Some("request"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "benign_tls_pair.pcap",
+            family: "tls",
+            protocol: "tls",
+            stage: None,
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::TlsPair,
+        },
+        Case {
+            file: "benign_ssh.pcap",
+            family: "ssh",
+            protocol: "ssh",
+            stage: Some("identification"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "benign_wireguard.pcap",
+            family: "wireguard",
+            protocol: "wireguard",
+            stage: Some("handshake_initiation"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "benign_ikev2.pcap",
+            family: "ipsec",
+            protocol: "ikev2",
+            stage: Some("ike_sa_init"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_socks4_ipv4.pcap",
+            family: "socks",
+            protocol: "socks4",
+            stage: Some("request"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_socks4a_hostname.pcap",
+            family: "socks",
+            protocol: "socks4",
+            stage: Some("request"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "negative_socks4_unterminated_user.pcap",
+            family: "socks_control",
+            protocol: "socks4",
+            stage: Some("userid_incomplete"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
             file: "proxy_socks5.pcap",
-            proxy: true,
+            family: "socks",
+            protocol: "socks5",
+            stage: Some("request"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
         },
-        Label {
+        Case {
+            file: "proxy_socks5_split.pcap",
+            family: "socks",
+            protocol: "socks5",
+            stage: Some("connect_established"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_socks5_auth.pcap",
+            family: "socks",
+            protocol: "socks5",
+            stage: Some("connect_established"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::NoSecrets,
+        },
+        Case {
+            file: "proxy_socks5_udp_only.pcap",
+            family: "socks_udp_control",
+            protocol: "socks5-udp",
+            stage: Some("udp_datagram"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
             file: "proxy_http_connect.pcap",
-            proxy: true,
+            family: "http_proxy",
+            protocol: "http-connect",
+            stage: Some("connect_request"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
         },
-        Label {
+        Case {
+            file: "proxy_http_connect_success.pcap",
+            family: "http_proxy",
+            protocol: "http-connect",
+            stage: Some("connect_established"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_http_connect_refused.pcap",
+            family: "http_proxy",
+            protocol: "http-connect",
+            stage: Some("connect_auth_required"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::ConnectAuthRequired,
+        },
+        Case {
+            file: "proxy_http_forward.pcap",
+            family: "http_proxy",
+            protocol: "http-forward",
+            stage: Some("absolute_form_request"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::QueryStripped,
+        },
+        Case {
             file: "proxy_vless_plaintext.pcap",
-            proxy: true,
+            family: "vless",
+            protocol: "xray-vless",
+            stage: Some("request"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
         },
-        Label {
+        Case {
             file: "proxy_trojan_plaintext.pcap",
-            proxy: true,
+            family: "trojan",
+            protocol: "trojan-plaintext",
+            stage: Some("request"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "dns_multi_datagram.pcap",
+            family: "dns",
+            protocol: "dns",
+            stage: None,
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::MultiDatagram,
+        },
+        Case {
+            file: "tcp_tuple_reuse.pcap",
+            family: "flow_lifecycle",
+            protocol: "http-connect",
+            stage: None,
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::TupleReuse,
         },
     ];
-    let mut tp = 0u32;
-    let mut fp = 0u32;
-    let mut tn = 0u32;
-    let mut fn_ = 0u32;
-    for label in &labels {
-        let path = fixture(label.file);
-        let output = Command::new(env!("CARGO_BIN_EXE_axion"))
-            .arg("inspect")
-            .arg("--pcap")
-            .arg(&path)
-            .arg("--json")
-            .output()
-            .expect("run inspect");
-        assert!(
-            output.status.success(),
-            "inspect {} failed: {}",
-            label.file,
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        let detected = report["events"]
-            .as_array()
-            .map(|e| !e.is_empty())
-            .unwrap_or(false);
-        match (label.proxy, detected) {
-            (true, true) => tp += 1,
-            (true, false) => fn_ += 1,
-            (false, true) => fp += 1,
-            (false, false) => tn += 1,
+
+    let mut failures = Vec::new();
+    let mut families = std::collections::BTreeSet::new();
+    let mut must_block_total = 0u32;
+    let mut must_block_pass = 0u32;
+    let mut must_not_block_total = 0u32;
+    let mut must_not_block_pass = 0u32;
+
+    for case in &cases {
+        families.insert(case.family);
+        if case.disposition == Disposition::MustAutoBlock {
+            must_block_total += 1;
+        } else {
+            must_not_block_total += 1;
+        }
+        let (report, text) = run_inspect(case.file);
+        let findings = snapshot_findings(&report);
+        let snapshots = flow_snapshots(&report);
+        let expected = findings.iter().find(|f| f["protocol"] == case.protocol);
+        let Some(expected) = expected else {
+            failures.push(format!(
+                "{}: expected finding protocol {:?}, got {:?}",
+                case.file,
+                case.protocol,
+                findings
+                    .iter()
+                    .filter_map(|f| f["protocol"].as_str())
+                    .collect::<Vec<_>>()
+            ));
+            continue;
+        };
+        if let Some(stage) = case.stage {
+            let actual_stage = expected["handshake_stage"].as_str().unwrap_or("");
+            if actual_stage != stage {
+                failures.push(format!(
+                    "{}: expected stage {stage:?} for {}, got {actual_stage:?}",
+                    case.file, case.protocol
+                ));
+            }
+        }
+        let blocked_flow = snapshots
+            .iter()
+            .any(|s| matches!(s["action"].as_str().unwrap_or("allow"), "drop" | "reject"));
+        match case.disposition {
+            Disposition::MustAutoBlock => {
+                let ok = blocked_flow
+                    && snapshots.iter().any(|s| {
+                        s["action"] == "drop"
+                            && s["matched_rule"] == "builtin:auto-block-proxy"
+                            && s["matched_protocol"] == case.protocol
+                            && s["blocked"] == false
+                    });
+                if ok {
+                    must_block_pass += 1;
+                } else {
+                    failures.push(format!(
+                        "{}: expected builtin auto-block on {} (inspect must report would-block, never enforce); flows={}",
+                        case.file,
+                        case.protocol,
+                        serde_json::to_string(&snapshots).unwrap_or_default()
+                    ));
+                }
+            }
+            Disposition::MustNotBlock => {
+                if blocked_flow {
+                    failures.push(format!(
+                        "{}: control traffic must not be auto-blocked; flows={}",
+                        case.file,
+                        serde_json::to_string(&snapshots).unwrap_or_default()
+                    ));
+                } else {
+                    must_not_block_pass += 1;
+                }
+            }
+        }
+        match case.extra {
+            ExtraCheck::None => {}
+            ExtraCheck::NoSecrets => {
+                for secret in ["usr1", "pwd1", "c2VjcmV0OnBhc3N3b3Jk"] {
+                    if text.contains(secret) {
+                        failures.push(format!(
+                            "{}: leaked secret {secret:?} into report",
+                            case.file
+                        ));
+                    }
+                }
+            }
+            ExtraCheck::QueryStripped => {
+                if text.contains("fixture-secret-token") || text.contains("c2VjcmV0OnBhc3N3b3Jk") {
+                    failures.push(format!(
+                        "{}: query/auth material leaked into report",
+                        case.file
+                    ));
+                }
+                if expected["confidence"].as_f64().unwrap_or(1.0) >= 0.9
+                    || expected["auto_action_eligible"] == true
+                {
+                    failures.push(format!(
+                        "{}: absolute-form evidence must stay low-confidence",
+                        case.file
+                    ));
+                }
+            }
+            ExtraCheck::TlsPair => {
+                let flow = snapshots.first().cloned().unwrap_or_default();
+                if flow["tls_offered_version"] != "TLS 1.3"
+                    || flow["tls_negotiated_version"] != "TLS 1.2"
+                {
+                    failures.push(format!(
+                        "{}: expected offered TLS 1.3 / negotiated TLS 1.2, got {:?} / {:?}",
+                        case.file, flow["tls_offered_version"], flow["tls_negotiated_version"]
+                    ));
+                }
+                let reasons = expected["reason_codes"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                if !reasons.iter().any(|r| r == "tls_version_paired") {
+                    failures.push(format!("{}: missing tls_version_paired reason", case.file));
+                }
+            }
+            ExtraCheck::ConnectAuthRequired => {
+                let http1 = findings.iter().find(|f| f["protocol"] == "http1");
+                let has_challenge = http1.is_some_and(|f| {
+                    f["reason_codes"]
+                        .as_array()
+                        .is_some_and(|codes| codes.iter().any(|c| c == "proxy_auth_challenge"))
+                });
+                if !has_challenge {
+                    failures.push(format!(
+                        "{}: missing proxy_auth_challenge reason",
+                        case.file
+                    ));
+                }
+            }
+            ExtraCheck::TupleReuse => {
+                let records = report["flow_records"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                if records.len() < 2 || !records.iter().any(|r| r["reason"] == "tuple_reuse") {
+                    failures.push(format!(
+                        "{}: expected a tuple_reuse finalized record plus the new flow, got {} records",
+                        case.file,
+                        records.len()
+                    ));
+                }
+            }
+            ExtraCheck::MultiDatagram => {
+                let flow = snapshots.first().cloned().unwrap_or_default();
+                if flow["datagrams_retained"].as_u64().unwrap_or(0) < 2 {
+                    failures.push(format!(
+                        "{}: expected bounded multi-datagram retention, got {}",
+                        case.file, flow["datagrams_retained"]
+                    ));
+                }
+            }
         }
     }
-    let precision = tp as f64 / f64::max(1.0, (tp + fp) as f64);
-    let recall = tp as f64 / f64::max(1.0, (tp + fn_) as f64);
+    let precision = must_block_pass as f64 / must_block_total.max(1) as f64;
+    let negative_accuracy = must_not_block_pass as f64 / must_not_block_total.max(1) as f64;
     eprintln!(
-        "synthetic fixtures: TP={tp} FP={fp} TN={tn} FN={fn_} precision={precision:.3} recall={recall:.3}"
+        "synthetic exact fixture suite: cases={} families={} auto-block={}/{} control-no-drop={}/{} precision={:.3} control_accuracy={:.3}",
+        cases.len(), families.len(), must_block_pass, must_block_total, must_not_block_pass, must_not_block_total, precision, negative_accuracy
     );
-    assert_eq!(fn_, 0, "missed labelled proxy fixtures");
-    assert_eq!(fp, 0, "false positives on labelled benign fixtures");
-    assert!(precision >= 0.999 && recall >= 0.999);
+    assert!(
+        failures.is_empty(),
+        "detection quality failures:\n  - {}",
+        failures.join("\n  - ")
+    );
+    assert_eq!(must_block_pass, must_block_total);
+    assert_eq!(must_not_block_pass, must_not_block_total);
+}
+
+#[test]
+fn replay_is_deterministic_and_finalizes_every_flow() {
+    let (report_a, _) = run_inspect("proxy_socks5_split.pcap");
+    let (report_b, _) = run_inspect("proxy_socks5_split.pcap");
+    assert_eq!(report_a["flow_records"], report_b["flow_records"]);
+    assert_eq!(report_a["events"], report_b["events"]);
+    assert_eq!(
+        report_a["finalized_total"].as_u64(),
+        Some(report_a["flow_records"].as_array().unwrap().len() as u64)
+    );
+    assert_eq!(report_a["finalized_dropped"].as_u64(), Some(0));
 }

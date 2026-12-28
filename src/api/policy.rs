@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use toml_edit::{DocumentMut, Item, Value as TomlValue};
 
-use crate::config::{Config, PolicyConfig, RuleConfig, ValidationIssue};
+use crate::config::{Config, EndpointPolicyConfig, PolicyConfig, RuleConfig, ValidationIssue};
 use crate::flow::FlowSnapshot;
 use crate::rules::{Decision, RuleStatView, Rules};
 use crate::runtime::{ConfigApplyError, Runtime};
@@ -44,6 +44,14 @@ pub(crate) fn router() -> Router<ApiState> {
         .route("/api/v1/policy", put(update_policy))
         .route("/api/v1/catalog", get(catalog))
         .route("/api/v1/samples", get(samples))
+        .route(
+            "/api/v1/endpoint-policies",
+            get(list_endpoint_policies).post(create_endpoint_policy),
+        )
+        .route(
+            "/api/v1/endpoint-policies/{id}",
+            put(update_endpoint_policy).delete(delete_endpoint_policy),
+        )
 }
 
 fn require_runtime(state: &ApiState) -> Result<Arc<Runtime>, ApiError> {
@@ -915,6 +923,8 @@ async fn simulate(
                     limit,
                 )
                 .map_err(|err| ApiError::bad_request(format!("capture replay failed: {err:#}")))?;
+                // Re-classify with the candidate rules on the recorded flows so
+                // simulation and live evaluation use identical finding context.
                 report.flows
             }
             "pcap_job" => {
@@ -925,10 +935,10 @@ async fn simulate(
                 let detail = pcap
                     .get(job_id)
                     .ok_or_else(|| ApiError::not_found(format!("pcap job {job_id:?} not found")))?;
-                detail
+                let report = detail
                     .report
-                    .map(|report| report.flows)
-                    .ok_or_else(|| ApiError::conflict("pcap job has no completed report yet"))?
+                    .ok_or_else(|| ApiError::conflict("pcap job has no completed report yet"))?;
+                report.flows.iter().take(limit).cloned().collect()
             }
             _ => engine.flows().snapshots(limit),
         };
@@ -976,17 +986,26 @@ async fn simulate(
 
 async fn catalog(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     let _ = require_runtime(&state).ok();
+    let registry = crate::protocols::registry::catalog_json();
+    let protocols = crate::protocols::registry::ids();
     Ok(Json(json!({
         "actions": ["allow", "drop", "reject", "log", "monitor"],
-        "transports": ["tcp", "udp", "icmp", "icmpv6"],
+        "transports": ["tcp", "udp", "icmp", "icmpv6", "ip-50"],
         "directions": ["either", "client_to_server", "server_to_client"],
-        "protocols": [
-            "tls", "tls-in-connect", "http1", "http2", "websocket", "websocket-transport",
-            "grpc", "grpc-transport", "dns", "quic", "socks4", "socks5", "socks5-udp",
-            "http-connect", "xray-vless", "trojan-plaintext", "vmess-suspected",
-            "reality-suspected", "xtls-suspected"
-        ],
+        "protocols": protocols,
+        "protocol_registry": registry,
         "categories": ["proxy", "proxy_transport", "obfuscation", "encrypted", "http", "dns"],
+        "finding_fields": [
+            "protocol", "family", "category", "observed_layer", "direction",
+            "handshake_stage", "evidence_strength", "confidence", "score",
+            "reason_codes", "limitation", "time_first_seen_ms",
+            "auto_action_eligible", "evidence"
+        ],
+        "match_semantics": {
+            "finding_scoped": "When protocols or categories are set, one finding must satisfy the protocol selector, category selector and min/max confidence together.",
+            "legacy": "Rules without protocol/category selectors compare min/max confidence to the flow-level maximum and never borrow a finding confidence for a protocol claim.",
+            "endpoint_policies": "Explicit operator-supplied endpoint deny with scope, source, owner and expiry; separate from protocol detection."
+        },
         "match_fields": [
             {"key": "src_cidrs", "type": "cidr_list"},
             {"key": "dst_cidrs", "type": "cidr_list"},
@@ -1003,6 +1022,213 @@ async fn catalog(State(state): State<ApiState>) -> Result<Json<Value>, ApiError>
             {"key": "min_bytes", "type": "u64"},
             {"key": "min_duration_ms", "type": "u64"}
         ],
+    })))
+}
+
+#[derive(Serialize)]
+struct EndpointPoliciesDoc<'a> {
+    endpoint_policies: &'a [EndpointPolicyConfig],
+}
+
+fn set_endpoint_policies_in_doc(
+    doc: &mut DocumentMut,
+    policies: &[EndpointPolicyConfig],
+) -> Result<(), ApiError> {
+    let serialized = toml::to_string(&EndpointPoliciesDoc {
+        endpoint_policies: policies,
+    })
+    .map_err(|err| ApiError::internal(format!("serialize endpoint policies: {err}")))?;
+    let parsed: DocumentMut = serialized
+        .parse()
+        .map_err(|err| ApiError::internal(format!("parse serialized endpoint policies: {err}")))?;
+    match parsed.get("endpoint_policies") {
+        Some(item) => doc["endpoint_policies"] = item.clone(),
+        None => {
+            doc.remove("endpoint_policies");
+        }
+    }
+    Ok(())
+}
+
+async fn list_endpoint_policies(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
+    let runtime = require_runtime(&state)?;
+    let config = runtime.engine.config();
+    let now = crate::flow::unix_ms();
+    let policies: Vec<Value> = config
+        .endpoint_policies
+        .iter()
+        .map(|policy| {
+            let expired = policy.expires_ms.is_some_and(|expires| now > expires);
+            let status = if !policy.enabled {
+                "disabled"
+            } else if expired {
+                "expired"
+            } else {
+                "active"
+            };
+            let mut value = serde_json::to_value(policy).unwrap_or_else(|_| json!({}));
+            value["state"] = json!(status);
+            value
+        })
+        .collect();
+    Ok(Json(json!({
+        "policies": policies,
+        "now_ms": now,
+        "semantics": "Operator-supplied endpoint deny. This earns no protocol-detection credit; scope/source/owner/expiry/rollback are recorded in the audit trail.",
+    })))
+}
+
+async fn create_endpoint_policy(
+    State(state): State<ApiState>,
+    Extension(auth): Extension<AuthInfo>,
+    Json(policy): Json<EndpointPolicyConfig>,
+) -> Result<Json<Value>, ApiError> {
+    let runtime = require_runtime(&state)?;
+    let expected_version = runtime.config_revision();
+    let mut config = (*runtime.engine.config()).clone();
+    if config
+        .endpoint_policies
+        .iter()
+        .any(|existing| existing.id == policy.id)
+    {
+        return Err(ApiError::conflict(format!(
+            "endpoint policy {:?} already exists",
+            policy.id
+        )));
+    }
+    let mut policy = policy;
+    if policy.created_ms == 0 {
+        policy.created_ms = crate::flow::unix_ms();
+    }
+    config.endpoint_policies.push(policy);
+    let mut doc = current_document(&runtime)?;
+    set_endpoint_policies_in_doc(&mut doc, &config.endpoint_policies)?;
+    let outcome = runtime
+        .apply_config_text(
+            &doc.to_string(),
+            Some(expected_version),
+            &auth.actor,
+            auth.remote.clone(),
+        )
+        .map_err(map_apply_error)?;
+    runtime.audit.record(
+        &auth.actor,
+        "endpoint_policy.enroll",
+        config
+            .endpoint_policies
+            .last()
+            .map(|policy| policy.id.clone())
+            .unwrap_or_default(),
+        format!(
+            "enrolled endpoint deny scope={} owner={} source={} expires_ms={:?}",
+            config
+                .endpoint_policies
+                .last()
+                .map(|p| p.scope.as_str())
+                .unwrap_or(""),
+            config
+                .endpoint_policies
+                .last()
+                .map(|p| p.owner.as_str())
+                .unwrap_or(""),
+            config
+                .endpoint_policies
+                .last()
+                .map(|p| p.source.as_str())
+                .unwrap_or(""),
+            config.endpoint_policies.last().and_then(|p| p.expires_ms)
+        ),
+        "ok",
+        auth.remote.clone(),
+    );
+    Ok(Json(json!({
+        "message": "endpoint policy enrolled",
+        "outcome": outcome,
+        "policies": runtime.engine.config().endpoint_policies,
+    })))
+}
+
+async fn update_endpoint_policy(
+    State(state): State<ApiState>,
+    Extension(auth): Extension<AuthInfo>,
+    Path(id): Path<String>,
+    Json(mut policy): Json<EndpointPolicyConfig>,
+) -> Result<Json<Value>, ApiError> {
+    let runtime = require_runtime(&state)?;
+    let expected_version = runtime.config_revision();
+    let mut config = (*runtime.engine.config()).clone();
+    let Some(index) = config
+        .endpoint_policies
+        .iter()
+        .position(|existing| existing.id == id)
+    else {
+        return Err(ApiError::not_found(format!(
+            "endpoint policy {id:?} not found"
+        )));
+    };
+    if policy.id != id {
+        return Err(ApiError::bad_request(
+            "endpoint policy id in body must match the path id",
+        ));
+    }
+    if policy.created_ms == 0 {
+        policy.created_ms = config.endpoint_policies[index].created_ms;
+    }
+    config.endpoint_policies[index] = policy;
+    let mut doc = current_document(&runtime)?;
+    set_endpoint_policies_in_doc(&mut doc, &config.endpoint_policies)?;
+    let outcome = runtime
+        .apply_config_text(
+            &doc.to_string(),
+            Some(expected_version),
+            &auth.actor,
+            auth.remote.clone(),
+        )
+        .map_err(map_apply_error)?;
+    Ok(Json(json!({
+        "message": "endpoint policy updated",
+        "outcome": outcome,
+        "policies": runtime.engine.config().endpoint_policies,
+    })))
+}
+
+async fn delete_endpoint_policy(
+    State(state): State<ApiState>,
+    Extension(auth): Extension<AuthInfo>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let runtime = require_runtime(&state)?;
+    let expected_version = runtime.config_revision();
+    let mut config = (*runtime.engine.config()).clone();
+    let before = config.endpoint_policies.len();
+    config.endpoint_policies.retain(|policy| policy.id != id);
+    if config.endpoint_policies.len() == before {
+        return Err(ApiError::not_found(format!(
+            "endpoint policy {id:?} not found"
+        )));
+    }
+    let mut doc = current_document(&runtime)?;
+    set_endpoint_policies_in_doc(&mut doc, &config.endpoint_policies)?;
+    let outcome = runtime
+        .apply_config_text(
+            &doc.to_string(),
+            Some(expected_version),
+            &auth.actor,
+            auth.remote.clone(),
+        )
+        .map_err(map_apply_error)?;
+    runtime.audit.record(
+        &auth.actor,
+        "endpoint_policy.rollback",
+        &id,
+        "endpoint policy removed (rollback)".to_string(),
+        "ok",
+        auth.remote.clone(),
+    );
+    Ok(Json(json!({
+        "message": "endpoint policy removed (rollback)",
+        "outcome": outcome,
+        "policies": runtime.engine.config().endpoint_policies,
     })))
 }
 

@@ -156,6 +156,11 @@ pub(crate) fn attach_event_correlations(
     if events.is_empty() {
         return;
     }
+    // Avoid cloning flow snapshots when Pi-hole has no cached queries (for
+    // example when the integration is disabled): correlation is impossible.
+    if correlation_queries(state, demo_base_ms).0.is_empty() {
+        return;
+    }
     let mut flows = match &state.runtime {
         Some(runtime) => runtime.engine.flows().snapshots(2_000),
         None => return,
@@ -911,7 +916,7 @@ mod tests {
         .unwrap();
         let state = ApiState {
             engine,
-            token: crate::api::ApiToken::new(Some("secret")),
+            token: crate::api::ApiToken::new(Some("secret-token-123")),
             demo: None,
             demo_only: false,
             runtime: Some(Arc::clone(&runtime)),
@@ -931,7 +936,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri(uri)
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -950,7 +955,7 @@ mod tests {
         let mock = MockPiHole::start();
         mock.set_password(Some("pihole-secret-value"));
         let mut config = Config::default();
-        config.api.token = Some("secret".to_string());
+        config.api.token = Some("secret-token-123".to_string());
         config.integrations.pihole = crate::config::PiHoleConfig {
             enabled: true,
             url: mock.url(),
@@ -1028,7 +1033,7 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/api/v1/integrations/pihole/test")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .header("content-type", "application/json")
                     .body(Body::from("{}"))
                     .unwrap(),
@@ -1065,7 +1070,7 @@ mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri("/api/v1/integrations/pihole/config")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .header("content-type", "application/json")
                     .body(Body::from(
                         r#"{"enabled":false,"poll_interval_seconds":15,"password":"pihole-secret-value"}"#,

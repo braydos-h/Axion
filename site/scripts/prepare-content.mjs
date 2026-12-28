@@ -58,8 +58,12 @@ const GUIDE_DEFS = [
   { file: 'TESTING.md', slug: 'testing', group: 'integrate', navLabel: 'Testing & measurement', order: 12 },
   { file: 'DEVELOPMENT.md', slug: 'development', group: 'integrate', navLabel: 'Development', order: 13 },
   { file: 'RELEASING.md', slug: 'releasing', group: 'integrate', navLabel: 'Releasing', order: 14 },
-  { file: 'RELEASE_NOTES_v1.2.0.md', slug: 'release-notes-v1-2-0', group: 'release', navLabel: 'Release notes v1.2.0', order: 15 }
+  { file: 'RELEASE_NOTES_v2.0.0.md', slug: 'release-notes-v2-0-0', group: 'release', navLabel: 'Release notes v2.0.0', order: 15 },
+  { file: 'RELEASE_NOTES_v1.2.0.md', slug: 'release-notes-v1-2-0', group: 'release', navLabel: 'Release notes v1.2.0', order: 16 }
 ];
+
+// Internal progress/checkpoint notes are not part of the public documentation.
+const EXCLUDED_DOC_FILES = new Set(['AXION_2_PROGRESS.md']);
 
 const GUIDE_GROUPS = [
   { id: 'start', label: 'Start and investigate', description: 'Open the console, run the demo and understand what each screen is for.' },
@@ -627,7 +631,9 @@ const repoMeta = {
 // ---------------------------------------------------------------------------
 // 4. Render documentation guides
 // ---------------------------------------------------------------------------
-const filesOnDisk = fs.readdirSync(docsDir).filter((name) => name.endsWith('.md'));
+const filesOnDisk = fs
+  .readdirSync(docsDir)
+  .filter((name) => name.endsWith('.md') && !EXCLUDED_DOC_FILES.has(name));
 const defsByFile = new Map(GUIDE_DEFS.map((def) => [def.file, def]));
 const extraDefs = [];
 for (const file of filesOnDisk.sort()) {

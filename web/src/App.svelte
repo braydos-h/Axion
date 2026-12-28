@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import {
     Command,
     Lock,
@@ -51,7 +51,20 @@
 
   let paletteOpen = $state(false);
   let sidebarOpen = $state(false);
+  let sidebarEl: HTMLElement | undefined = $state();
+  let menuButton: HTMLButtonElement | undefined = $state();
   let nowTick = $state(Date.now());
+
+  async function openSidebar() {
+    sidebarOpen = true;
+    await tick();
+    sidebarEl?.querySelector<HTMLElement>('a, button')?.focus();
+  }
+
+  function closeSidebar(restoreFocus = false) {
+    sidebarOpen = false;
+    if (restoreFocus) menuButton?.focus();
+  }
 
   onMount(() => {
     theme.init();
@@ -59,7 +72,10 @@
       if (!session.setupRequired && (session.authenticated || !session.authRequired)) status.connect();
     });
     const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      if (event.key === 'Escape' && sidebarOpen) {
+        event.preventDefault();
+        closeSidebar(true);
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         paletteOpen = !paletteOpen;
       } else if (
@@ -126,6 +142,7 @@
   const liveText = $derived.by(() => {
     if (status.paused) return 'Live updates paused';
     if (status.connected) return `Live · ${timeAgo(status.lastUpdate)}`;
+    if (status.lastUpdate) return `Polling · ${timeAgo(status.lastUpdate)}`;
     return 'Reconnecting…';
   });
 
@@ -146,9 +163,9 @@
   <Setup />
 {:else}
   <div class="app-shell">
-    <button type="button" class="sidebar-scrim {sidebarOpen ? 'open' : ''}" aria-label="Close navigation" onclick={() => (sidebarOpen = false)}></button>
-    <aside class="sidebar {sidebarOpen ? 'open' : ''}" aria-label="Primary navigation">
-      <a class="brand" href="#/overview" onclick={() => (sidebarOpen = false)}>
+    <button type="button" class="sidebar-scrim {sidebarOpen ? 'open' : ''}" aria-label="Close navigation" onclick={() => closeSidebar(true)}></button>
+    <aside id="primary-sidebar" bind:this={sidebarEl} class="sidebar {sidebarOpen ? 'open' : ''}" aria-label="Primary navigation">
+      <a class="brand" href="#/overview" onclick={() => closeSidebar(false)}>
         <span class="brand-mark">
           <svg width="22" height="22" viewBox="0 0 64 64" aria-hidden="true">
             <path d="M14 42 L29 18 L39 34 L50 20" fill="none" stroke="var(--accent)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" />
@@ -177,7 +194,7 @@
                 class="nav-item {path === item.id ? 'active' : ''}"
                 href={`#/${item.id}`}
                 aria-current={path === item.id ? 'page' : undefined}
-                onclick={() => (sidebarOpen = false)}
+                onclick={() => closeSidebar(false)}
                 title={item.description}
               >
                 <Icon size={16} />
@@ -199,7 +216,7 @@
 
     <div class="main-column">
       <header class="topbar">
-        <button class="btn ghost icon mobile-menu" type="button" aria-label="Open navigation" onclick={() => (sidebarOpen = true)}>
+        <button bind:this={menuButton} class="btn ghost icon mobile-menu" type="button" aria-label="Open navigation" aria-controls="primary-sidebar" aria-expanded={sidebarOpen} onclick={() => void openSidebar()}>
           <Menu size={18} />
         </button>
         <div class="topbar-title">

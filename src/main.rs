@@ -63,6 +63,24 @@ enum Command {
     },
     /// Run environment and deployment preflight checks
     Doctor(DoctorArgs),
+    /// Query strict machine-readable readiness from a running Axion API
+    Readiness(ReadinessArgs),
+}
+
+#[derive(clap::Args)]
+struct ReadinessArgs {
+    /// Management API address (defaults to api.bind)
+    #[arg(long)]
+    api: Option<SocketAddr>,
+    /// Management bearer token
+    #[arg(long)]
+    token: Option<String>,
+    /// Print raw JSON
+    #[arg(long)]
+    json: bool,
+    /// Treat waiting-for-traffic as ready (not recommended for install verification)
+    #[arg(long)]
+    allow_waiting: bool,
 }
 
 #[derive(clap::Args)]
@@ -140,6 +158,9 @@ struct InspectArgs {
     /// Number of flows/events to print
     #[arg(long, default_value_t = 20)]
     limit: usize,
+    /// Print one JSON record per finalized flow instance (streaming JSONL)
+    #[arg(long)]
+    jsonl: bool,
     /// Open the read-only console workbench on loopback for this capture
     #[arg(long)]
     serve: bool,
@@ -241,6 +262,10 @@ async fn main() -> Result<()> {
             init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
             run_doctor(config, &path, args)
         }
+        Command::Readiness(args) => {
+            init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
+            run_readiness(args, &path)
+        }
     }
 }
 
@@ -340,6 +365,73 @@ fn run_doctor(config: Config, path: &Path, args: DoctorArgs) -> Result<()> {
     let failures = checks.iter().filter(|check| check.status == "fail").count();
     let warnings = checks.iter().filter(|check| check.status == "warn").count();
     println!("  summary: {failures} failure(s), {warnings} warning(s)");
+    if failures > 0 {
+        std::process::exit(2);
+    }
+    Ok(())
+}
+
+fn run_readiness(args: ReadinessArgs, path: &Path) -> Result<()> {
+    let config = load_config(path, path.exists())?;
+    let addr = api_addr(&config, args.api);
+    let token = args.token.or_else(|| config.api.token.clone());
+    let (status, body) = http_call(addr, "GET", "/api/v1/readiness", token.as_deref(), None)?;
+    if status != 200 {
+        bail!(
+            "Axion readiness API returned HTTP {status}: {}",
+            api_error_message(&body)
+        );
+    }
+    let value: Value = serde_json::from_str(&body).context("parse readiness JSON")?;
+    let state = value["state"].as_str().unwrap_or("unknown");
+    let ready = value["ready"].as_bool().unwrap_or(false)
+        || (args.allow_waiting && state == "waiting_for_traffic");
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Axion readiness: {} ({})  version={}  mode={} (configured {})  backend={}  interface={}",
+            if ready { "READY" } else { "NOT READY" },
+            state,
+            value["version"].as_str().unwrap_or("?"),
+            value["effective_mode"].as_str().unwrap_or("?"),
+            value["configured_mode"].as_str().unwrap_or("?"),
+            value["backend"].as_str().unwrap_or("?"),
+            value["interface"].as_str().unwrap_or("?")
+        );
+        println!(
+            "  console={}  packets={}  last_packet_age_ms={}  restart_pending={}",
+            value["console_url"].as_str().unwrap_or("?"),
+            value["packets_total"].as_u64().unwrap_or(0),
+            value["last_packet_age_ms"]
+                .as_u64()
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "never".to_string()),
+            value["restart_pending"].as_bool().unwrap_or(false)
+        );
+        if let Some(command) = value["ssh_forward_command"].as_str() {
+            println!("  ssh forward: {command}");
+        }
+        println!("  next: {}", value["next_action"].as_str().unwrap_or("-"));
+        if let Some(checks) = value["checks"].as_array() {
+            for check in checks {
+                println!(
+                    "  [{}] {}: {}",
+                    check["status"].as_str().unwrap_or("?"),
+                    check["id"].as_str().unwrap_or("?"),
+                    check["detail"].as_str().unwrap_or("")
+                );
+            }
+        }
+        if let Some(warnings) = value["warnings"].as_array() {
+            for warning in warnings {
+                println!("  warning: {}", warning.as_str().unwrap_or(""));
+            }
+        }
+    }
+    if !ready {
+        std::process::exit(2);
+    }
     Ok(())
 }
 
@@ -842,8 +934,14 @@ async fn run_inspect(
         return run_inspect_serve(args, config, path, log_buffer).await;
     }
     // Offline analysis is always monitor-only and uses the supplied policy.
-    let report = axion::inspect::inspect_path(&args.pcap, config, args.limit.clamp(1, 10_000))?;
+    let report = axion::inspect::inspect_path(&args.pcap, config, args.limit.clamp(1, 100_000))?;
 
+    if args.jsonl {
+        for record in &report.flow_records {
+            println!("{}", serde_json::to_string(record)?);
+        }
+        return Ok(());
+    }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
@@ -869,8 +967,10 @@ async fn run_inspect(
         report.metrics.fragment_drops
     );
     println!(
-        "  detections: {}  would-block decisions were evaluated but NOT enforced",
-        report.metrics.detections_total
+        "  detections: {}  finalized flows: {}  processing: {} ms  would-block decisions were evaluated but NOT enforced",
+        report.metrics.detections_total,
+        report.finalized_total,
+        report.processing_ms
     );
     let protocols = report
         .metrics
@@ -906,8 +1006,13 @@ async fn run_inspect(
     }
 
     if !report.flows.is_empty() {
-        println!("\nTop flows ({} shown):", report.flows.len());
-        for flow in &report.flows {
+        let shown = report.flows.len().min(args.limit.max(1));
+        println!(
+            "\nFinalized flows ({} shown of {}):",
+            shown,
+            report.flows.len()
+        );
+        for flow in report.flows.iter().take(shown) {
             println!(
                 "  {} -> {}  {}  protocols={}  bytes={}  proxy={:.2}  action={}{}",
                 flow.client,
@@ -946,6 +1051,7 @@ async fn run_inspect_serve(
     }
     config.general.mode = Mode::Monitor;
     config.general.dry_run = true;
+    config.general.setup_wizard = false;
     config.api.enabled = true;
     config.api.bind = bind;
     config.api.token = None;
@@ -971,6 +1077,7 @@ async fn run_inspect_serve(
         false,
         "pcap-file",
     )?;
+    engine.set_replay_clock(true);
     let mut reader = PcapReader::open(&args.pcap)
         .with_context(|| format!("open pcap {}", args.pcap.display()))?;
     let mut records = 0u64;
@@ -979,6 +1086,7 @@ async fn run_inspect_serve(
         engine.process_link_frame(record.link_type, &record.data, record.timestamp);
     }
     engine.maintenance();
+    engine.finalize_active_flows("eof");
     engine.set_capture_info(format!("inspect:{}", args.pcap.display()), 0);
     engine.set_backend("pcap-file");
 
@@ -1103,12 +1211,15 @@ fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>> {
     while let Some(line_end) = body.windows(2).position(|w| w == b"\r\n") {
         let size_text = String::from_utf8_lossy(&body[..line_end]);
         let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("0").trim(), 16)
-            .unwrap_or(0);
+            .map_err(|_| anyhow::anyhow!("invalid chunk size in HTTP response"))?;
         body = &body[line_end + 2..];
         if size == 0 {
             break;
         }
-        if body.len() < size + 2 {
+        let Some(needed) = size.checked_add(2) else {
+            bail!("invalid chunk size in HTTP response");
+        };
+        if body.len() < needed {
             bail!("truncated chunked HTTP response");
         }
         out.extend_from_slice(&body[..size]);
@@ -1141,4 +1252,20 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = mp + if mp < 10 { 3 } else { -9 };
     (y + i64::from(m <= 2), m as u32, d as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_chunked;
+
+    #[test]
+    fn decode_chunked_handles_valid_and_overflow_sizes() {
+        assert_eq!(
+            decode_chunked(b"4\r\n{\"a\"\r\n1\r\n}\r\n0\r\n\r\n").unwrap(),
+            b"{\"a\"}"
+        );
+        assert!(decode_chunked(b"ffffffffffffffff\r\nx").is_err());
+        assert!(decode_chunked(b"zz\r\nx").is_err());
+        assert!(decode_chunked(b"5\r\nabc").is_err());
+    }
 }

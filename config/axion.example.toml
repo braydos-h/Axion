@@ -20,8 +20,9 @@ event_capacity = 4096
 auto_block_confidence = 0.92
 monitor_confidence = 0.50
 log_level = "info"
-# First-boot browser setup. The installer's bootstrap config sets this to true
-# until the console wizard has written the real configuration.
+# First-boot browser setup. Only the --profile api-only/bootstrap config sets
+# this to true until the console wizard writes a real configuration. Quick
+# Monitor writes a complete monitor config with setup_wizard = false.
 setup_wizard = false
 
 [capture]
@@ -29,6 +30,8 @@ setup_wizard = false
 backend = "auto"
 interface = "eth0"
 # Set pcap_file to replay a capture with `axion start` instead of live capture.
+# Runtime replay enables the capture-timestamp replay clock and a single
+# ordered worker; stopping capture resets the replay clock.
 # pcap_file = "/path/to/capture.pcap"
 # 2048 bytes covers normal Ethernet frames; raise for jumbo/truncated captures.
 snaplen = 2048
@@ -42,10 +45,11 @@ include_outgoing = true
 [api]
 enabled = true
 bind = "127.0.0.1:8787"
-# Optional management token. Required for non-loopback bind unless explicitly
-# allowed below. AXION_API_TOKEN overrides this value. Without a token the
-# console is served read-only (GET requests only).
-# token = "change-me"
+# Optional management token, at least 12 characters (use a long random value).
+# Required for non-loopback bind unless explicitly allowed below.
+# AXION_API_TOKEN overrides this value. Without a token the console is served
+# read-only (GET requests only).
+# token = "replace-with-a-long-random-token"
 allow_insecure_remote = false
 request_body_limit = 65536
 # Extra Host header values accepted for cookie-authenticated browser sessions
@@ -65,9 +69,14 @@ log_detections = true
 queue_num = 0
 queue_max_len = 1024
 batch_size = 64
-# Mirrors NFQA_CFG_F_FAIL_OPEN. fail-closed deployments should set false and
-# must ensure the queue is always serviced.
+# Mirrors NFQA_CFG_F_FAIL_OPEN. With false (fail-closed), parser-malformed or
+# unsupported L3 payloads are dropped and counted as enforcement errors; with
+# true they are accepted. fail-closed deployments must ensure the queue is
+# always serviced.
 fail_open = true
+# Management-port bypass applies only to the flow's server/destination TCP
+# port (plus bypass_cidrs); a client-chosen source port never bypasses rules
+# or NFQUEUE, though replies on an exempt established flow are exempt too.
 bypass_tcp_ports = [22, 8787]
 bypass_cidrs = ["127.0.0.0/8", "::1/128"]
 # NFQUEUE supports ACCEPT/DROP; REJECT rules are enforced as DROP.
@@ -124,7 +133,49 @@ max_cached_queries = 10000
 # owner-only (0600); config responses and diagnostics redact it.
 # password = "use-an-application-password-or-AXION_PIHOLE_PASSWORD"
 
+# Example endpoint policy (disabled for safety). Operator-supplied endpoint
+# policies explicitly deny an enrolled destination and earn NO protocol-
+# detection credit. Validation requires a unique id (1-64 chars: letters,
+# digits, '-', '_' or '.'), at least one dst_cidr, non-empty source/owner/scope
+# (1-128 chars), action = "drop" or "reject", dst_ports in 1..65535 (empty =
+# all ports), src_cidrs optional (empty = any client), and optional expires_ms
+# (absolute Unix milliseconds; replay uses capture time). Precedence: global
+# allowlist -> global blocklist -> ALLOW rules (when allow_overrides = true)
+# -> enabled endpoint policies in config order (expired/disabled are trace-only)
+# -> remaining rules -> built-in auto policy -> default action.
+# Manage these through the console Policies panel or /api/v1/endpoint-policies,
+# which validate, back up and audit enrollment/rollback.
+# [[endpoint_policies]]
+# id = "lab-dedicated-endpoint"
+# description = "Explicitly enrolled lab endpoint (not protocol detection)"
+# enabled = false
+# action = "drop"
+# dst_cidrs = ["198.51.100.40/32"]
+# dst_ports = [443]
+# src_cidrs = ["192.0.2.0/24"]
+# source = "operator"
+# owner = "network-team"
+# scope = "lab-only"
+# created_ms = 1798416000000
+# expires_ms = 1798502400000
+# reason = "Reviewed dedicated endpoint enrollment"
+
 # Example rules. Remove or adapt them before enforcing.
+# With protocols and/or categories present, one finding must satisfy the
+# protocol selector, category selector and min/max confidence together
+# (finding-scoped matching). Rules without protocol/category selectors compare
+# confidence to the flow-level maximum (legacy flow-level semantics).
+# Optional `expires_ms` is an absolute Unix-millisecond expiry (engine/capture
+# clock); expired rules are skipped and Decision Trace records "rule expired".
+# Use it for time-limited exceptions, e.g. a temporary ALLOW rule; rollback is
+# still deleting the rule (Policies save/batch) or restoring a config backup.
+# [[rules]]
+# name = "temporary-allow-partner"
+# priority = 1
+# action = "allow"
+# expires_ms = 1798502400000
+# [rules.match]
+# sni = ["*.partner.example"]
 [[rules]]
 name = "block-plaintext-proxies"
 description = "Drop decoded SOCKS5, CONNECT, VLESS and Trojan handshakes."

@@ -236,7 +236,7 @@
               binary and is not offered for download.
             </p>
             <ul class="aside-links">
-              <li><a class="link-arrow" href={href('/docs/release-notes-v1-2-0/')}>v1.2.0 release notes <ArrowRight size={14} strokeWidth={1.9} aria-hidden="true" /></a></li>
+              <li><a class="link-arrow" href={href('/docs/release-notes-v2-0-0/')}>v{sourceVersion} release notes (prepared) <ArrowRight size={14} strokeWidth={1.9} aria-hidden="true" /></a></li>
               <li><a class="link-arrow" href={repoMeta.links.changelog} target="_blank" rel="noopener noreferrer">CHANGELOG.md <ArrowUpRight size={13} strokeWidth={1.9} aria-hidden="true" /></a></li>
             </ul>
           </div>
@@ -246,7 +246,8 @@
           <h2><ShieldCheck size={16} strokeWidth={1.8} aria-hidden="true" /> Verify before running</h2>
           <p>
             Every release page lists its own assets. Save the archive with <code>SHA256SUMS</code> and verify
-            the selected file before extraction.
+            the selected file before extraction. The prepared 2.0.0 one-file installer and offline candidate
+            commands are described on the Download page.
           </p>
           <ul class="aside-links">
             <li><a class="link-arrow" href={href('/download/#run-locally')}>Install and verification steps <ArrowRight size={14} strokeWidth={1.9} aria-hidden="true" /></a></li>

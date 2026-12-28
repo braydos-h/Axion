@@ -1,44 +1,65 @@
 <script lang="ts">
-  import { BookOpen, Shield, SlidersHorizontal, Terminal } from '@lucide/svelte';
+  import { onMount } from 'svelte';
+  import { BookOpen, RefreshCw, Shield, SlidersHorizontal, Terminal } from '@lucide/svelte';
+  import { apiFetch } from '../lib/session.svelte';
+  import type { Catalog } from '../lib/types';
+  import { evidenceStrengthLabel } from '../lib/findings';
+  import { titleCase } from '../lib/format';
 
-  const matrix = [
-    { signal: 'SOCKS5 request', visible: 'Full plaintext CONNECT/ASSOCIATE request', confidence: '0.97', auto: 'Yes' },
-    { signal: 'SOCKS4/4a request', visible: 'Full plaintext request', confidence: '0.97 request / 0.72 greeting', auto: 'Yes on request' },
-    { signal: 'HTTP CONNECT', visible: 'Request line and headers', confidence: '0.97', auto: 'Yes' },
-    { signal: 'Plaintext VLESS', visible: 'Version, UUID, command, target', confidence: '0.84–0.95', auto: 'Yes' },
-    { signal: 'Plaintext Trojan', visible: '56-hex password hash, command, target', confidence: '0.97', auto: 'Yes' },
-    { signal: 'TLS', visible: 'ClientHello/ServerHello metadata, SNI, ALPN, JA3-style fingerprint', confidence: '0.99 transport', auto: 'No — encrypted app' },
-    { signal: 'QUIC Initial', visible: 'Header and decrypted TLS ClientHello carried in Initial', confidence: '0.84–0.99', auto: 'No — encrypted app' },
-    { signal: 'HTTP/1, HTTP/2, WebSocket, gRPC', visible: 'Request, frame and handshake metadata', confidence: '0.80–0.99', auto: 'No by themselves' },
-    { signal: 'WebSocket transport', visible: 'HTTP upgrade; inner payload stays encrypted/opaque', confidence: '0.32 transport score', auto: 'Only via explicit rule' },
-    { signal: 'gRPC transport', visible: 'HTTP/2 and application/grpc hint', confidence: '0.30 transport score', auto: 'Only via explicit rule' },
-    { signal: 'VMess', visible: 'Opaque high-entropy stream heuristic', confidence: '0.16–0.20', auto: 'No' },
-    { signal: 'REALITY', visible: 'TLS that mimics browsing plus uTLS-like traits', confidence: '0.15–0.28', auto: 'No' },
-    { signal: 'XTLS', visible: 'TLS 1.3 long-flow heuristic', confidence: '0.15', auto: 'No' },
-    { signal: 'TLS-wrapped VLESS/Trojan/VMess/Xray', visible: 'Not decryptable without keys', confidence: 'n/a', auto: 'n/a' },
-  ];
+  let catalog = $state<Catalog | null>(null);
+  let catalogError = $state<string | null>(null);
+  let loading = $state(true);
 
-  const fields = [
+  async function loadCatalog() {
+    loading = true;
+    try {
+      catalog = await apiFetch<Catalog>('/api/v1/catalog');
+      catalogError = null;
+    } catch (err) {
+      catalogError = err instanceof Error ? err.message : 'Unable to load protocol registry';
+    } finally {
+      loading = false;
+    }
+  }
+
+  onMount(() => void loadCatalog());
+
+  const registry = $derived(catalog?.protocol_registry ?? []);
+  const findingScope = $derived(
+    catalog?.match_semantics?.finding_scoped ??
+      'When protocols or categories are set, one finding must satisfy the protocol selector, category selector and min/max confidence together.',
+  );
+  const legacySemantics = $derived(
+    catalog?.match_semantics?.legacy ??
+      'Rules without protocol/category selectors compare min/max confidence to the flow-level maximum and never borrow a finding confidence for a protocol claim.',
+  );
+
+  const fields = $derived<[string, string][]>([
     ['name', 'Unique rule name. Shown in events and Decision Trace.'],
     ['priority', 'Higher numbers evaluate first (after ALLOW rules when allow_overrides is on).'],
     ['action', 'allow, drop, reject, log or monitor. reject is enforced as DROP by NFQUEUE.'],
     ['src_cidrs / dst_cidrs', 'CIDR lists matched against either endpoint (OR within the list).'],
     ['ports', 'Ports matched against either source or destination port.'],
     ['src_ports', 'Ports matched against the source port only.'],
-    ['transports', 'tcp, udp, icmp, icmpv6.'],
-    ['protocols', 'Classifier labels such as socks5, http-connect, xray-vless, trojan-plaintext, tls.'],
-    ['categories', 'proxy, proxy_transport, obfuscation, encrypted, http, dns.'],
+    ['transports', (catalog?.transports ?? ['tcp', 'udp', 'icmp', 'icmpv6']).join(', ') + '.'],
+    ['protocols', `Finding-scoped protocol IDs from the live registry (${(catalog?.protocols ?? []).slice(0, 8).join(', ') || 'loading…'}…).`],
+    ['categories', `Finding-scoped categories: ${(catalog?.categories ?? ['proxy', 'proxy_transport', 'obfuscation', 'encrypted', 'http', 'dns']).join(', ')}.`],
     ['sni / dns', 'Case-insensitive globs (* and ?) against observed SNI or DNS names.'],
     ['direction', 'either, client_to_server or server_to_client.'],
-    ['min_confidence / max_confidence', 'Bounds on the strongest finding confidence [0, 1].'],
+    ['min_confidence / max_confidence', `${findingScope} ${legacySemantics}`],
     ['min_bytes / min_duration_ms', 'Flow-volume or duration thresholds.'],
-  ];
+  ]);
 </script>
 
 <div class="page-header">
   <div>
     <h2>Reference</h2>
-    <p>The honest scope of Axion, how to write rules, and the shortcuts that make the console faster.</p>
+    <p>The honest scope of Axion, how protocol findings work, how to write rules, and the shortcuts that make the console faster.</p>
+  </div>
+  <div class="page-actions">
+    <button class="btn" type="button" onclick={() => void loadCatalog()} disabled={loading}>
+      {#if loading}<span class="spinner"></span>{:else}<RefreshCw size={14} />{/if} Refresh registry
+    </button>
   </div>
 </div>
 
@@ -46,29 +67,69 @@
   <Shield size={16} />
   <div>
     <strong>Observable evidence, not black-box threat scores.</strong>
-    Axion never decrypts TLS, QUIC application data, VMess or REALITY. Confidence values describe observable protocol facts and heuristics; they are not proof that a person or application is malicious. Heuristic categories never auto-block on their own.
+    Axion never decrypts TLS, QUIC application data, VMess or REALITY. Each finding carries its own protocol, handshake stage, evidence strength, confidence, reason codes and limitation; a confidence score is a ranking until calibrated and is not proof that a person or application is malicious. Only direct, deterministic proxy handshakes are eligible for built-in automatic action.
   </div>
 </div>
 
 <section class="panel">
-  <div class="panel-head"><h3>Detection matrix</h3><span class="muted small">what is actually visible</span></div>
-  <div class="table-wrap">
-    <table class="data">
-      <thead><tr><th>Signal</th><th>What is actually visible</th><th>Typical confidence</th><th>Auto-block?</th></tr></thead>
-      <tbody>
-        {#each matrix as row}
-          <tr>
-            <td class="strong">{row.signal}</td>
-            <td class="small">{row.visible}</td>
-            <td class="mono small nowrap">{row.confidence}</td>
-            <td class="small"><span class="badge {row.auto === 'Yes' || row.auto === 'Yes on request' ? 'warn' : row.auto.startsWith('No') ? 'ok' : ''}">{row.auto}</span></td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
+  <div class="panel-head">
+    <div>
+      <h3>Detection matrix</h3>
+      <div class="sub">Live protocol registry from <span class="mono">/api/v1/catalog</span> · what is actually observable</div>
+    </div>
+    <span class="muted small">{registry.length} protocol entr{registry.length === 1 ? 'y' : 'ies'}</span>
   </div>
+  {#if catalogError}
+    <div class="panel-body">
+      <div class="notice warn"><span>{catalogError}</span><button class="btn small" onclick={() => void loadCatalog()}>Retry</button></div>
+    </div>
+  {:else if loading && registry.length === 0}
+    <div class="panel-body"><div class="skeleton" style="height: 120px"></div></div>
+  {:else if registry.length === 0}
+    <div class="panel-body"><p class="muted small">No protocol registry entries were returned by this build.</p></div>
+  {:else}
+    <div class="table-wrap">
+      <table class="data">
+        <thead>
+          <tr><th>Protocol ID</th><th>Family / layer</th><th>Evidence strength</th><th>Auto-action eligible</th><th>Limitation</th></tr>
+        </thead>
+        <tbody>
+          {#each registry as entry (entry.id)}
+            <tr>
+              <td>
+                <div class="strong mono">{entry.id}</div>
+                <div class="small muted">{entry.description}</div>
+              </td>
+              <td class="small">
+                <span class="pill">{entry.category}</span>
+                <div class="muted">{titleCase(entry.family)} · {titleCase(entry.layer)}</div>
+              </td>
+              <td class="small">{evidenceStrengthLabel(entry.evidence_strength)}</td>
+              <td class="small">
+                {#if entry.auto_action_eligible}
+                  <span class="badge warn">eligible (deterministic proxy)</span>
+                {:else}
+                  <span class="badge ok">no — evidence only</span>
+                {/if}
+              </td>
+              <td class="small muted">{entry.limitation}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
   <div class="panel-body" style="border-top: 1px solid var(--line)">
-    <p class="muted small">The default auto-block threshold is 0.92 and applies only to the proxy category from decoded handshakes. TLS mimicry, WebSocket/gRPC transports and opaque stream heuristics live in separate categories and cannot auto-block without an explicit rule. Synthetic fixtures are regression guards, not evidence of Internet-wide accuracy.</p>
+    <p class="muted small">
+      Confidence values are assigned per finding from the observed layer and evidence strength; they are not borrowed from unrelated findings on the same flow.
+      The default auto-block threshold applies only to proxy-category findings with direct deterministic evidence. TLS, QUIC, WebSocket/gRPC transports, endpoint policies and opaque-stream heuristics cannot auto-block on their own.
+      A known endpoint or operator endpoint policy never proves which encrypted protocol was inside a connection. Synthetic fixtures are regression guards, not evidence of Internet-wide accuracy.
+    </p>
+    {#if catalog?.finding_fields?.length}
+      <p class="muted small mt-8">
+        Finding fields exposed by the API: <span class="mono">{catalog.finding_fields.join(', ')}</span>.
+      </p>
+    {/if}
   </div>
 </section>
 
@@ -82,6 +143,11 @@
           <dd class="small">{description}</dd>
         {/each}
       </dl>
+      {#if catalog?.match_semantics?.endpoint_policies}
+        <div class="notice info small mt-12">
+          <span><strong>Endpoint policies:</strong> {catalog.match_semantics.endpoint_policies}</span>
+        </div>
+      {/if}
     </div>
   </section>
 

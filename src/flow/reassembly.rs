@@ -1,5 +1,9 @@
 use std::collections::BTreeMap;
 
+/// Maximum number of out-of-order pending segments per direction. The byte
+/// budget alone allows many tiny segments to amplify BTreeMap/Vec overhead.
+pub const MAX_PENDING_SEGMENTS: usize = 64;
+
 /// Bounded, wrap-aware TCP stream reassembler for one direction.
 ///
 /// Sequence numbers are normalised against the first observed payload byte.
@@ -75,18 +79,27 @@ impl TcpReassembler {
         }
 
         if relative > self.next_off {
-            if self.pending_bytes + payload.len() <= self.max_bytes {
-                match self.pending.get(&relative) {
-                    Some(existing) if existing.len() >= payload.len() => {}
-                    Some(existing) => {
-                        self.pending_bytes -= existing.len();
-                        self.pending_bytes += payload.len();
-                        self.pending.insert(relative, payload.to_vec());
-                    }
-                    None => {
-                        self.pending_bytes += payload.len();
-                        self.pending.insert(relative, payload.to_vec());
-                    }
+            if self.pending_bytes + payload.len() > self.max_bytes
+                || (!self.pending.contains_key(&relative)
+                    && self.pending.len() >= MAX_PENDING_SEGMENTS)
+            {
+                // Out-of-order metadata/bytes exceeded the bounded queue;
+                // mark the stream degraded rather than silently losing gaps.
+                self.truncated = true;
+                self.pending.clear();
+                self.pending_bytes = 0;
+                return false;
+            }
+            match self.pending.get(&relative) {
+                Some(existing) if existing.len() >= payload.len() => {}
+                Some(existing) => {
+                    self.pending_bytes -= existing.len();
+                    self.pending_bytes += payload.len();
+                    self.pending.insert(relative, payload.to_vec());
+                }
+                None => {
+                    self.pending_bytes += payload.len();
+                    self.pending.insert(relative, payload.to_vec());
                 }
             }
             return false;
@@ -221,6 +234,18 @@ mod tests {
             r.push(10_000 + i * 4, b"xxxx");
         }
         assert!(r.pending_bytes() <= 16);
+        assert!(
+            r.is_truncated(),
+            "pending overflow must mark stream degraded"
+        );
+
+        // Entry cap triggers even when total bytes fit under max_bytes.
+        let mut r = TcpReassembler::new(1 << 20);
+        for i in 0..(MAX_PENDING_SEGMENTS + 5) {
+            r.push(10_000 + i as u32 * 4, b"x");
+        }
+        assert!(r.is_truncated());
+        assert!(r.pending_bytes() == 0);
     }
 
     #[test]

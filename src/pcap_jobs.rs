@@ -47,7 +47,7 @@ pub struct PcapJobSummary {
 pub struct PcapJobDetail {
     #[serde(flatten)]
     pub summary: PcapJobSummary,
-    pub report: Option<InspectReport>,
+    pub report: Option<Arc<InspectReport>>,
 }
 
 struct JobInfo {
@@ -58,7 +58,7 @@ struct JobInfo {
     started_ms: Option<u64>,
     finished_ms: Option<u64>,
     error: Option<String>,
-    report: Option<InspectReport>,
+    report: Option<Arc<InspectReport>>,
 }
 
 struct JobHandle {
@@ -238,7 +238,7 @@ fn run_job(handle: Arc<JobHandle>, config: Config, limit: usize) {
         Ok(Ok(Some(mut report))) => {
             report.pcap = info.name.clone();
             handle.progress.store(report.records, Ordering::Relaxed);
-            info.report = Some(report);
+            info.report = Some(Arc::new(report));
             info.status = JobStatus::Completed;
         }
         Ok(Ok(None)) => {

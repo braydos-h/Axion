@@ -23,6 +23,28 @@
 
   let selectedArch = $state<Arch | null>(null);
 
+  const V2_OFFLINE_CANDIDATE_COMMAND = 'sudo bash ./install.sh --offline --binary ./axion';
+  const V2_OFFLINE_ARCHIVE_COMMAND = [
+    'sudo bash ./install.sh --offline \\',
+    '  --archive ./axion-v2.0.0-linux-x86_64.tar.gz \\',
+    '  --manifest ./manifest.json --release-key ./release-key.pub'
+  ].join('\n');
+  const V2_INSTALL_COMMAND = [
+    '# Prepared for the v2.0.0 release. Run only after the release is published.',
+    'curl -fsSL -o install.sh \\',
+    '  https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh',
+    'sudo bash ./install.sh'
+  ].join('\n');
+  const V2_VERIFY_COMMAND = [
+    '# Verify the downloaded script against the release checksum manifest:',
+    'gh release download v2.0.0 --pattern install.sh --pattern SHA256SUMS',
+    'sha256sum --check --ignore-missing SHA256SUMS'
+  ].join('\n');
+  const V2_MANIFEST_VERIFY_COMMAND = [
+    'openssl pkeyutl -verify -pubin -inkey packaging/release-key.pub -rawin \\',
+    '  -in manifest.json -sigfile manifest.json.sig'
+  ].join('\n');
+
   const release = releaseModel.latestStable;
   const sourceLabel =
     releaseModel.source === 'live'
@@ -61,7 +83,7 @@
 
 <Seo
   title="Download Axion for Linux | Axion"
-  description="Choose the published Axion Linux archive for x86_64 or aarch64, verify it with SHA256SUMS, run the isolated demo and build from source if you prefer."
+  description="Install Axion with the prepared v2.0.0 one-file verified installer, test a local candidate offline with Quick Monitor, or download the latest published v1.0.0 archive."
   path="/download/"
 />
 
@@ -74,14 +96,108 @@
       </p>
       <h1>Run Axion on Linux</h1>
       <p class="download-lead">
-        Select the published release archive for your architecture, verify it in a clean directory and start the
-        isolated demo. Source builds stay a separate, documented path.
+        Axion 2.0 is prepared with a one-file verified installer, hardened root-only rollback snapshots and
+        Quick Monitor defaults, but v2.0.0 is <strong>not yet published</strong>. The latest published release is
+        v1.0.0: download its archive for your architecture below, or test a v2.0.0 local candidate offline. Source
+        builds stay a separate, documented path.
       </p>
       <div class="source-status">
         <span class="status-dot" aria-hidden="true"></span>
         <span>{sourceLabel}</span>
         <span class="status-sep" aria-hidden="true">·</span>
         <a href={repoMeta.links.releases} target="_blank" rel="noopener noreferrer">Check current assets on GitHub</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section installer-section" id="one-file-installer" aria-labelledby="installer-heading">
+    <div class="container">
+      <div class="section-head">
+        <h2 id="installer-heading">Axion 2.0 one-file installer (prepared, not published)</h2>
+        <p>
+          v2.0.0 is prepared in the source tree and docs, not published on GitHub. Do not run the v2.0.0
+          download URL as if it were live until the release page shows v2.0.0. <code>install.sh</code> is a
+          standalone release asset with embedded assets and the Ed25519 release public key; it verifies a signed
+          manifest over the release archives before installing.
+        </p>
+      </div>
+
+      <div class="installer-grid">
+        <article class="installer-card">
+          <h3>After v2.0.0 is published: download, verify and run one file</h3>
+          <p>
+            The pinned installer resolves Linux x86_64 or aarch64, verifies the signed <code>manifest.json</code>
+            records for the archives (version, architecture, filename, size, SHA-256), checks safe archive members
+            and ELF metadata, then installs. The default first run is <strong>Quick Monitor</strong> (passive
+            monitor, blocking off, loopback console, a generated token that is never printed, and tokens must be at
+            least 12 characters). Installed binaries are mode 0755 with setuid/setgid/sticky bits stripped.
+          </p>
+          <CodeSample
+            code={V2_INSTALL_COMMAND}
+            lang="bash"
+            label="prepared one-file install"
+            ariaDescription="prepared one-file install command for v2.0.0, only after publication"
+          />
+          <p>
+            Verify the downloaded script against the co-hosted release <code>SHA256SUMS</code>
+            (integrity/transport only; fetch <code>install.sh</code> over a trusted channel or independently verify
+            its digest). The signed manifest establishes release identity for the archives; verify it with the
+            repository public key or let the installer check its embedded key:
+          </p>
+          <CodeSample
+            code={V2_VERIFY_COMMAND}
+            lang="bash"
+            label="verify installer checksum"
+            ariaDescription="verify the downloaded installer against SHA256SUMS"
+          />
+          <CodeSample
+            code={V2_MANIFEST_VERIFY_COMMAND}
+            lang="bash"
+            label="verify signed manifest"
+            ariaDescription="verify the signed release manifest with the public key"
+          />
+          <p class="installer-note">
+            Quick Monitor writes <code>/etc/axion/axion.toml</code> (0640 root:axion) and a root-only
+            <code>/etc/axion/axion.token</code> (0600). For a remote host, use the printed
+            <code>ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 &lt;host&gt;</code> tunnel instead of exposing the
+            dashboard. <code>--profile api-only</code> keeps the browser setup wizard; tokenless setup requires a
+            direct loopback connection with loopback Host and no reverse-proxy forwarding headers, and a failed
+            data-path start restores the previous config. Repeat runs offer status, update, repair, rollback and
+            uninstall. Known-good snapshots live under root-only
+            <code>/var/lib/axion-install-backups</code> (0700 root:root, outside the service-writable state
+            directory), with symlink/ownership checks and refused symlink entries; failed health checks roll back
+            automatically. Purge aborts if its root-only backup archive cannot be created.
+          </p>
+        </article>
+
+        <article class="installer-card installer-card--offline">
+          <h3>Test a local candidate now (offline, no network)</h3>
+          <p>
+            Use the exact offline command to exercise a local v2.0.0 binary or release archive before
+            publication. No v2.0.0 URL is contacted:
+          </p>
+          <CodeSample
+            code={V2_OFFLINE_CANDIDATE_COMMAND}
+            lang="bash"
+            label="offline local candidate"
+            ariaDescription="offline local candidate install command"
+          />
+          <p>
+            For a local archive verified against a signed manifest (release key or test key):
+          </p>
+          <CodeSample
+            code={V2_OFFLINE_ARCHIVE_COMMAND}
+            lang="bash"
+            label="offline signed archive"
+            ariaDescription="offline signed archive install command"
+          />
+          <p class="installer-note">
+            <code>--offline</code> never touches the network. For an explicit <code>--binary</code> the manifest
+            signature does not apply, but ELF/architecture, <code>--version</code> and SHA-256 are still checked and
+            logged. Add <code>--destdir DIR</code> for unprivileged staging without systemd, or
+            <code>--yes</code>/<code>--dry-run</code> for automation/plan output.
+          </p>
+        </article>
       </div>
     </div>
   </section>
@@ -143,10 +259,11 @@
           <div class="dev-callout">
             <Terminal size={17} strokeWidth={1.8} aria-hidden="true" />
             <p>
-              <strong>Source tree: v{sourceVersion} is newer than the published release {release.tag}.</strong>
-              It has no published binary yet, so every download on this page comes only from {release.tag} assets.
-              Read the <a href={href('/docs/release-notes-v1-2-0/')}>v1.2.0 release notes</a> or
-              <a href={repoMeta.links.changelog} target="_blank" rel="noopener noreferrer">CHANGELOG.md</a> for what is in development.
+              <strong>Source tree: v{sourceVersion} is prepared but not yet published; the latest published release is {release.tag}.</strong>
+              It has no published v{sourceVersion} binary yet, so every archive download below comes only from {release.tag} assets.
+              The prepared v2.0.0 installer can be tested with the offline local-candidate command above. Read the
+              <a href={href('/docs/release-notes-v2-0-0/')}>v2.0.0 release notes (prepared)</a> or
+              <a href={repoMeta.links.changelog} target="_blank" rel="noopener noreferrer">CHANGELOG.md</a>.
             </p>
           </div>
         {/if}
@@ -264,10 +381,11 @@
   <section class="section section--strip first-run-section" id="run-locally" aria-labelledby="first-run-heading">
     <div class="container">
       <div class="section-head">
-        <h2 id="first-run-heading">First run: verify, extract and start the demo</h2>
+        <h2 id="first-run-heading">Published archive: verify, extract and start the demo</h2>
         <p>
-          The extracted archive contains the <code>axion</code> binary at its top level, along with README,
-          LICENSE, CHANGELOG, example configs, docs, scripts and packaging files.
+          These steps use only the published release assets shown above (currently v1.0.0). The extracted archive
+          contains the <code>axion</code> binary at its top level, along with README, LICENSE, CHANGELOG, example
+          configs, docs, scripts and packaging files.
         </p>
       </div>
 
@@ -663,6 +781,63 @@
 
   .truncated-note a {
     color: var(--accent);
+  }
+
+  .installer-section {
+    padding-block: clamp(34px, 4.2vw, 56px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .installer-section .section-head p {
+    max-width: 760px;
+    color: var(--secondary);
+    font-size: 14.5px;
+    line-height: 1.62;
+  }
+
+  .installer-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+    gap: 20px;
+    align-items: start;
+    margin-top: 20px;
+  }
+
+  .installer-card {
+    padding: 18px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel);
+  }
+
+  .installer-card--offline {
+    border-color: var(--allow-line);
+    background: linear-gradient(180deg, var(--allow-soft), var(--panel) 45%);
+  }
+
+  .installer-card h3 {
+    font-size: 16.5px;
+    letter-spacing: -0.012em;
+  }
+
+  .installer-card p {
+    margin-top: 9px;
+    color: var(--body);
+    font-size: 13.5px;
+    line-height: 1.62;
+  }
+
+  .installer-card :global(.code-block) {
+    margin-top: 12px;
+  }
+
+  .installer-card :global(.code-block pre) {
+    font-size: 12px;
+  }
+
+  .installer-note {
+    color: var(--secondary) !important;
+    font-size: 12.5px !important;
   }
 
   .chooser-grid {
@@ -1135,6 +1310,7 @@
 
   @media (max-width: 960px) {
     .chooser-grid,
+    .installer-grid,
     .run-grid,
     .source-grid {
       grid-template-columns: minmax(0, 1fr);

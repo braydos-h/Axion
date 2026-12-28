@@ -1,7 +1,11 @@
 //! Small shared helpers for IDs, timestamps and safe file writes.
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+use std::fs::File;
+use std::fs::OpenOptions;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+use std::io::Read;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,24 +16,44 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// Random, URL-safe hex identifier. Uses the OS RNG; falls back to a
-/// time/pid mix only if /dev/urandom cannot be read.
+/// Random hex identifier sourced from the OS CSPRNG. Fails closed (panics)
+/// rather than silently degrading to a predictable time/PID fallback, since
+/// this helper creates session IDs, CSRF tokens and WireGuard peer IDs.
 pub fn random_hex(bytes: usize) -> String {
     let mut data = vec![0u8; bytes];
-    let ok = File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut data))
-        .is_ok();
-    if !ok {
-        let seed = now_ms() ^ (std::process::id() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let mut state = seed;
-        for byte in &mut data {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            *byte = state as u8;
+    fill_random(&mut data);
+    data.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn fill_random(data: &mut [u8]) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let dst = &mut data[offset..];
+            // SAFETY: dst is a valid writable slice for dst.len() bytes.
+            let rc =
+                unsafe { libc::getrandom(dst.as_mut_ptr().cast::<libc::c_void>(), dst.len(), 0) };
+            if rc < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                panic!("OS randomness unavailable: {err}");
+            }
+            if rc == 0 {
+                std::thread::yield_now();
+                continue;
+            }
+            offset += rc as usize;
         }
     }
-    data.iter().map(|b| format!("{b:02x}")).collect()
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(data).map(|_| file))
+            .expect("OS randomness unavailable");
+    }
 }
 
 /// Atomically replace a file with owner-only permissions. The temporary file

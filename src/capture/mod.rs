@@ -24,6 +24,25 @@ pub struct CapturedFrame {
     pub link_type: LinkType,
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CaptureSourceStats {
+    pub packets: u64,
+    pub drops: u64,
+}
+
+/// Convert source-reported kernel counters into a delta. Handles both
+/// cumulative counters (libpcap) and read-and-clear counters (some packet
+/// socket configurations): a decrease indicates the kernel reset its stats.
+pub(crate) fn counter_delta(current: u64, last: &mut u64) -> u64 {
+    let delta = if current < *last {
+        current
+    } else {
+        current.saturating_sub(*last)
+    };
+    *last = current;
+    delta
+}
+
 pub trait FrameSource: Send {
     /// Returns `None` at end-of-file for offline sources. A live source may
     /// return an empty batch on timeout.
@@ -34,6 +53,13 @@ pub trait FrameSource: Send {
     ) -> io::Result<Option<Vec<CapturedFrame>>>;
 
     fn name(&self) -> &str;
+
+    /// Consume kernel capture drop/packet counters since the previous call
+    /// (AF_PACKET PACKET_STATISTICS / libpcap pcap_stats). Offline sources
+    /// return zero.
+    fn take_stats(&mut self) -> CaptureSourceStats {
+        CaptureSourceStats::default()
+    }
 }
 
 /// Reusable packet buffers. The pool itself is bounded; the bounded channel
@@ -56,15 +82,18 @@ impl BufferPool {
     pub fn acquire(&self) -> Vec<u8> {
         let mut buffers = self.buffers.lock();
         if let Some(mut buf) = buffers.pop() {
-            buf.clear();
-            buf.resize(self.snaplen, 0);
+            if buf.len() != self.snaplen {
+                buf.resize(self.snaplen, 0);
+            }
+            // Buffers keep their full length between reuses; live backends
+            // overwrite the prefix and truncate to the received frame length,
+            // avoiding a per-packet zero-fill under the pool lock.
             return buf;
         }
         vec![0u8; self.snaplen]
     }
 
-    pub fn release(&self, mut buf: Vec<u8>) {
-        buf.clear();
+    pub fn release(&self, buf: Vec<u8>) {
         let mut buffers = self.buffers.lock();
         if buffers.len() < self.max_buffers {
             buffers.push(buf);
@@ -162,9 +191,25 @@ pub struct CapturePipeline {
 
 impl CapturePipeline {
     pub fn start(engine: Arc<Engine>, config: &Config) -> io::Result<Self> {
+        Self::start_with_workers(engine, config, None)
+    }
+
+    /// Deterministic offline pcap replay: a single worker preserves record
+    /// order and the engine's replay clock mirroring capture timestamps.
+    pub fn start_replay(engine: Arc<Engine>, config: &Config) -> io::Result<Self> {
+        Self::start_with_workers(engine, config, Some(1))
+    }
+
+    fn start_with_workers(
+        engine: Arc<Engine>,
+        config: &Config,
+        worker_override: Option<usize>,
+    ) -> io::Result<Self> {
         let source = open_source(config)?;
         let source_name = source.name().to_string();
-        let worker_count = config.effective_worker_threads();
+        let worker_count = worker_override
+            .unwrap_or_else(|| config.effective_worker_threads())
+            .max(1);
         let queue_capacity = config.capture.queue_capacity.max(worker_count * 16);
         let batch_size = config.capture.batch_size;
         let pool = Arc::new(BufferPool::new(
@@ -226,21 +271,43 @@ impl CapturePipeline {
             .name("axion-capture".to_string())
             .spawn(move || {
                 let mut source_name = source.name().to_string();
+                let mut last_stats_poll = std::time::Instant::now();
                 loop {
                     if !capture_running.load(Ordering::Relaxed) {
                         break;
                     }
                     match source.next_batch(&capture_pool, batch_size) {
                         Ok(Some(frames)) => {
+                            if last_stats_poll.elapsed() >= Duration::from_secs(1) {
+                                last_stats_poll = std::time::Instant::now();
+                                let stats = source.take_stats();
+                                if stats.drops > 0 {
+                                    capture_drops_thread
+                                        .fetch_add(stats.drops, Ordering::Relaxed);
+                                    capture_engine
+                                        .telemetry()
+                                        .metrics
+                                        .record_capture_drops(stats.drops);
+                                }
+                            }
                             for frame in frames {
-                                match tx.send_timeout(frame, Duration::from_millis(100)) {
+                                if !capture_running.load(Ordering::Relaxed) {
+                                    capture_pool.release(frame.data);
+                                    break;
+                                }
+                                // Never block the capture thread per frame:
+                                // a stalled/overloaded pipeline must drop and
+                                // count immediately so the kernel socket can
+                                // still drain instead of stalling for
+                                // batch_size * timeout.
+                                match tx.try_send(frame) {
                                     Ok(()) => {}
-                                    Err(crossbeam_channel::SendTimeoutError::Timeout(frame)) => {
+                                    Err(crossbeam_channel::TrySendError::Full(frame)) => {
                                         capture_drops_thread.fetch_add(1, Ordering::Relaxed);
                                         capture_engine.telemetry().metrics.record_capture_drop();
                                         capture_pool.release(frame.data);
                                     }
-                                    Err(crossbeam_channel::SendTimeoutError::Disconnected(frame)) => {
+                                    Err(crossbeam_channel::TrySendError::Disconnected(frame)) => {
                                         capture_pool.release(frame.data);
                                         return;
                                     }
@@ -259,6 +326,14 @@ impl CapturePipeline {
                             break;
                         }
                     }
+                }
+                let stats = source.take_stats();
+                if stats.drops > 0 {
+                    capture_drops_thread.fetch_add(stats.drops, Ordering::Relaxed);
+                    capture_engine
+                        .telemetry()
+                        .metrics
+                        .record_capture_drops(stats.drops);
                 }
                 drop(tx);
                 source_name.push_str(" (stopped)");

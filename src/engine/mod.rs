@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Result};
 use parking_lot::{Mutex, RwLock};
@@ -14,7 +14,7 @@ use crate::config::{Action, Config, Mode};
 use crate::detection;
 use crate::dpi::{AnalysisInput, Classifier};
 use crate::flow::{unix_ms, Endpoint, FlowTable};
-use crate::packet::{self, FragmentCache, LinkType, PacketView, ParseOutcome};
+use crate::packet::{self, FragmentCache, IpProtocol, LinkType, PacketView, ParseOutcome};
 use crate::rules::{PolicySnapshot, RuleContext, RuleStore};
 use crate::telemetry::{DetectionEvent, Telemetry};
 
@@ -25,6 +25,10 @@ pub struct ProcessingResult {
     pub matched_rule: Option<String>,
     pub flow_id: Option<u64>,
     pub reason: String,
+    /// Set when the packet could not be parsed as a supported L3 frame. The
+    /// enforcement loop uses this to honor fail-closed mode instead of
+    /// accepting parser-rejected traffic by default.
+    pub malformed: bool,
 }
 
 impl ProcessingResult {
@@ -35,6 +39,14 @@ impl ProcessingResult {
             matched_rule: None,
             flow_id: None,
             reason: reason.into(),
+            malformed: false,
+        }
+    }
+
+    fn malformed(reason: impl Into<String>) -> Self {
+        Self {
+            malformed: true,
+            ..Self::allow(reason)
         }
     }
 }
@@ -51,6 +63,16 @@ pub struct Engine {
     backend: RwLock<String>,
     capture_source: RwLock<String>,
     capture_workers: AtomicU64,
+    // Clock: live uses a monotonic Instant anchored to wall time at startup;
+    // replay uses capture timestamps (clamped monotonic; missing inherits the
+    // previous capture time). Results therefore do not depend on replay speed.
+    replay_clock: AtomicBool,
+    replay_seen: AtomicBool,
+    replay_last_ms: AtomicU64,
+    replay_first_ms: AtomicU64,
+    replay_base: Instant,
+    live_started: Instant,
+    live_started_ms: u64,
 }
 
 impl Engine {
@@ -105,7 +127,72 @@ impl Engine {
             capture_source: RwLock::new("none".to_string()),
             capture_workers: AtomicU64::new(0),
             mode: AtomicU8::new(mode),
+            replay_clock: AtomicBool::new(false),
+            replay_seen: AtomicBool::new(false),
+            replay_last_ms: AtomicU64::new(0),
+            replay_first_ms: AtomicU64::new(0),
+            replay_base: Instant::now(),
+            live_started: Instant::now(),
+            live_started_ms: unix_ms(),
         }))
+    }
+
+    /// Use capture timestamps as the engine clock. Called by offline replay
+    /// (`inspect`, PCAP Lab, policy simulation) before processing records.
+    pub fn set_replay_clock(&self, enabled: bool) {
+        self.replay_clock.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn replay_clock_enabled(&self) -> bool {
+        self.replay_clock.load(Ordering::Relaxed)
+    }
+
+    /// Monotonic wall-anchored time in the live pipeline; capture time in replay.
+    pub fn now_ms(&self) -> u64 {
+        if self.replay_clock.load(Ordering::Relaxed) {
+            self.replay_last_ms.load(Ordering::Relaxed)
+        } else {
+            self.live_started_ms
+                .saturating_add(self.live_started.elapsed().as_millis() as u64)
+        }
+    }
+
+    fn packet_now_ms(&self, timestamp: Option<SystemTime>) -> u64 {
+        if !self.replay_clock.load(Ordering::Relaxed) {
+            return self.now_ms();
+        }
+        let raw = timestamp.and_then(system_time_to_ms);
+        if raw.is_none() && !self.replay_seen.load(Ordering::Relaxed) {
+            return 0;
+        }
+        let last = self.replay_last_ms.load(Ordering::Relaxed);
+        let mut now = match raw {
+            // Missing timestamp inherits the previous capture time.
+            None => last,
+            // Backwards timestamps are clamped so durations never go negative
+            // and replay order stays reproducible. Identical timestamps are valid.
+            Some(ts) if self.replay_seen.load(Ordering::Relaxed) => ts.max(last),
+            Some(ts) => ts,
+        };
+        if now == 0 && self.replay_seen.load(Ordering::Relaxed) {
+            now = last;
+        }
+        if !self.replay_seen.swap(true, Ordering::Relaxed) {
+            self.replay_first_ms.store(now, Ordering::Relaxed);
+            self.replay_last_ms.store(now, Ordering::Relaxed);
+        } else if now > last {
+            self.replay_last_ms.store(now, Ordering::Relaxed);
+        }
+        now
+    }
+
+    fn instant_for_ms(&self, now_ms: u64) -> Instant {
+        if self.replay_clock.load(Ordering::Relaxed) {
+            let first = self.replay_first_ms.load(Ordering::Relaxed);
+            self.replay_base + Duration::from_millis(now_ms.saturating_sub(first))
+        } else {
+            Instant::now()
+        }
     }
 
     pub fn config(&self) -> Arc<Config> {
@@ -197,17 +284,19 @@ impl Engine {
         data: &[u8],
         timestamp: Option<SystemTime>,
     ) -> ProcessingResult {
-        self.telemetry.metrics.record_packet(data.len());
+        let now = self.packet_now_ms(timestamp);
+        self.telemetry.metrics.record_packet_at(data.len(), now);
         let outcome = packet::parse_link_frame(link_type, data, timestamp);
-        let (result, event) = self.handle_outcome(outcome, data.len());
+        let (result, event) = self.handle_outcome(outcome, data.len(), now);
         self.finish(result, event)
     }
 
     /// Process a raw L3 packet, as delivered by NFQUEUE.
     pub fn process_l3_frame(&self, data: &[u8], timestamp: Option<SystemTime>) -> ProcessingResult {
-        self.telemetry.metrics.record_packet(data.len());
+        let now = self.packet_now_ms(timestamp);
+        self.telemetry.metrics.record_packet_at(data.len(), now);
         let outcome = packet::parse_l3(data, timestamp);
-        let (result, event) = self.handle_outcome(outcome, data.len());
+        let (result, event) = self.handle_outcome(outcome, data.len(), now);
         self.finish(result, event)
     }
 
@@ -249,26 +338,34 @@ impl Engine {
         &self,
         outcome: ParseOutcome<'_>,
         wire_len: usize,
+        now: u64,
     ) -> (ProcessingResult, Option<DetectionEvent>) {
         match outcome {
-            ParseOutcome::Packet(packet) => self.process_packet(&packet, wire_len),
+            ParseOutcome::Packet(packet) => self.process_packet(&packet, wire_len, now),
             ParseOutcome::Fragment(fragment) => {
-                let complete = {
+                let (complete, dropped_delta) = {
                     let mut cache = self.fragments.lock();
-                    cache.insert(&fragment, Instant::now())
+                    let before = cache.dropped();
+                    let complete = cache.insert(&fragment, self.instant_for_ms(now));
+                    (complete, cache.dropped().saturating_sub(before))
                 };
+                for _ in 0..dropped_delta {
+                    self.telemetry.metrics.record_fragment_drop();
+                }
                 if let Some(reassembled) = complete {
                     if let ParseOutcome::Packet(packet) = packet::parse_reassembled(&reassembled) {
-                        return self.process_packet(&packet, wire_len);
+                        return self.process_packet(&packet, wire_len, now);
                     }
                 }
                 (ProcessingResult::allow("fragment pending"), None)
             }
-            ParseOutcome::Unsupported(_) => (ProcessingResult::allow("unsupported frame"), None),
+            ParseOutcome::Unsupported(_) => {
+                (ProcessingResult::malformed("unsupported frame"), None)
+            }
             ParseOutcome::Malformed(err) => {
                 self.telemetry.metrics.record_parse_error();
                 (
-                    ProcessingResult::allow(format!("malformed packet: {err}")),
+                    ProcessingResult::malformed(format!("malformed packet: {err}")),
                     None,
                 )
             }
@@ -279,22 +376,40 @@ impl Engine {
         &self,
         packet: &PacketView<'_>,
         wire_len: usize,
+        now: u64,
     ) -> (ProcessingResult, Option<DetectionEvent>) {
         let policy = self.rules.snapshot();
-        if self.is_bypassed(
-            &policy,
-            packet.src,
-            packet.dst,
-            packet.src_port(),
-            packet.dst_port(),
-        ) {
+        if self.is_bypassed_cidr(&policy, packet.src, packet.dst) {
             return (ProcessingResult::allow("management/allowlist bypass"), None);
         }
 
-        let now = unix_ms();
+        let previous_evictions = self.flows.evictions();
+        let previous_reuses = self.flows.tuple_reuses();
         let (entry, _created) = self.flows.get_or_create(packet, now);
         let mut state = entry.state.lock();
         entry.touch(now);
+        // Core capacity eviction / tuple reuse counters are updated by the
+        // flow table; attribute deltas from this packet before classification.
+        let evictions_now = self.flows.evictions().saturating_sub(previous_evictions);
+        if evictions_now > 0 {
+            self.telemetry
+                .metrics
+                .record_flow_expirations(evictions_now);
+        }
+        let reuses_now = self.flows.tuple_reuses().saturating_sub(previous_reuses);
+        if reuses_now > 0 {
+            for _ in 0..reuses_now {
+                self.telemetry.metrics.record_flow_reuse();
+            }
+        }
+        // Management-port bypasses protect traffic to/from the management
+        // service (the flow's server port), never an arbitrary client source
+        // port chosen by the peer. The flow orientation is derived from TCP
+        // handshake flags or the first observed packet.
+        if state.key.protocol == IpProtocol::TCP && policy.bypass_ports.contains(&state.server.port)
+        {
+            return (ProcessingResult::allow("management/allowlist bypass"), None);
+        }
         let rules = &policy.rules;
         let config = &policy.config;
         let policy_version = policy.version;
@@ -307,6 +422,12 @@ impl Engine {
         }
         let previous_fingerprint = state.detection_fingerprint;
         let observation = state.observe(packet, wire_len, now);
+        if observation.reassembly_truncated {
+            self.telemetry.metrics.record_reassembly_truncation();
+        }
+        if observation.datagram_dropped || observation.datagram_truncated {
+            self.telemetry.metrics.record_budget_exhaustion();
+        }
         if state.is_terminated() {
             entry.mark_terminated();
         }
@@ -326,10 +447,14 @@ impl Engine {
                     duration_ms: state.duration_ms(now),
                     client_bytes: state.client_bytes,
                     server_bytes: state.server_bytes,
+                    observed_at_ms: now,
                 };
                 self.classifier.analyze(input, &config.detection)
             };
             current_fingerprint = detection::fingerprint(&analysis);
+            if analysis.incomplete {
+                self.telemetry.metrics.record_parser_truncation();
+            }
             analysis_changed = current_fingerprint != previous_fingerprint;
             state.apply_analysis(analysis, client_len, server_len, now);
         }
@@ -374,6 +499,11 @@ impl Engine {
                     state.duration_ms(now),
                 ),
             };
+        let findings = state
+            .analysis
+            .as_ref()
+            .map(|a| a.findings.as_slice())
+            .unwrap_or(&[]);
         let mut decision = rules.evaluate(&RuleContext {
             src: packet.src,
             dst: packet.dst,
@@ -388,6 +518,7 @@ impl Engine {
             dns_names,
             total_bytes,
             duration_ms,
+            findings,
             proxy_score: state
                 .analysis
                 .as_ref()
@@ -403,6 +534,7 @@ impl Engine {
                 .as_ref()
                 .map(|a| a.obfuscation_score)
                 .unwrap_or(0.0),
+            now_ms: now,
         });
 
         let enforcement = self.enforcement_active();
@@ -496,6 +628,10 @@ impl Engine {
                 mode: self.mode().to_string(),
                 sni: analysis.and_then(|a| a.sni.clone()),
                 dns_names: analysis.map(|a| a.dns_names.clone()).unwrap_or_default(),
+                findings: analysis.map(|a| a.findings.clone()).unwrap_or_default(),
+                matched_protocol: decision.matched_protocol.clone(),
+                matched_confidence: decision.matched_confidence,
+                reason_codes: decision.reason_codes.clone(),
                 dns_correlations: Vec::new(),
             })
         } else {
@@ -513,13 +649,21 @@ impl Engine {
         if newly_blocked {
             self.telemetry.metrics.record_blocked_flow();
         }
+        if analysis_changed
+            && state.first_finding_ms.is_none()
+            && state
+                .analysis
+                .as_ref()
+                .is_some_and(|analysis| !analysis.findings.is_empty())
+        {
+            state.first_finding_ms = Some(now);
+        }
         if observation.should_analyze {
             if let Some(analysis) = state.analysis.as_mut() {
                 analysis.compact();
             }
         }
-        state.blocked = effective_blocked;
-        state.decision = Some(decision.clone());
+        state.record_decision(decision.clone(), effective_blocked, now);
 
         let result = ProcessingResult {
             action: decision.action,
@@ -527,21 +671,12 @@ impl Engine {
             matched_rule: decision.matched_rule,
             flow_id: Some(state.id),
             reason: decision.reason,
+            malformed: false,
         };
         (result, event)
     }
 
-    fn is_bypassed(
-        &self,
-        policy: &PolicySnapshot,
-        src: IpAddr,
-        dst: IpAddr,
-        src_port: u16,
-        dst_port: u16,
-    ) -> bool {
-        if policy.bypass_ports.contains(&src_port) || policy.bypass_ports.contains(&dst_port) {
-            return true;
-        }
+    fn is_bypassed_cidr(&self, policy: &PolicySnapshot, src: IpAddr, dst: IpAddr) -> bool {
         policy
             .bypass_cidrs
             .iter()
@@ -550,7 +685,7 @@ impl Engine {
 
     /// Periodic maintenance: flow GC, fragment expiry, rate sampling.
     pub fn maintenance(&self) {
-        let now = unix_ms();
+        let now = self.now_ms();
         let idle_timeout_ms = self
             .rules
             .snapshot()
@@ -558,11 +693,36 @@ impl Engine {
             .general
             .flow_idle_timeout_seconds
             * 1000;
-        self.flows.gc(now, idle_timeout_ms);
-        self.fragments.lock().expire(Instant::now());
+        let expired = self.flows.gc(now, idle_timeout_ms);
+        if expired > 0 {
+            self.telemetry
+                .metrics
+                .record_flow_expirations(expired as u64);
+        }
+        self.fragments.lock().expire(self.instant_for_ms(now));
         let active = self.flows.active_flows();
         self.telemetry.metrics.set_active_flows(active);
-        self.telemetry.metrics.sample();
+        self.telemetry
+            .metrics
+            .set_finalized_flows(self.flows.finalized_total());
+        self.telemetry
+            .metrics
+            .set_finalized_dropped(self.flows.finalized_dropped());
+        self.telemetry
+            .metrics
+            .set_events_dropped(self.telemetry.events.dropped());
+        if !self.replay_clock_enabled() {
+            self.telemetry.metrics.sample();
+        }
+    }
+
+    /// Finalize active flows at EOF without mutating the bounded active view.
+    pub fn finalize_active_flows(&self, reason: &str) -> usize {
+        self.flows.finalize_active(self.now_ms(), reason)
+    }
+
+    pub fn final_flow_records(&self) -> Vec<crate::flow::FinalFlowRecord> {
+        self.flows.final_records()
     }
 
     pub fn snapshot_flows(&self, limit: usize) -> Vec<crate::flow::FlowSnapshot> {
@@ -572,6 +732,12 @@ impl Engine {
     pub fn active_flows(&self) -> usize {
         self.flows.active_flows()
     }
+}
+
+fn system_time_to_ms(time: SystemTime) -> Option<u64> {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_millis() as u64)
 }
 
 fn mix_hash(mut hash: u64, value: &str) -> u64 {
@@ -709,10 +875,39 @@ mod tests {
     }
 
     #[test]
+    fn source_port_does_not_bypass_management_port_exemption() {
+        let mut config = Config::default();
+        config.general.mode = Mode::Enforce;
+        config.firewall.bypass_tcp_ports = vec![8787];
+        let engine = engine(config);
+        let mut payload = vec![5, 1, 0, 5, 1, 0, 3, 11];
+        payload.extend_from_slice(b"example.com");
+        payload.extend_from_slice(&443u16.to_be_bytes());
+        // Client chooses source port 8787 to a blocked proxy destination: this
+        // must NOT be treated as management traffic.
+        let frame = tcp_frame([192, 0, 2, 1], [198, 51, 100, 2], 8787, 443, &payload);
+        let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
+        assert!(result.blocked, "source port 8787 must not bypass rules");
+        assert!(!result.reason.contains("bypass"));
+
+        // Destination management port remains exempt (both directions of an
+        // existing flow use the flow server port).
+        let frame = tcp_frame([192, 0, 2, 1], [198, 51, 100, 2], 50000, 8787, &payload);
+        let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
+        assert!(!result.blocked);
+        assert!(result.reason.contains("bypass"));
+        let reply = tcp_frame([198, 51, 100, 2], [192, 0, 2, 1], 8787, 50000, &payload);
+        let result = engine.process_link_frame(LinkType::Ethernet, &reply, None);
+        assert!(!result.blocked);
+        assert!(result.reason.contains("bypass"));
+    }
+
+    #[test]
     fn malformed_frames_are_allowed_and_counted() {
         let engine = engine(Config::default());
         let result = engine.process_link_frame(LinkType::Ethernet, &[1, 2, 3], None);
         assert!(!result.blocked);
+        assert!(result.malformed);
         let status = engine.telemetry.metrics.snapshot(0);
         assert_eq!(status.parse_errors, 1);
     }

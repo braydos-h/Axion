@@ -1,11 +1,18 @@
 <script lang="ts">
-  import { Copy, Filter, Printer, TriangleAlert } from '@lucide/svelte';
+  import { Copy, Filter, Flag, Printer, TriangleAlert } from '@lucide/svelte';
   import Drawer from './Drawer.svelte';
+  import FindingList from './FindingList.svelte';
+  import TraceStepList from './TraceStepList.svelte';
   import { apiFetch } from './session.svelte';
   import { toasts } from './toasts.svelte';
   import { router } from './router.svelte';
   import { correlationLabel, correlationTone } from './integrations';
-  import type { FlowDetail } from './types';
+  import type { Catalog, FlowDetail, ProtocolRegistryEntry } from './types';
+  import {
+    decisionQuestion,
+    decisionSourceLabel,
+  } from './findings';
+  import { addFeedback, loadFeedback } from './feedback';
   import {
     actionTone,
     formatBytes,
@@ -18,19 +25,28 @@
 
   let { flowId, onclose }: { flowId: number; onclose: () => void } = $props();
   let detail = $state<FlowDetail | null>(null);
+  let catalog = $state<Catalog | null>(null);
   let loading = $state(true);
   let error = $state<string | null>(null);
+  let feedbackItems = $state(loadFeedback());
 
   async function load() {
     loading = true;
     error = null;
-    try {
-      detail = await apiFetch<FlowDetail>(`/api/v1/flows/${flowId}`);
-    } catch (err) {
+    const [detailResult, catalogResult] = await Promise.allSettled([
+      apiFetch<FlowDetail>(`/api/v1/flows/${flowId}`),
+      apiFetch<Catalog>('/api/v1/catalog'),
+    ]);
+    if (detailResult.status === 'fulfilled') {
+      detail = detailResult.value;
+    } else {
+      const err = detailResult.reason;
       error = err instanceof Error ? err.message : 'Unable to load flow';
-    } finally {
-      loading = false;
     }
+    if (catalogResult.status === 'fulfilled') {
+      catalog = catalogResult.value;
+    }
+    loading = false;
   }
 
   $effect(() => {
@@ -41,11 +57,46 @@
   const trace = $derived(detail?.trace);
   const decision = $derived(trace?.decision);
   const correlations = $derived(detail?.dns_correlations ?? flow?.dns_correlations ?? []);
+  const findings = $derived(flow?.findings ?? []);
+  const transitions = $derived(flow?.action_transitions ?? []);
+  const registry = $derived<ProtocolRegistryEntry[]>(catalog?.protocol_registry ?? []);
+  const strongestFinding = $derived.by(() => {
+    if (findings.length === 0) return null;
+    if (matchedProtocol) {
+      const matched = findings.find((finding) => finding.protocol === matchedProtocol);
+      if (matched) return matched;
+    }
+    return [...findings].sort((a, b) => b.confidence - a.confidence)[0];
+  });
+  const stageTimeline = $derived(
+    [...findings].sort((a, b) => {
+      const at = a.time_first_seen_ms ?? Number.MAX_SAFE_INTEGER;
+      const bt = b.time_first_seen_ms ?? Number.MAX_SAFE_INTEGER;
+      return at - bt || b.confidence - a.confidence;
+    }),
+  );
+  const matchedProtocol = $derived.by(() => {
+    if (decision?.matched_protocol) return decision.matched_protocol;
+    const step = trace?.steps.find((entry) => entry.matched && entry.finding_protocol);
+    return step?.finding_protocol ?? null;
+  });
+  const matchedSource = $derived(
+    trace?.steps.find((entry) => entry.matched)?.source ?? null,
+  );
+  const decisionRule = $derived(
+    decisionSourceLabel(decision?.matched_rule, decision?.reason, matchedSource),
+  );
   const clientShare = $derived(
     flow && flow.total_bytes > 0 ? flow.client_bytes / flow.total_bytes : 0,
   );
   const maxBucket = $derived(flow ? Math.max(1, ...flow.packet_sizes) : 1);
   const bucketLabels = ['≤63', '64–127', '128–255', '256–511', '512–1023', '1024–1499', '1500–8999', '9000+'];
+  const feedbackFlagged = $derived(feedbackItems.some((item) => item.key === `flow:${flowId}`));
+
+  function elapsed(ms: number | null | undefined): string {
+    if (!flow || ms === null || ms === undefined) return '—';
+    return `+${formatDurationMs(Math.max(0, ms - flow.started_ms))}`;
+  }
 
   async function copyJson() {
     if (!detail) return;
@@ -64,6 +115,19 @@
     else if (flow.client_ip) query.ip = flow.client_ip;
     if (flow.detected_protocols[0]) query.protocol = flow.detected_protocols[0];
     router.navigate('flows', query);
+  }
+
+  function flagFalsePositive() {
+    if (!flow) return;
+    const result = addFeedback({
+      kind: 'flow',
+      flowId: flow.id,
+      protocols: flow.detected_protocols ?? [],
+      summary: `${flow.client} → ${flow.server} · ${flow.protocol}${flow.sni ? ` · ${flow.sni}` : ''}`,
+    });
+    feedbackItems = result.items;
+    if (result.added) toasts.ok('Flagged locally for review — pending review (this browser only)');
+    else toasts.warn('This flow is already flagged locally.');
   }
 
   function printReport() {
@@ -85,7 +149,10 @@
         {#if flow.closed}<span class="badge">closed</span>{/if}
         <span class="badge plain">{detail.provenance.mode}{detail.provenance.dry_run ? ' · dry run' : ''}</span>
       </div>
-      <div class="row">
+      <div class="row wrap">
+        <button class="btn small ghost" type="button" onclick={flagFalsePositive} disabled={feedbackFlagged} title="Store local feedback in this browser only; it is not sent to the server">
+          <Flag size={13} /> {feedbackFlagged ? 'Flagged (pending review)' : 'Flag false positive (local)'}
+        </button>
         <button class="btn small ghost" onclick={filterLike}><Filter size={13} /> Filter like this</button>
         <button class="btn small ghost" onclick={copyJson}><Copy size={13} /> Copy JSON</button>
         <button class="btn small ghost" onclick={printReport}><Printer size={13} /> Print</button>
@@ -94,15 +161,129 @@
 
     {#if decision}
       <div class="notice mt-12 {actionTone(decision.action) === 'danger' ? 'danger' : actionTone(decision.action) === 'ok' ? 'ok' : 'warn'}">
-        <div>
-          <strong>{titleCase(decision.action)}</strong> — {decision.reason}.
-          {#if decision.matched_rule} <span class="mono">[{decision.matched_rule}]</span>{/if}
+        <div class="grow">
+          <div class="row wrap" style="gap: 6px">
+            <strong>{decisionQuestion(decision.action)}</strong>
+            <span class="pill {decision.action}">{titleCase(decision.action)}</span>
+          </div>
+          <div class="mt-4">{decision.reason}.</div>
+          <div class="small mt-4">
+            Matched rule / policy source: <span class="mono">{decisionRule}</span>
+            {#if decision.matched_protocol}
+              · matched finding <span class="pill">{decision.matched_protocol}</span>
+              {#if decision.matched_confidence !== null && decision.matched_confidence !== undefined}
+                <span class="mono">at {percent(decision.matched_confidence, 1)} ({Number(decision.matched_confidence).toFixed(2)})</span>
+              {/if}
+            {/if}
+          </div>
+          {#if (decision.reason_codes ?? []).length > 0}
+            <div class="row wrap mt-8">
+              {#each decision.reason_codes ?? [] as code}
+                <span class="pill heuristic">{code}</span>
+              {/each}
+            </div>
+          {/if}
           {#if ['drop', 'reject'].includes(decision.action) && !flow.blocked}
-            <span class="small"> This is the policy outcome; packets were not dropped unless enforcement is active and not dry-run.</span>
+            <div class="small mt-4">This is the policy outcome; packets were not dropped unless enforcement is active and not dry-run.</div>
           {/if}
         </div>
       </div>
     {/if}
+
+    <div class="section-title">Structured findings</div>
+    <FindingList {findings} {registry} {matchedProtocol} startedMs={flow.started_ms} />
+
+    <div class="section-title">Handshake &amp; action timeline</div>
+    <div class="card stack tight">
+      <dl class="kv">
+        <dt>TLS offered</dt>
+        <dd class="mono">{flow.tls_offered_version ?? 'Not observed'}</dd>
+        <dt>TLS negotiated</dt>
+        <dd class="mono">{flow.tls_negotiated_version ?? flow.tls_version ?? 'Not observed'}</dd>
+        <dt>First finding</dt>
+        <dd class="mono">
+          {#if flow.first_finding_ms}
+            {elapsed(flow.first_finding_ms)} from flow start · {formatDateTime(flow.first_finding_ms)}
+          {:else}
+            No finding recorded
+          {/if}
+        </dd>
+        <dt>First decision</dt>
+        <dd class="mono">
+          {#if flow.first_decision_ms}
+            {elapsed(flow.first_decision_ms)} from flow start · {formatDateTime(flow.first_decision_ms)}
+          {:else}
+            No decision recorded
+          {/if}
+        </dd>
+      </dl>
+      <p class="hint">
+        Offered is advertised in the TLS ClientHello; negotiated comes from the ServerHello. A legacy 0x0303 value alone cannot establish TLS 1.3.
+      </p>
+      {#if (flow.datagrams_retained ?? 0) > 0 || (flow.datagrams_dropped ?? 0) > 0 || (flow.datagrams_truncated ?? 0) > 0 || flow.protocol === 'udp'}
+        <div class="small muted">
+          UDP retention: {flow.datagrams_retained ?? 0} datagram(s) retained · {flow.datagrams_dropped ?? 0} dropped · {flow.datagrams_truncated ?? 0} truncated (bounded per-direction window).
+        </div>
+      {/if}
+      <div class="section-title" style="margin-top: 10px">Handshake stage timeline</div>
+      {#if stageTimeline.length === 0}
+        <div class="small muted">No structured findings recorded for handshake stages.</div>
+      {:else}
+        <ol class="timeline">
+          {#each stageTimeline as finding, index (`${finding.protocol}-${finding.handshake_stage ?? 'stage'}-${index}`)}
+            <li class="timeline-row">
+              <span class="mono small muted nowrap">{elapsed(finding.time_first_seen_ms)}</span>
+              <span class="pill">{finding.protocol}</span>
+              <div class="grow">
+                <div class="small">
+                  <span class="mono">{finding.handshake_stage ?? 'metadata'}</span>
+                  {#if finding.direction}<span class="muted"> · {finding.direction.replaceAll('_', ' ')}</span>{/if}
+                  {#if finding.observed_layer}<span class="muted"> · {finding.observed_layer}</span>{/if}
+                  <span class="mono"> · {percent(finding.confidence, 1)}</span>
+                  {#if strongestFinding && finding.protocol === strongestFinding.protocol && finding.handshake_stage === strongestFinding.handshake_stage && finding.confidence === strongestFinding.confidence}
+                    <span class="badge accent" style="margin-left: 4px">strongest evidence</span>
+                  {/if}
+                  {#if finding.auto_action_eligible}<span class="badge warn" style="margin-left: 4px">action eligible</span>{/if}
+                </div>
+                {#if finding.evidence.length > 0}
+                  <div class="small muted">{finding.evidence.slice(0, 2).join(' · ')}</div>
+                {/if}
+                {#if finding.limitation}
+                  <div class="small muted">Hidden / limit: {finding.limitation}</div>
+                {/if}
+              </div>
+            </li>
+          {/each}
+        </ol>
+      {/if}
+      {#if transitions.length === 0}
+        <div class="small muted">No action transitions were recorded for this flow.</div>
+      {:else}
+        <ol class="timeline">
+          {#each transitions as transition, index (`${transition.ts_ms}-${index}`)}
+            <li class="timeline-row">
+              <span class="mono small muted nowrap">{elapsed(transition.ts_ms)}</span>
+              <span class="pill {transition.action}">{titleCase(transition.action)}</span>
+              <div class="grow">
+                <div class="small">
+                  <span class="mono">{transition.matched_rule ?? 'Policy default'}</span>
+                  {#if transition.matched_protocol}
+                    · finding <span class="pill">{transition.matched_protocol}</span>
+                    {#if transition.matched_confidence !== null && transition.matched_confidence !== undefined}
+                      <span class="mono">{percent(transition.matched_confidence, 1)}</span>
+                    {/if}
+                  {/if}
+                  {#if ['drop', 'reject'].includes(transition.action)}
+                    <span class="badge {transition.blocked ? 'danger' : 'warn'}" style="margin-left: 4px">{transition.blocked ? 'enforced in kernel' : 'policy verdict only'}</span>
+                  {/if}
+                </div>
+                <div class="small muted">{transition.reason}</div>
+              </div>
+            </li>
+          {/each}
+        </ol>
+      {/if}
+    </div>
 
     <div class="section-title">Traffic shape</div>
     <div class="grid two">
@@ -110,12 +291,12 @@
         <dl class="kv">
           <dt>Transport</dt><dd class="mono">{flow.protocol}</dd>
           <dt>Detected protocols</dt><dd>{#each flow.detected_protocols as p}<span class="pill">{p}</span>{:else}<span class="muted">none</span>{/each}</dd>
-          <dt>Confidence</dt><dd class="mono">{percent(flow.confidence)}</dd>
-          <dt>Proxy score</dt><dd class="mono">{flow.proxy_score.toFixed(2)}</dd>
+          <dt>Flow confidence</dt><dd class="mono">{percent(flow.confidence, 1)}</dd>
+          <dt>Proxy heuristic</dt><dd class="mono">{flow.proxy_score.toFixed(2)} <span class="muted small">(ranking aid only, not a protocol claim)</span></dd>
           <dt>Duration</dt><dd class="mono">{formatDurationMs(flow.duration_ms)}</dd>
           <dt>First seen</dt><dd class="mono">{formatDateTime(flow.started_ms)}</dd>
           <dt>Last seen</dt><dd class="mono">{formatDateTime(flow.last_seen_ms)}</dd>
-          <dt>Matched rule</dt><dd class="mono">{flow.matched_rule ?? 'none (default)'}</dd>
+          <dt>Matched rule</dt><dd class="mono">{flow.matched_rule ?? 'none (policy default / allowlist)'}</dd>
         </dl>
       </div>
       <div class="card">
@@ -150,14 +331,19 @@
       <dl class="kv">
         {#if flow.sni}<dt>SNI</dt><dd class="mono">{flow.sni}</dd>{/if}
         {#if flow.alpn.length}<dt>ALPN</dt><dd class="mono">{flow.alpn.join(', ')}</dd>{/if}
-        {#if flow.tls_version}<dt>TLS version</dt><dd class="mono">{flow.tls_version}</dd>{/if}
+        {#if flow.tls_version}<dt>TLS version field</dt><dd class="mono">{flow.tls_version}</dd>{/if}
         {#if flow.tls_ja3}<dt>JA3-style</dt><dd class="mono wrap-any">{flow.tls_ja3}</dd>{/if}
         {#if flow.tls_cipher_count > 0}<dt>TLS details</dt><dd>{flow.tls_cipher_count} ciphers · {flow.tls_extension_count} extensions · {flow.tls_grease_count} GREASE flow{flow.tls_grease_count === 1 ? '' : 's'}{flow.tls_ech_present ? ' · ECH present' : ''}</dd>{/if}
         {#if flow.http_method}<dt>HTTP</dt><dd class="mono">{flow.http_method} {flow.http_target ?? ''}{flow.http_host ? ` · Host ${flow.http_host}` : ''}</dd>{/if}
         {#if flow.dns_names.length}<dt>DNS names</dt><dd class="mono wrap-any">{flow.dns_names.join(', ')}{flow.dns_qtype ? ` (${flow.dns_qtype})` : ''}</dd>{/if}
         {#if Object.keys(flow.categories).length > 0}
-          <dt>Category scores</dt>
-          <dd>{#each Object.entries(flow.categories).filter(([, score]) => score > 0) as [name, score]}<span class="pill {['proxy_transport', 'obfuscation'].includes(name) ? 'heuristic' : ''}">{name} {score.toFixed(2)}</span>{/each}</dd>
+          <dt>Category heuristics</dt>
+          <dd>
+            {#each Object.entries(flow.categories).filter(([, score]) => score > 0) as [name, score]}
+              <span class="pill {['proxy_transport', 'obfuscation'].includes(name) ? 'heuristic' : ''}">{name} {score.toFixed(2)}</span>
+            {/each}
+            <div class="hint mt-4">Ranking aids over observed signals; protocol findings above carry their own evidence and confidence.</div>
+          </dd>
         {/if}
         {#if Object.keys(flow.categories).length === 0 && !flow.sni && !flow.http_host && flow.dns_names.length === 0}
           <dt>Metadata</dt><dd class="muted">No application metadata was observable for this flow.</dd>
@@ -169,7 +355,7 @@
       <div class="section-title">Observed evidence</div>
       <div class="stack tight">
         {#each flow.evidence as item}
-          <div class="notice"><span class="mono small">›</span><span>{item}</span></div>
+          <div class="notice"><span class="mono small">›</span><span class="wrap-any">{item}</span></div>
         {/each}
       </div>
     {/if}
@@ -216,20 +402,23 @@
       </div>
     {/if}
 
-    <div class="section-title">Decision trace</div>
+    <div class="section-title">Decision trace · {decision ? decisionQuestion(decision.action) : 'policy evaluation'}</div>
     {#if detail.rule_context_error}
       <div class="notice warn">Rule trace unavailable: {detail.rule_context_error}</div>
     {:else if trace}
-      {#each trace.steps as step, index (step.rule + index)}
-        <div class="trace-step {step.matched ? 'matched' : 'skipped'}">
-          <span class="step-index">{index + 1}</span>
-          <div>
-            <div class="step-rule">{step.rule}</div>
-            <div class="step-reason">{step.reason} · {step.source}{step.source === 'rule' ? ` · priority ${step.priority}` : ''}</div>
-          </div>
-          <span class="pill {step.action} {step.source === 'builtin' ? 'heuristic' : ''}">{step.action}{step.matched ? ' · matched' : ''}</span>
+      {#if decision}
+        <div class="notice info small">
+          <span>
+            Outcome: <strong>{titleCase(decision.action)}</strong> · matched rule / source: <span class="mono">{decisionRule}</span>
+            {#if decision.matched_protocol}
+              · finding <span class="mono">{decision.matched_protocol}</span>{#if decision.matched_confidence !== null && decision.matched_confidence !== undefined} at {percent(decision.matched_confidence, 1)}{/if}
+            {/if}
+          </span>
         </div>
-      {/each}
+      {/if}
+      <div class="mt-8">
+        <TraceStepList steps={trace.steps} />
+      </div>
       <div class="small muted mt-8">
         Policy version {detail.thresholds.policy_version} · auto-block ≥ {detail.thresholds.auto_block_confidence.toFixed(2)} · monitor ≥ {detail.thresholds.monitor_confidence.toFixed(2)} · detection {detail.thresholds.detection_enabled ? 'enabled' : 'disabled'}
       </div>
@@ -250,3 +439,29 @@
     </ul>
   {/if}
 </Drawer>
+
+<style>
+  .timeline {
+    list-style: none;
+    margin: 4px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .timeline-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg-2);
+  }
+  .mt-4 { margin-top: 4px; }
+  @media (max-width: 720px) {
+    .timeline-row {
+      flex-wrap: wrap;
+    }
+  }
+</style>

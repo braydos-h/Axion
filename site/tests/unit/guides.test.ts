@@ -23,7 +23,7 @@ const guideRecords = fs
 
 describe('documentation guide preparation', () => {
   it('includes every baseline guide plus current-checkout additions', () => {
-    expect(guides).toHaveLength(15);
+    expect(guides).toHaveLength(16);
     const files = guides.map((guide) => guide.file);
     for (const baseline of [
       'CONSOLE.md',
@@ -44,7 +44,11 @@ describe('documentation guide preparation', () => {
     expect(files).toContain('INTEGRATIONS.md');
     expect(files).toContain('WIREGUARD.md');
     expect(files).toContain('RELEASE_NOTES_v1.2.0.md');
-    const sourceFiles = fs.readdirSync(path.resolve(siteRoot, '../docs')).filter((name) => name.endsWith('.md'));
+    expect(files).toContain('RELEASE_NOTES_v2.0.0.md');
+    expect(files).not.toContain('AXION_2_PROGRESS.md');
+    const sourceFiles = fs
+      .readdirSync(path.resolve(siteRoot, '../docs'))
+      .filter((name) => name.endsWith('.md') && name !== 'AXION_2_PROGRESS.md');
     expect(guides).toHaveLength(sourceFiles.length);
     expect(guidesManifest.guides.map((g: { slug: string }) => g.slug)).toEqual(guides.map((g) => g.slug));
   });
@@ -61,6 +65,7 @@ describe('documentation guide preparation', () => {
     expect(getGuide('integrations')?.group).toBe('operate');
     expect(getGuide('wireguard')?.group).toBe('operate');
     expect(getGuide('release-notes-v1-2-0')?.title).toContain('v1.2.0');
+    expect(getGuide('release-notes-v2-0-0')?.title).toContain('v2.0.0');
     expect(getGuide('missing-guide')).toBeUndefined();
     expect(guidePath('api')).toBe(`${basePath}/docs/api/`);
     expect(guidePath('rules', 'precedence')).toBe(`${basePath}/docs/rules/#precedence`);
@@ -78,20 +83,20 @@ describe('documentation guide preparation', () => {
   });
 
   it('labels the docs revision and links the matching release tag when versions differ', () => {
-    expect(docsRevision.version).toBe('1.2.0');
+    expect(docsRevision.version).toBe('2.0.0');
     expect(docsRevision.ref).toBe('main');
-    expect(docsRevision.label).toContain('1.2.0');
-    expect(repoMeta.sourceVersion).toBe('1.2.0');
+    expect(docsRevision.label).toContain('2.0.0');
+    expect(repoMeta.sourceVersion).toBe('2.0.0');
     expect(repoMeta.latestStableTag).toBe('v1.0.0');
     expect(docsReleaseMismatch.differs).toBe(true);
     expect(docsReleaseMismatch.releaseTag).toBe('v1.0.0');
     expect(docsReleaseMismatch.releaseDocsUrl).toBe('https://github.com/braydos-h/Axion/tree/v1.0.0/docs');
-    expect(docsReleaseMismatch.docsVersion).toBe('1.2.0');
+    expect(docsReleaseMismatch.docsVersion).toBe('2.0.0');
   });
 
   it('renders sanitized HTML with anchored headings, safe links and preserved code/tables/images', () => {
     const prefix = basePath;
-    expect(guideRecords).toHaveLength(15);
+    expect(guideRecords).toHaveLength(16);
     for (const guide of guideRecords) {
       expect(guide.title.length).toBeGreaterThan(2);
       expect(guide.html.length).toBeGreaterThan(200);
@@ -143,17 +148,29 @@ describe('documentation guide preparation', () => {
     expect(consoleGuide.html).toContain('tabindex="0"');
     expect(consoleGuide.html).toContain(`href="${basePath}/docs/api/#authentication-and-safety-model"`);
     expect(consoleGuide.html.match(/<img /g)).toHaveLength(5);
+    expect(consoleGuide.html).toContain('Am I seeing traffic?');
+    expect(consoleGuide.html).toContain('small-VPS');
+    expect(consoleGuide.html).toMatch(/two-VPS lab\s+summary schema/);
 
     const rules = guideRecords.find((guide) => guide.slug === 'rules');
     expect(rules.html).toContain('data-lang="toml"');
     expect(rules.html).toContain('class="table-wrap"');
     expect(rules.html).toContain('role="region"');
     expect(rules.html).toContain('id="precedence"');
+    expect(rules.html).toContain('expires_ms');
+    expect(rules.html).toContain('Time-limited rules and temporary allow exceptions');
 
     const security = guideRecords.find((guide) => guide.slug === 'security');
     expect(security.html).toContain(
       'href="https://github.com/braydos-h/Axion/blob/main/SECURITY.md"'
     );
+    expect(security.html).toContain('/var/lib/axion-install-backups');
+    expect(security.html).toContain('webhook');
+    expect(security.html).toContain('getrandom');
+
+    const deploymentGuide = guideRecords.find((guide) => guide.slug === 'deployment');
+    expect(deploymentGuide.html).toContain('/var/lib/axion-nft');
+    expect(deploymentGuide.html).toContain('tcp dport');
     const api = guideRecords.find((guide) => guide.slug === 'api');
     expect(api.html).toContain('&lt;api.token&gt;');
     expect(api.html).not.toContain('<api.token>');

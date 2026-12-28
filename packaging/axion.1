@@ -1,25 +1,42 @@
-.TH AXION 1 "2026-12-18" "Axion 1.2.0" "User Commands"
+.TH AXION 1 "2026-12-28" "Axion 2.0.0" "User Commands"
 .SH NAME
-axion \- Rust-native deep packet inspection and Linux traffic enforcement
+axion \- Rust-native deep packet inspection and network enforcement
 .SH SYNOPSIS
 .B axion
 [\fB--config\fR \fIFILE\fR] [\fB-v\fR ...] \fICOMMAND\fR [\fIOPTIONS\fR]
 .SH DESCRIPTION
 .B axion
 parses packets, tracks bidirectional flows, reassembles TCP streams, classifies
-observable protocol metadata, scores proxy-like behaviour, evaluates policy
-rules and, on Linux, can enforce verdicts inline through NFQUEUE. It can also
+observable protocol metadata through a shared protocol registry, records
+structured findings (protocol, family, layer, direction, stage, evidence
+strength, confidence, reason codes, limitation, first seen, auto-action
+eligibility), evaluates finding-scoped rules plus explicit operator endpoint
+policies, and, on Linux, can enforce verdicts inline through NFQUEUE. It can also
 terminate an optional WireGuard ingress (kernel WireGuard) and inspect the
-decrypted client traffic. An embedded operator console and read-only HTTP API
-are served on loopback by default. Encrypted payloads are not decrypted; only
-observable metadata and decoded plaintext handshakes are classified.
+decrypted client traffic. An embedded operator console and HTTP API are served
+on loopback by default. Encrypted payloads are not decrypted; only observable
+metadata and decoded plaintext handshakes are classified. Rules may carry an
+optional Unix-millisecond \fBexpires_ms\fR; expired rules are skipped (for
+example a temporary ALLOW exception), and Decision Trace records the skipped
+step.
 .PP
-On a fresh installation the service starts with a minimal bootstrap
-configuration (API only, no capture). Open http://127.0.0.1:8787/ and finish
-setup in the browser; the wizard configures the capture interface, management
-token, mode, WireGuard and Pi-hole, then starts the data path. The setup
-mutation is accepted without a token only from loopback while setup is
-required.
+The installer recommends \fBQuick Monitor\fR on a fresh host. It selects a
+capture interface, generates a real passive monitor configuration with a
+management token on \fB127.0.0.1:8787\fR, keeps blocking off, starts the
+service and runs a bounded readiness check. The token is stored only in
+\fB/etc/axion/axion.toml\fR (mode 0640, root:axion) and a root-only operator
+copy at \fB/etc/axion/axion.token\fR (mode 0600). It is never printed or placed
+in URLs. A browser setup path remains available through
+\fBinstall.sh --profile api-only\fR, which installs the minimal bootstrap
+configuration (\fBgeneral.setup_wizard = true\fR, \fBcapture.backend = "none"\fR).
+.PP
+The packaged systemd unit starts Axion with
+\fBExecStart=/usr/local/bin/axion --config /etc/axion/axion.toml start\fR and
+does not pass a mode override. The configured \fBgeneral.mode\fR is honored on
+restart. Passive monitor units grant only \fBCAP_NET_RAW\fR;
+\fBCAP_NET_ADMIN\fR is added only for configurations that need inline NFQUEUE
+enforcement or WireGuard. Inline blocking is never armed automatically and the
+installer never installs nftables/NFQUEUE rules.
 .SH GLOBAL OPTIONS
 .TP
 .B --config \fIFILE\fR
@@ -28,16 +45,27 @@ Configuration file (defaults to \fB$AXION_CONFIG\fR, ./axion.toml or
 .TP
 .BR -v ", " -vv
 Increase log verbosity (debug, trace).
+.TP
+.BR --version
+Print the binary version and exit.
 .SH COMMANDS
 .TP
 .B start
 Start capture (passive or inline NFQUEUE), analysis and the management API.
 Options: \fB--interface\fR, \fB--mode monitor|enforce\fR, \fB--dry-run\fR,
-\fB--inline\fR, \fB--no-api\fR, \fB--state-dir DIR\fR.
+\fB--inline\fR, \fB--no-api\fR, \fB--state-dir DIR\fR. The configured
+\fBgeneral.mode\fR is used when \fB--mode\fR is omitted.
 .TP
 .B status
 Query a running Axion API. Options: \fB--api ADDR\fR, \fB--token TOKEN\fR,
 \fB--json\fR.
+.TP
+.B readiness
+Query strict machine-readable readiness from a running Axion API
+(\fBGET /api/v1/readiness\fR). Options: \fB--api ADDR\fR, \fB--token TOKEN\fR,
+\fB--json\fR, \fB--allow-waiting\fR. Exits non-zero until capture is observing
+traffic, setup is complete, and no error/drop prevents readiness. A healthy
+HTTP endpoint alone is not treated as ready.
 .TP
 .B rules list | reload | validate
 List or hot-reload policy through the API, or validate/compile the config
@@ -45,8 +73,8 @@ without a daemon.
 .TP
 .B inspect --pcap \fIFILE\fR
 Analyze a pcap/pcapng offline in monitor-only mode. Options: \fB--json\fR,
-\fB--limit N\fR, \fB--serve\fR (loopback read-only console workbench),
-\fB--bind ADDR\fR.
+\fB--limit N\fR, \fB--jsonl\fR, \fB--serve\fR (loopback read-only console
+workbench), \fB--bind ADDR\fR.
 .TP
 .B demo
 Start an isolated, unprivileged Live Demo server on loopback (default). Options:
@@ -57,7 +85,7 @@ Print the documented example TOML or validate a config file.
 .TP
 .B doctor
 Run environment/capability/interface/queue preflight checks. Option:
-\fB--json\fR.
+\fB--json\fR. Exits non-zero when any check fails.
 .SH ENVIRONMENT
 .TP
 .B AXION_CONFIG
@@ -65,6 +93,8 @@ Configuration path when \fB--config\fR is omitted.
 .TP
 .B AXION_API_TOKEN
 Management token override; without a token the console/API are read-only.
+Prefer this environment variable or the root-only config over \fB--token\fR so
+the token is not exposed in local process arguments.
 .TP
 .B AXION_API_BIND
 Override \fBapi.bind\fR.
@@ -77,22 +107,109 @@ Optional Pi-hole password/application password override for
 \fBintegrations.pihole\fR. Integration is disabled unless enabled in config.
 .TP
 .B AXION_STATE_DIR
-Persistent state directory (audit, backups, alert state, PCAP jobs and the
-owner-only WireGuard key/peer state).
+Persistent runtime state directory (audit, config backups, alert state, PCAP
+jobs and the owner-only WireGuard key/peer state). The nftables helper
+\fBscripts/install-nfqueue.sh\fR uses \fB/var/lib/axion-nft\fR by default (or
+its own root-owned 0700 non-symlink \fBAXION_STATE_DIR\fR override).
 .TP
 .B RUST_LOG
 Tracing filter override.
 .SH FILES
 .TP
 .I /etc/axion/axion.toml
-Default configuration path.
+Default configuration path (mode 0640, root:axion when installed by install.sh).
+.TP
+.I /etc/axion/axion.token
+Root-only operator copy of the generated management token (mode 0600), written
+by install.sh for Quick Monitor and other token-bearing configurations. Read it
+with \fBsudo cat /etc/axion/axion.token\fR.
+.TP
+.I /etc/systemd/system/axion.service
+systemd unit generated by install.sh. Capabilities reflect the configured mode
+and features: passive monitor grants only \fBCAP_NET_RAW\fR; inline enforcement
+or WireGuard add \fBCAP_NET_ADMIN\fR.
 .TP
 .I /var/lib/axion
-Sample systemd state directory (audit.jsonl, backups/, alerts-state.json,
-wireguard.json).
+Runtime service state directory (audit.jsonl, config backups/,
+alerts-state.json, wireguard.json).
+.TP
+.I /var/lib/axion-install-backups
+Root-only (0700 root:root) installer snapshots, latest-known-good pointer and
+pre-rollback backups. Kept outside the service-writable runtime state dir;
+snapshot directories are validated and symlinked backup paths or entries are
+refused.
+.TP
+.I /var/lib/axion-nft
+Default root-only state root for \fBscripts/install-nfqueue.sh\fR (owner record,
+table snapshots and lock); defaults to 0700 root:root with symlink and
+ownership checks.
+.SH MANAGEMENT API
+The embedded console and API listen on \fBhttp://127.0.0.1:8787/\fR by default.
+Important read-only endpoints:
+.TP
+.B GET /api/health
+Public liveness/version response; proves the HTTP listener is up, not that
+packets are observed.
+.TP
+.B GET /api/v1/readiness
+Authenticated when a management token is configured. Reports version,
+configured/effective mode, restart-pending, state (\fBsetup_pending\fR,
+\fBwaiting_for_traffic\fR, \fBmonitoring\fR, \fBinline_dry_run\fR, \fBenforcing\fR,
+\fBapi_only\fR, \fBdegraded\fR, \fBstopped\fR, \fBerror\fR), interface, backend,
+last packet age, observed scope, console URL, SSH forwarding command, checks,
+warnings and next action.
+.TP
+.B POST /api/v1/readiness/test
+Run a bounded, harmless visibility probe (RFC 5737 documentation address or
+loopback discard port) and report whether packets reached the engine. It does
+not prove traffic outside the selected path is visible.
+.TP
+.B GET/POST /api/v1/endpoint-policies, PUT/DELETE /api/v1/endpoint-policies/{id}
+Manage explicit operator-supplied endpoint denies (scope/source/owner/expiry/
+reason). Endpoint policies are validated, backed up, applied atomically and
+audited; they earn no protocol-detection credit and never create findings.
+.TP
+.B GET /api/v1/overview, GET /api/v1/flows, GET /api/v1/events, GET /api/v1/catalog
+Authenticated when a token is configured. Flow/event payloads carry structured
+findings; status/overview report configured/effective/restart-pending mode and
+visibility/truncation counters; the catalog exposes the protocol registry and
+finding-scoped match semantics.
+.SH SECURITY
+The management API is loopback-only by default and plaintext; use SSH
+tunneling or a TLS reverse proxy with \fBapi.allowed_hosts\fR and
+\fBapi.cookie_secure\fR for remote access. Quick Monitor stores the generated
+token only in \fB/etc/axion/axion.toml\fR (0640 root:axion) and
+\fB/etc/axion/axion.token\fR (0600 root:root); never place it in URLs or logs.
+Configured management tokens must be at least 12 characters. Tokenless
+first-boot setup is accepted only from a direct loopback TCP peer with an
+explicit loopback Host header and no reverse-proxy forwarding headers. The
+installed binary is always mode 0755 root:root (never inherits setuid/setgid/
+sticky or group/world write bits). `--uninstall --purge` archives first and
+removes config, runtime state and installer snapshots plus the user/group,
+refusing to proceed if its root-only backup archive cannot be created. Control
+tokens/sessions and random IDs use the OS CSPRNG (failing closed if
+unavailable). Webhook URLs reject embedded credentials and fragments; stored
+display hosts omit userinfo/path/query/fragment and transport errors redact
+URLs/query tokens. Management-port exemptions in the engine apply only to the
+flow's server/destination TCP port (plus configured bypass CIDRs), never to a
+client-chosen source port 22/8787. With \fBfirewall.fail_open = false\fR,
+parser-malformed or unsupported L3 payloads are dropped and counted as
+enforcement errors; fail-open accepts them.
+Classification logs/exports omit proxy credentials, SOCKS user IDs, VLESS
+identifiers, Trojan secrets, cookies, auth headers, full query URLs and raw
+payloads. For example:
+.B ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 host
+then open http://127.0.0.1:8787/. If local port 8787 is busy, pick another
+local port such as 18787. NFQUEUE requires \fBCAP_NET_ADMIN\fR; passive capture
+requires \fBCAP_NET_RAW\fR. WireGuard ingress requires \fBCAP_NET_ADMIN\fR
+(plus \fBCAP_NET_RAW\fR to capture tunnel traffic) and stores private keys in
+the owner-only state file \fBwireguard.json\fR; generated client configs contain
+private keys and are only served with authenticated management access. See
+the repository docs/SECURITY.md, docs/DEPLOYMENT.md, docs/INTEGRATIONS.md and
+docs/WIREGUARD.md for the threat model, enforcement safety and integrations.
 .SH EXIT STATUS
-0 on success, non-zero on configuration, validation, capture, API or query
-failure.
+0 on success, non-zero on configuration, validation, capture, API or readiness
+failure; \fBaxion readiness\fR exits 2 when the instance is not ready.
 .SH EXAMPLES
 .TP
 Inspect a capture in a read-only local console:
@@ -101,19 +218,14 @@ Inspect a capture in a read-only local console:
 Run the isolated demo:
 .B axion demo
 .TP
-Passive monitoring with a management token configured in the TOML file:
-.B sudo axion --config /etc/axion/axion.toml start --interface eth0 --mode monitor
-.SH SECURITY
-The management API is loopback-only by default and plaintext; use SSH
-tunneling or a TLS reverse proxy with \fBapi.allowed_hosts\fR and
-\fBapi.cookie_secure\fR for remote access. NFQUEUE requires CAP_NET_ADMIN;
-passive capture requires CAP_NET_RAW. WireGuard ingress requires CAP_NET_ADMIN
-(plus CAP_NET_RAW to capture tunnel traffic) and stores private keys in the
-owner-only state file \fBwireguard.json\fR; generated client configs contain
-private keys and are only served with authenticated management access. See
-/usr/share/doc/axion or the repository docs/SECURITY.md, docs/DEPLOYMENT.md,
-docs/INTEGRATIONS.md and docs/WIREGUARD.md for the threat model, enforcement
-safety, integrations and nftables examples.
+Start with the mode configured in /etc/axion/axion.toml:
+.B sudo axion --config /etc/axion/axion.toml start
+.TP
+Read the generated management token and open the console locally:
+.B sudo cat /etc/axion/axion.token
+.TP
+Query readiness with the token from the root-only file:
+.B sudo axion --config /etc/axion/axion.toml readiness
 .SH SEE ALSO
 .BR nft (8),
 .BR systemd.unit (5)

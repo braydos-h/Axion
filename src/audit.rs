@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -26,16 +26,17 @@ pub struct AuditEntry {
 pub struct AuditLog {
     entries: Mutex<VecDeque<AuditEntry>>,
     file: Option<Mutex<File>>,
+    path: Option<PathBuf>,
     next_id: AtomicU64,
     dropped_writes: AtomicU64,
 }
 
 impl AuditLog {
     pub fn new(state_dir: Option<&Path>, capacity: usize) -> Arc<Self> {
-        let file = state_dir.and_then(|dir| {
-            let path = dir.join("audit.jsonl");
-            rotate_if_large(&path);
-            match open_private_append(&path) {
+        let path = state_dir.map(|dir| dir.join("audit.jsonl"));
+        let file = path.as_ref().and_then(|path| {
+            rotate_if_large(path);
+            match open_private_append(path) {
                 Ok(file) => Some(Mutex::new(file)),
                 Err(err) => {
                     tracing::warn!(path = %path.display(), error = %err, "audit file unavailable");
@@ -46,6 +47,7 @@ impl AuditLog {
         Arc::new(Self {
             entries: Mutex::new(VecDeque::with_capacity(capacity.clamp(32, 16_384))),
             file,
+            path,
             next_id: AtomicU64::new(1),
             dropped_writes: AtomicU64::new(0),
         })
@@ -74,8 +76,27 @@ impl AuditLog {
         if let Some(file) = &self.file {
             if let Ok(line) = serde_json::to_string(&entry) {
                 let mut file = file.lock();
-                if writeln!(file, "{line}").and_then(|_| file.flush()).is_err() {
+                let wrote = writeln!(file, "{line}").and_then(|_| file.flush()).is_ok();
+                if !wrote {
                     self.dropped_writes.fetch_add(1, Ordering::Relaxed);
+                }
+                // Rotate in-process once the active file grows past the bound;
+                // startup rotation alone lets a long-running daemon grow it
+                // without limit.
+                let oversized = file
+                    .metadata()
+                    .map(|meta| meta.len() > MAX_AUDIT_FILE_BYTES)
+                    .unwrap_or(false);
+                if oversized {
+                    if let Some(path) = &self.path {
+                        drop(file);
+                        rotate_if_large(path);
+                        if let Ok(reopened) = open_private_append(path) {
+                            *self.file.as_ref().expect("file present").lock() = reopened;
+                        } else {
+                            tracing::warn!(path = %path.display(), "could not reopen audit log after rotation");
+                        }
+                    }
                 }
             }
         }

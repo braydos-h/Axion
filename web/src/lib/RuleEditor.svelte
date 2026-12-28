@@ -40,7 +40,21 @@
   let maxConfidence = $state(initial.match.max_confidence === null || initial.match.max_confidence === undefined ? '' : String(Number(initial.match.max_confidence.toFixed(4))));
   let minBytes = $state(initial.match.min_bytes?.toString() ?? '');
   let minDuration = $state(initial.match.min_duration_ms?.toString() ?? '');
+  let expiresLocal = $state(msToLocalInput(initial.expires_ms ?? null));
   let error = $state<string | null>(null);
+
+  function msToLocalInput(ms: number | null | undefined): string {
+    if (!ms || !Number.isFinite(ms)) return '';
+    const date = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function localInputToMs(value: string): number | null {
+    if (!value.trim()) return null;
+    const ms = new Date(value).getTime();
+    return Number.isFinite(ms) ? Math.round(ms) : NaN;
+  }
 
   const allTransports = $derived(catalog?.transports ?? ['tcp', 'udp', 'icmp', 'icmpv6']);
   const allCategories = $derived(catalog?.categories ?? ['proxy', 'proxy_transport', 'obfuscation', 'encrypted', 'http', 'dns']);
@@ -87,6 +101,11 @@
       error = 'Byte and duration minimums cannot be negative.';
       return;
     }
+    const expiresParsed = localInputToMs(expiresLocal);
+    if (Number.isNaN(expiresParsed)) {
+      error = 'Expiry must be a valid local date/time or empty.';
+      return;
+    }
     onsave({
       name: name.trim(),
       description: description.trim() || null,
@@ -94,6 +113,7 @@
       priority: Number.isFinite(Number(priority)) ? Math.trunc(Number(priority)) : 100,
       action,
       log,
+      expires_ms: expiresParsed,
       match: {
         src_cidrs: parseList(srcCidrs),
         dst_cidrs: parseList(dstCidrs),
@@ -139,6 +159,11 @@
       <div class="field">
         <label for="rule-priority">Priority <span class="faint">(higher wins)</span></label>
         <input id="rule-priority" class="input" type="number" bind:value={priority} />
+      </div>
+      <div class="field">
+        <label for="rule-expires">Expires at <span class="faint">(optional, local time)</span></label>
+        <input id="rule-expires" class="input" type="datetime-local" bind:value={expiresLocal} />
+        <span class="hint">Expired rules stop matching automatically — use for time-limited allow exceptions or temporary blocks.</span>
       </div>
       <div class="field span-2">
         <div class="row wrap" style="gap: 18px">

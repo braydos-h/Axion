@@ -8,6 +8,18 @@
 //! table even on failure.
 
 #[cfg(target_os = "linux")]
+macro_rules! skip_or_fail {
+    ($($arg:tt)*) => {{
+        let reason = format!($($arg)*);
+        if std::env::var("AXION_REQUIRE_PRIVILEGED_TESTS").as_deref() == Ok("1") {
+            panic!("required privileged test skipped: {reason}");
+        }
+        eprintln!("SKIP: {reason}");
+        return;
+    }};
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires root, nftables and nfnetlink_queue"]
 fn nfqueue_allows_and_drops_real_tcp() {
@@ -26,12 +38,10 @@ fn nfqueue_allows_and_drops_real_tcp() {
 
     // SAFETY: geteuid has no preconditions and does not dereference pointers.
     if unsafe { libc::geteuid() } != 0 {
-        eprintln!("SKIP: enforcement test requires root");
-        return;
+        skip_or_fail!("enforcement test requires root");
     }
     if Command::new("nft").arg("--version").output().is_err() {
-        eprintln!("SKIP: nft is not installed");
-        return;
+        skip_or_fail!("nft is not installed");
     }
 
     let allowed = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -103,8 +113,7 @@ fn nfqueue_allows_and_drops_real_tcp() {
                     | Some(libc::ENODEV)
             ) =>
         {
-            eprintln!("SKIP: NFQUEUE unavailable: {err}");
-            return;
+            skip_or_fail!("NFQUEUE unavailable: {err}");
         }
         Err(err) => panic!("NFQUEUE bind failed unexpectedly: {err}"),
     };
@@ -150,10 +159,9 @@ fn nfqueue_allows_and_drops_real_tcp() {
             || stderr.contains("Permission denied")
             || stderr.contains("No such file")
         {
-            eprintln!("SKIP: could not install nftables test rules: {stderr}");
             shutdown.store(true, Ordering::Relaxed);
             enforcement.stop();
-            return;
+            skip_or_fail!("could not install nftables test rules: {stderr}");
         }
         panic!("nftables test rule installation failed: {stderr}");
     }

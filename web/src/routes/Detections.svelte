@@ -1,15 +1,32 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { ArrowUpRight, Download, Filter, RefreshCw, Search } from '@lucide/svelte';
-  import { apiFetch } from '../lib/session.svelte';
+  import {
+    ArrowUpRight,
+    Check,
+    Download,
+    Filter,
+    Flag,
+    RefreshCw,
+    Search,
+    Trash2,
+    TriangleAlert,
+    Upload,
+  } from '@lucide/svelte';
+  import { apiFetch, session } from '../lib/session.svelte';
   import { status } from '../lib/status.svelte';
   import { router } from '../lib/router.svelte';
   import { downloadFile } from '../lib/api';
   import { toasts } from '../lib/toasts.svelte';
   import Drawer from '../lib/Drawer.svelte';
   import EmptyState from '../lib/EmptyState.svelte';
+  import FindingList from '../lib/FindingList.svelte';
   import { correlationLabel, correlationTone } from '../lib/integrations';
-  import type { DetectionEvent, ListResponse } from '../lib/types';
+  import type {
+    Catalog,
+    DetectionEvent,
+    ListResponse,
+    ProtocolRegistryEntry,
+  } from '../lib/types';
   import {
     actionTone,
     formatDateTime,
@@ -17,6 +34,38 @@
     percent,
     titleCase,
   } from '../lib/format';
+  import { decisionQuestion, decisionSourceLabel } from '../lib/findings';
+  import {
+    formatQualityCount,
+    formatQualityRatio,
+    parseQualitySummary,
+    type QualitySummary,
+  } from '../lib/quality';
+  import {
+    addFeedback,
+    feedbackStatusLabel,
+    feedbackStatusTone,
+    loadFeedback,
+    removeFeedback,
+    updateFeedbackStatus,
+    type FalsePositiveFeedback,
+    type FeedbackStatus,
+  } from '../lib/feedback';
+
+  function msToLocalInput(ms: string | undefined): string {
+    if (!ms) return '';
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value <= 0) return '';
+    const date = new Date(value);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function localInputToMs(value: string): string {
+    if (!value) return '';
+    const ms = new Date(value).getTime();
+    return Number.isFinite(ms) ? String(ms) : '';
+  }
 
   function fromQuery(query: Record<string, string>) {
     return {
@@ -26,7 +75,10 @@
       category: query.category ?? '',
       rule: query.rule ?? '',
       min_confidence: query.min_confidence ?? '',
+      max_confidence: query.max_confidence ?? '',
       blocked: query.blocked ?? '',
+      since_ms: msToLocalInput(query.since_ms),
+      until_ms: msToLocalInput(query.until_ms),
     };
   }
 
@@ -39,10 +91,18 @@
   let detailEvent = $state<DetectionEvent | null>(null);
   let detailLoading = $state(false);
   let detailError = $state<string | null>(null);
+  let detailNonce = $state(0);
+  let catalog = $state<Catalog | null>(null);
+  let feedbackItems = $state<FalsePositiveFeedback[]>([]);
+
+  let qualitySummary = $state<QualitySummary | null>(null);
+  let qualityErrors = $state<string[]>([]);
+  let qualityFile = $state<string | null>(null);
+  let qualityReading = $state(false);
 
   function paramsFrom(query: Record<string, string>): URLSearchParams {
     const params = new URLSearchParams();
-    for (const key of ['q', 'action', 'protocol', 'category', 'rule', 'min_confidence', 'blocked']) {
+    for (const key of ['q', 'action', 'protocol', 'category', 'rule', 'min_confidence', 'max_confidence', 'blocked', 'since_ms', 'until_ms']) {
       if (query[key]) params.set(key, query[key]);
     }
     params.set('limit', query.limit ?? '200');
@@ -50,15 +110,21 @@
     return params;
   }
 
+  let loadGeneration = 0;
+
   async function load(silent = false) {
+    const generation = ++loadGeneration;
     if (!silent) loading = true;
     try {
-      response = await apiFetch<ListResponse<DetectionEvent>>(`/api/v1/events?${paramsFrom(router.route.query).toString()}`);
+      const next = await apiFetch<ListResponse<DetectionEvent>>(`/api/v1/events?${paramsFrom(router.route.query).toString()}`);
+      if (generation !== loadGeneration) return;
+      response = next;
       error = null;
     } catch (err) {
+      if (generation !== loadGeneration) return;
       error = err instanceof Error ? err.message : 'Unable to load detections';
     } finally {
-      loading = false;
+      if (generation === loadGeneration) loading = false;
     }
   }
 
@@ -72,6 +138,10 @@
   });
 
   onMount(() => {
+    feedbackItems = loadFeedback();
+    void apiFetch<Catalog>('/api/v1/catalog')
+      .then((value) => (catalog = value))
+      .catch(() => {});
     const timer = window.setInterval(() => {
       if (!status.paused) void load(true);
     }, 4000);
@@ -80,6 +150,7 @@
 
   $effect(() => {
     const id = selectedId;
+    void detailNonce;
     detailEvent = null;
     detailError = null;
     if (!id) {
@@ -113,7 +184,9 @@
   }
 
   function apply(overrides: Record<string, string | number | undefined> = {}) {
-    const source = { ...filters, ...overrides };
+    const source: Record<string, string | number | undefined> = { ...filters, ...overrides };
+    if (typeof source.since_ms === 'string' && source.since_ms) source.since_ms = localInputToMs(source.since_ms);
+    if (typeof source.until_ms === 'string' && source.until_ms) source.until_ms = localInputToMs(source.until_ms);
     const query: Record<string, string> = {};
     for (const [key, value] of Object.entries(source)) {
       if (value !== '' && value !== undefined && value !== null) query[key] = String(value);
@@ -157,10 +230,95 @@
     }
   }
 
+  async function importQualityFile(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    qualityReading = true;
+    qualityErrors = [];
+    try {
+      const text = await file.text();
+      const parsed = parseQualitySummary(text);
+      if (parsed.errors.length > 0 || !parsed.summary) {
+        qualityErrors = parsed.errors.length > 0 ? parsed.errors : ['Summary could not be parsed.'];
+        qualitySummary = null;
+        qualityFile = file.name;
+      } else {
+        qualitySummary = parsed.summary;
+        qualityErrors = [];
+        qualityFile = file.name;
+      }
+    } catch (err) {
+      qualitySummary = null;
+      qualityFile = file.name;
+      qualityErrors = [err instanceof Error ? err.message : 'Could not read the selected file'];
+    } finally {
+      qualityReading = false;
+      input.value = '';
+    }
+  }
+
+  function clearQuality() {
+    qualitySummary = null;
+    qualityErrors = [];
+    qualityFile = null;
+  }
+
+  function eventKey(id: number): string {
+    return `event:${id}`;
+  }
+
+  function isEventFlagged(id: number): boolean {
+    return feedbackItems.some((item) => item.key === eventKey(id));
+  }
+
+  function flagEvent(event: DetectionEvent) {
+    const result = addFeedback({
+      kind: 'event',
+      eventId: event.id,
+      flowId: event.flow_id,
+      protocols: event.protocols ?? [],
+      summary: `${event.src}:${event.src_port} → ${event.dst}:${event.dst_port} · ${event.protocols.join(', ') || event.transport}`,
+    });
+    feedbackItems = result.items;
+    if (result.added) {
+      toasts.ok('Flagged locally — pending review. Stored in this browser only; never uploaded.');
+    } else {
+      toasts.warn('This event is already flagged locally.');
+    }
+  }
+
+  function reviewFeedback(id: string, nextStatus: FeedbackStatus) {
+    feedbackItems = updateFeedbackStatus(id, nextStatus);
+    toasts.ok(nextStatus === 'confirmed_false_positive' ? 'Marked reviewed: false positive (local only)' : 'Feedback dismissed (local only)');
+  }
+
+  function deleteFeedbackItem(id: string) {
+    feedbackItems = removeFeedback(id);
+  }
+
+  function exportFeedback() {
+    const blob = new Blob([JSON.stringify({ exported_at_ms: Date.now(), local_only: true, items: feedbackItems }, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `axion-local-feedback-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  }
+
+  function stop(event: Event) {
+    event.stopPropagation();
+  }
+
   const items = $derived(response?.items ?? []);
-  const selected = $derived(
-    selectedId ? detailEvent ?? items.find((event) => event.id === selectedId) ?? null : null,
-  );
+  const selected = $derived(selectedId ? detailEvent : null);
+  const selectedFlagged = $derived(selected ? isEventFlagged(selected.id) : false);
+  const registry = $derived<ProtocolRegistryEntry[]>(catalog?.protocol_registry ?? []);
   const total = $derived(response?.total ?? 0);
   const offset = $derived(response?.offset ?? 0);
   const limit = $derived(response?.limit ?? 200);
@@ -170,6 +328,7 @@
   const ruleFacet = $derived(
     Object.keys(response?.facets.rule ?? {}).sort(),
   );
+  const pendingFeedback = $derived(feedbackItems.filter((item) => item.status === 'pending_review').length);
 
   function page(delta: number) {
     const query = { ...router.route.query };
@@ -182,12 +341,17 @@
   function openFlow(flowId: number) {
     router.navigate('flows', { flow: flowId });
   }
+
+  function eventRuleText(event: DetectionEvent): string {
+    if (event.matched_rule) return decisionSourceLabel(event.matched_rule, null, null);
+    return 'Policy default / allowlist (open flow trace for the exact rule)';
+  }
 </script>
 
 <div class="page-header">
   <div>
     <h2>Detections</h2>
-    <p>Every event carries the evidence and rule behind it. Confidence is a score over observed signals — not a threat label.</p>
+    <p>Every event carries structured findings, per-finding confidence and the rule behind it. Confidence ranks observed evidence — it is not a threat label.</p>
   </div>
   <div class="page-actions">
     <button class="btn" onclick={() => void load(true)}><RefreshCw size={14} /> Refresh</button>
@@ -199,6 +363,255 @@
 {#if error}
   <div class="notice danger" style="margin-bottom: 14px"><span class="grow">{error}</span><button class="btn small" onclick={() => void load()}>Retry</button></div>
 {/if}
+
+<section class="panel" style="margin-bottom: 16px" aria-labelledby="detection-quality-title">
+  <div class="panel-head wrap-head">
+    <div>
+      <h3 id="detection-quality-title">Detection quality</h3>
+      <div class="sub">Import a sanitized evaluation summary JSON (baseline vs candidate, confusion matrices, misses, false alarms). Read locally in your browser — never uploaded.</div>
+    </div>
+    <div class="row wrap">
+      <label class="small muted" for="quality-file-input">Summary JSON</label>
+      <input
+        id="quality-file-input"
+        class="input small quality-file"
+        type="file"
+        accept="application/json,.json"
+        onchange={importQualityFile}
+        aria-label="Import sanitized evaluation summary JSON file"
+      />
+      {#if qualitySummary || qualityErrors.length > 0 || qualityFile}
+        <button class="btn small ghost" type="button" onclick={clearQuality}>Clear</button>
+      {/if}
+    </div>
+  </div>
+  <div class="panel-body stack">
+    <p class="hint">
+      The file is read with the browser File API and never sent to the server. Only import sanitized aggregate summaries — never raw captures, credentials or unredacted payloads.
+      {#if qualityFile} <span class="mono">Selected: {qualityFile}</span>{/if}
+    </p>
+    {#if qualityReading}
+      <div class="row muted"><span class="spinner"></span> Reading summary…</div>
+    {/if}
+    {#if qualityErrors.length > 0}
+      <div class="notice danger" role="alert">
+        <TriangleAlert size={15} />
+        <div><strong>Could not import summary:</strong> {qualityErrors.join(' · ')}</div>
+      </div>
+    {/if}
+    {#if qualitySummary}
+      <div class="row wrap between">
+        <div class="row wrap">
+          <span class="badge {qualitySummary.sourceBadge}">Data source: {qualitySummary.sourceLabel}</span>
+          {#if !qualitySummary.sourceRecognized}<span class="badge warn">unlabeled / unrecognised source</span>{/if}
+          {#if qualitySummary.sourceRaw}
+            <span class="small muted">raw label: <span class="mono">{qualitySummary.sourceRaw}</span></span>
+          {/if}
+        </div>
+        <span class="small muted">Imported locally · baseline vs candidate</span>
+      </div>
+      {#if qualitySummary.warnings.length > 0}
+        <div class="stack tight">
+          {#each qualitySummary.warnings as warning}
+            <div class="notice warn small"><TriangleAlert size={14} /><span>{warning}</span></div>
+          {/each}
+        </div>
+      {/if}
+
+      <div class="table-wrap quality-table-wrap">
+        <table class="data">
+          <thead>
+            <tr><th>Metric</th><th class="right">Baseline</th><th class="right">Candidate</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>TP / FP / TN / FN</td>
+              <td class="num mono">
+                {formatQualityCount(qualitySummary.baseline.counts.tp)} / {formatQualityCount(qualitySummary.baseline.counts.fp)} / {formatQualityCount(qualitySummary.baseline.counts.tn)} / {formatQualityCount(qualitySummary.baseline.counts.fn)}
+              </td>
+              <td class="num mono">
+                {formatQualityCount(qualitySummary.candidate.counts.tp)} / {formatQualityCount(qualitySummary.candidate.counts.fp)} / {formatQualityCount(qualitySummary.candidate.counts.tn)} / {formatQualityCount(qualitySummary.candidate.counts.fn)}
+              </td>
+            </tr>
+            <tr>
+              <td>Precision</td>
+              <td class="num mono">{formatQualityRatio(qualitySummary.baseline.precision)}{#if qualitySummary.baseline.precisionComputed}<span class="muted small"> (computed)</span>{/if}</td>
+              <td class="num mono">{formatQualityRatio(qualitySummary.candidate.precision)}{#if qualitySummary.candidate.precisionComputed}<span class="muted small"> (computed)</span>{/if}</td>
+            </tr>
+            <tr>
+              <td>Recall</td>
+              <td class="num mono">{formatQualityRatio(qualitySummary.baseline.recall)}{#if qualitySummary.baseline.recallComputed}<span class="muted small"> (computed)</span>{/if}</td>
+              <td class="num mono">{formatQualityRatio(qualitySummary.candidate.recall)}{#if qualitySummary.candidate.recallComputed}<span class="muted small"> (computed)</span>{/if}</td>
+            </tr>
+            <tr>
+              <td>F1</td>
+              <td class="num mono">{formatQualityRatio(qualitySummary.baseline.f1)}{#if qualitySummary.baseline.f1Computed}<span class="muted small"> (computed)</span>{/if}</td>
+              <td class="num mono">{formatQualityRatio(qualitySummary.candidate.f1)}{#if qualitySummary.candidate.f1Computed}<span class="muted small"> (computed)</span>{/if}</td>
+            </tr>
+            <tr>
+              <td>Sessions / flows</td>
+              <td class="num mono">
+                {qualitySummary.baseline.sessions !== null ? `${formatQualityCount(qualitySummary.baseline.sessions)} sessions` : ''}
+                {qualitySummary.baseline.flows !== null ? `${formatQualityCount(qualitySummary.baseline.flows)} flows` : ''}
+                {#if qualitySummary.baseline.sessions === null && qualitySummary.baseline.flows === null}—{/if}
+              </td>
+              <td class="num mono">
+                {qualitySummary.candidate.sessions !== null ? `${formatQualityCount(qualitySummary.candidate.sessions)} sessions` : ''}
+                {qualitySummary.candidate.flows !== null ? `${formatQualityCount(qualitySummary.candidate.flows)} flows` : ''}
+                {#if qualitySummary.candidate.sessions === null && qualitySummary.candidate.flows === null}—{/if}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      {#if qualitySummary.baselineFamilies.length > 0 || qualitySummary.candidateFamilies.length > 0}
+        <div class="grid two">
+          <div class="card">
+            <div class="kpi-label">Baseline confusion matrices by family</div>
+            {#if qualitySummary.baselineFamilies.length === 0}
+              <p class="small muted mt-8">No baseline family breakdown present.</p>
+            {:else}
+              <div class="table-wrap mt-8">
+                <table class="data compact">
+                  <thead><tr><th>Family</th><th class="right">TP</th><th class="right">FP</th><th class="right">TN</th><th class="right">FN</th><th class="right">P</th><th class="right">R</th></tr></thead>
+                  <tbody>
+                    {#each qualitySummary.baselineFamilies as row (row.family)}
+                      <tr>
+                        <td class="mono small">{row.family}</td>
+                        <td class="num">{formatQualityCount(row.counts.tp)}</td>
+                        <td class="num">{formatQualityCount(row.counts.fp)}</td>
+                        <td class="num">{formatQualityCount(row.counts.tn)}</td>
+                        <td class="num">{formatQualityCount(row.counts.fn)}</td>
+                        <td class="num">{formatQualityRatio(row.precision)}</td>
+                        <td class="num">{formatQualityRatio(row.recall)}</td>
+                      </tr>
+                      {#if row.note}
+                        <tr><td colspan="7" class="small muted">{row.note}</td></tr>
+                      {/if}
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+          </div>
+          <div class="card">
+            <div class="kpi-label">Candidate confusion matrices by family</div>
+            {#if qualitySummary.candidateFamilies.length === 0}
+              <p class="small muted mt-8">No candidate family breakdown present.</p>
+            {:else}
+              <div class="table-wrap mt-8">
+                <table class="data compact">
+                  <thead><tr><th>Family</th><th class="right">TP</th><th class="right">FP</th><th class="right">TN</th><th class="right">FN</th><th class="right">P</th><th class="right">R</th></tr></thead>
+                  <tbody>
+                    {#each qualitySummary.candidateFamilies as row (row.family)}
+                      <tr>
+                        <td class="mono small">{row.family}</td>
+                        <td class="num">{formatQualityCount(row.counts.tp)}</td>
+                        <td class="num">{formatQualityCount(row.counts.fp)}</td>
+                        <td class="num">{formatQualityCount(row.counts.tn)}</td>
+                        <td class="num">{formatQualityCount(row.counts.fn)}</td>
+                        <td class="num">{formatQualityRatio(row.precision)}</td>
+                        <td class="num">{formatQualityRatio(row.recall)}</td>
+                      </tr>
+                      {#if row.note}
+                        <tr><td colspan="7" class="small muted">{row.note}</td></tr>
+                      {/if}
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+          </div>
+        </div>
+      {/if}
+
+      <div class="grid two">
+        <div class="card">
+          <div class="kpi-label">Misses ({qualitySummary.misses.length})</div>
+          {#if qualitySummary.misses.length === 0}
+            <p class="small muted mt-8">No misses reported in this summary.</p>
+          {:else}
+            <ul class="stack tight small mt-8 quality-list">
+              {#each qualitySummary.misses.slice(0, 25) as item, index (`miss-${index}`)}
+                <li><span class="strong">{item.label}</span>{#if item.detail}<div class="muted">{item.detail}</div>{/if}</li>
+              {/each}
+            </ul>
+            {#if qualitySummary.misses.length > 25}
+              <div class="small muted mt-8">Showing first 25 of {qualitySummary.misses.length}.</div>
+            {/if}
+          {/if}
+        </div>
+        <div class="card">
+          <div class="kpi-label">False alarms ({qualitySummary.falseAlarms.length})</div>
+          {#if qualitySummary.falseAlarms.length === 0}
+            <p class="small muted mt-8">No false alarms reported in this summary.</p>
+          {:else}
+            <ul class="stack tight small mt-8 quality-list">
+              {#each qualitySummary.falseAlarms.slice(0, 25) as item, index (`fa-${index}`)}
+                <li><span class="strong">{item.label}</span>{#if item.detail}<div class="muted">{item.detail}</div>{/if}</li>
+              {/each}
+            </ul>
+            {#if qualitySummary.falseAlarms.length > 25}
+              <div class="small muted mt-8">Showing first 25 of {qualitySummary.falseAlarms.length}.</div>
+            {/if}
+          {/if}
+        </div>
+      </div>
+      <p class="hint">
+        Ratios show “insufficient data” when denominators are empty. Demo, synthetic and small lab summaries are regression evidence — not Internet-wide accuracy. Use local false-positive feedback below to nominate cases for review.
+      </p>
+    {/if}
+  </div>
+</section>
+
+<section class="panel" style="margin-bottom: 16px" aria-labelledby="local-feedback-title">
+  <div class="panel-head wrap-head">
+    <div>
+      <h3 id="local-feedback-title">Local false-positive feedback</h3>
+      <div class="sub">Stored only in this browser's localStorage — never uploaded or sent to the server. Feedback is not ground truth unless you review and confirm it.</div>
+    </div>
+    <div class="row wrap">
+      <span class="badge {pendingFeedback > 0 ? 'warn' : 'plain'}">{pendingFeedback} pending review · {feedbackItems.length} total</span>
+      <button class="btn small" type="button" onclick={exportFeedback} disabled={feedbackItems.length === 0}><Download size={12} /> Export JSON</button>
+    </div>
+  </div>
+  <div class="panel-body stack">
+    {#if feedbackItems.length === 0}
+      <p class="small muted">
+        No local feedback yet. Use “Flag FP” on an event row, in the detection detail, or “Flag false positive (local)” in a flow Decision Trace. Entries start as <span class="badge warn">pending review</span> and stay local.
+      </p>
+    {:else}
+      {#each feedbackItems as item (item.id)}
+        <div class="feedback-row">
+          <div class="grow">
+            <div class="row wrap">
+              <span class="badge {feedbackStatusTone(item.status)}">{feedbackStatusLabel(item.status)}</span>
+              <span class="pill">{item.kind}</span>
+              {#each item.protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}
+            </div>
+            <div class="small mt-4">{item.summary}</div>
+            <div class="small muted">
+              flow #{item.flowId}{#if item.eventId !== null} · event #{item.eventId}{/if} · flagged {formatDateTime(item.createdAt)}{#if item.reviewedAt} · reviewed {formatDateTime(item.reviewedAt)}{/if}
+            </div>
+          </div>
+          <div class="row wrap">
+            {#if item.status === 'pending_review'}
+              <button class="btn small" type="button" onclick={() => reviewFeedback(item.id, 'confirmed_false_positive')}>
+                <Check size={12} /> Confirm false positive
+              </button>
+              <button class="btn small ghost" type="button" onclick={() => reviewFeedback(item.id, 'dismissed')}>Dismiss</button>
+            {/if}
+            <button class="btn small ghost" type="button" onclick={() => deleteFeedbackItem(item.id)} aria-label={`Remove local feedback for flow ${item.flowId}`} title="Remove local feedback">
+              <Trash2 size={12} />
+            </button>
+          </div>
+        </div>
+      {/each}
+    {/if}
+    <p class="hint">Review here before exporting or acting on feedback. Confirming an item only marks the local note; it never changes server policy or training data.</p>
+  </div>
+</section>
 
 <section class="panel">
   <form class="toolbar" onsubmit={(event) => { event.preventDefault(); apply(); }}>
@@ -232,6 +645,9 @@
       <option value="false">Not enforced</option>
     </select>
     <input class="input small" style="width: 120px" placeholder="Min conf. 0–1" bind:value={filters.min_confidence} aria-label="Minimum confidence" />
+    <input class="input small" style="width: 120px" placeholder="Max conf. 0–1" bind:value={filters.max_confidence} aria-label="Maximum confidence" />
+    <input class="input small" style="width: 190px" type="datetime-local" bind:value={filters.since_ms} aria-label="Since (local time)" title="Only detections at or after this time" />
+    <input class="input small" style="width: 190px" type="datetime-local" bind:value={filters.until_ms} aria-label="Until (local time)" title="Only detections at or before this time" />
     <button class="btn primary small" type="submit"><Filter size={13} /> Apply</button>
     <button class="btn ghost small" type="button" onclick={reset}>Reset</button>
   </form>
@@ -239,16 +655,16 @@
   <div class="table-wrap">
     <table class="data">
       <thead>
-        <tr><th>Time</th><th>Flow</th><th>Findings</th><th>DNS correlation</th><th>Evidence</th><th>Confidence</th><th>Action</th><th>Rule</th></tr>
+        <tr><th>Time</th><th>Flow</th><th>Findings</th><th>DNS correlation</th><th>Evidence</th><th>Confidence</th><th>Action</th><th>Rule</th><th>Local feedback</th></tr>
       </thead>
       <tbody>
         {#if loading && !response}
-          {#each Array(5) as _}<tr>{#each Array(8) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>{/each}
+          {#each Array(5) as _}<tr>{#each Array(9) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>{/each}
         {:else if items.length === 0}
-          <tr><td colspan="8" class="empty-row">
+          <tr><td colspan="9" class="empty-row">
             <EmptyState
               title={total === 0 ? 'No detections yet' : 'No detections match these filters'}
-              message={total === 0 ? 'Detections appear when the classifier scores a flow or a rule logs a decision. The Demo Lab is the fastest way to see this populate.' : 'Clear a filter or widen the confidence threshold.'}
+              message={total === 0 ? (session.demoEnabled ? 'Detections appear when the classifier scores a flow or a rule logs a decision. The Demo Lab is the fastest way to see this populate.' : 'Detections appear when the classifier scores a flow or a rule logs a decision. Inspect a capture in PCAP Lab or wait for captured traffic.') : 'Clear a filter or widen the confidence threshold.'}
             />
           </td></tr>
         {:else}
@@ -269,6 +685,9 @@
               <td>
                 {#each event.protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}
                 {#each event.categories.slice(0, 2) as category}<span class="pill heuristic">{category}</span>{/each}
+                {#if (event.findings ?? []).length > 0}
+                  <div class="muted small">{event.findings?.length} structured finding{event.findings?.length === 1 ? '' : 's'}</div>
+                {/if}
               </td>
               <td style="max-width: 170px">
                 {#if event.dns_correlations && event.dns_correlations.length > 0}
@@ -283,6 +702,19 @@
               <td class="num">{percent(event.confidence)}</td>
               <td><span class="pill {event.action}">{event.action}</span>{#if event.blocked}<span class="badge danger" style="margin-left: 3px">enforced</span>{/if}</td>
               <td class="mono small">{event.matched_rule ?? 'default'}</td>
+              <td>
+                <button
+                  class="btn small ghost no-row-open"
+                  type="button"
+                  disabled={isEventFlagged(event.id)}
+                  onclick={(clickEvent) => { stop(clickEvent); flagEvent(event); }}
+                  onkeydown={(keyEvent) => keyEvent.stopPropagation()}
+                  title="Store local false-positive feedback in this browser only"
+                  aria-label={isEventFlagged(event.id) ? `Event ${event.id} already flagged locally` : `Flag event ${event.id} as false positive locally`}
+                >
+                  <Flag size={12} /> {isEventFlagged(event.id) ? 'Flagged' : 'Flag FP'}
+                </button>
+              </td>
             </tr>
           {/each}
         {/if}
@@ -307,15 +739,57 @@
           {#if selected.blocked}<span class="badge danger">enforced drop</span>{:else if ['drop', 'reject'].includes(selected.action)}<span class="badge warn">not enforced</span>{/if}
           <span class="badge plain">{selected.mode}</span>
         </div>
-        <button class="btn small" onclick={() => openFlow(selected.flow_id)}>Open flow trace <ArrowUpRight size={13} /></button>
+        <div class="row wrap">
+          <button class="btn small ghost" type="button" onclick={() => flagEvent(selected)} disabled={selectedFlagged} title="Store local false-positive feedback in this browser only">
+            <Flag size={13} /> {selectedFlagged ? 'Flagged (pending review)' : 'Flag false positive (local)'}
+          </button>
+          <button class="btn small" onclick={() => openFlow(selected.flow_id)}>Open flow trace <ArrowUpRight size={13} /></button>
+        </div>
       </div>
 
-      <div class="section-title">Evidence</div>
-      <div class="stack tight">
-        {#each selected.evidence as item}
-          <div class="notice"><span class="mono small">›</span><span>{item}</span></div>
-        {/each}
+      <div class="section-title">{decisionQuestion(selected.action)}</div>
+      <div class="card">
+        <dl class="kv">
+          <dt>Action</dt><dd><span class="pill {selected.action}">{selected.action}</span></dd>
+          <dt>Matched rule / source</dt><dd class="mono">{eventRuleText(selected)}</dd>
+          {#if selected.matched_protocol}
+            <dt>Matched finding</dt>
+            <dd>
+              <span class="pill">{selected.matched_protocol}</span>
+              {#if selected.matched_confidence !== null && selected.matched_confidence !== undefined}
+                <span class="mono small">{percent(selected.matched_confidence, 1)} ({Number(selected.matched_confidence).toFixed(2)})</span>
+              {/if}
+            </dd>
+          {/if}
+          {#if (selected.reason_codes ?? []).length > 0}
+            <dt>Reason codes</dt>
+            <dd>{#each selected.reason_codes ?? [] as code}<span class="pill heuristic">{code}</span>{/each}</dd>
+          {/if}
+          <dt>Flow confidence (aggregate)</dt><dd class="mono">{percent(selected.confidence, 1)}</dd>
+          <dt>Flow proxy heuristic</dt><dd class="mono">{selected.proxy_score.toFixed(2)} <span class="muted small">(ranking aid only)</span></dd>
+          <dt>Flow</dt><dd class="mono">{selected.src}:{selected.src_port} → {selected.dst}:{selected.dst_port}</dd>
+          <dt>Protocols</dt><dd>{#each selected.protocols as p}<span class="pill">{p}</span>{:else}<span class="muted">none</span>{/each}</dd>
+          <dt>Categories</dt><dd>{#each selected.categories as c}<span class="pill heuristic">{c}</span>{:else}<span class="muted">none</span>{/each}</dd>
+          {#if selected.sni}<dt>SNI</dt><dd class="mono">{selected.sni}</dd>{/if}
+          {#if selected.dns_names.length}<dt>DNS</dt><dd class="mono">{selected.dns_names.join(', ')}</dd>{/if}
+        </dl>
       </div>
+
+      <div class="section-title">Structured findings</div>
+      <FindingList
+        findings={selected.findings ?? []}
+        {registry}
+        matchedProtocol={selected.matched_protocol ?? null}
+      />
+
+      {#if selected.evidence.length > 0}
+        <div class="section-title">Event evidence</div>
+        <div class="stack tight">
+          {#each selected.evidence as item}
+            <div class="notice"><span class="mono small">›</span><span class="wrap-any">{item}</span></div>
+          {/each}
+        </div>
+      {/if}
 
       {#if selected.dns_correlations && selected.dns_correlations.length > 0}
         <div class="section-title">Pi-hole DNS correlation evidence</div>
@@ -348,31 +822,65 @@
         </div>
       {/if}
 
-      <div class="section-title">Decision</div>
-      <div class="card">
-        <dl class="kv">
-          <dt>Action</dt><dd><span class="pill {selected.action}">{selected.action}</span></dd>
-          <dt>Matched rule</dt><dd class="mono">{selected.matched_rule ?? 'none (default)'}</dd>
-          <dt>Confidence</dt><dd class="mono">{percent(selected.confidence, 1)}</dd>
-          <dt>Direct proxy score</dt><dd class="mono">{selected.proxy_score.toFixed(2)}</dd>
-          <dt>Flow</dt><dd class="mono">{selected.src}:{selected.src_port} → {selected.dst}:{selected.dst_port}</dd>
-          <dt>Protocols</dt><dd>{#each selected.protocols as p}<span class="pill">{p}</span>{:else}<span class="muted">none</span>{/each}</dd>
-          <dt>Categories</dt><dd>{#each selected.categories as c}<span class="pill heuristic">{c}</span>{:else}<span class="muted">none</span>{/each}</dd>
-          {#if selected.sni}<dt>SNI</dt><dd class="mono">{selected.sni}</dd>{/if}
-          {#if selected.dns_names.length}<dt>DNS</dt><dd class="mono">{selected.dns_names.join(', ')}</dd>{/if}
-        </dl>
-      </div>
-
       <div class="section-title">What this does not prove</div>
       <ul class="stack tight small muted">
         <li>The payload inside TLS/QUIC was not decrypted; findings come from observable metadata and decoded handshakes.</li>
-        <li>A heuristic category is scored evidence, not cryptographic proof of the application.</li>
+        <li>Each finding has its own confidence; the aggregate flow confidence and proxy heuristic are ranking aids, not protocol proof.</li>
         <li>In monitor mode or dry-run, the action is a policy outcome and no packet was dropped.</li>
+        <li>A known endpoint or operator endpoint policy does not prove which encrypted protocol was inside the connection.</li>
       </ul>
     {:else if detailLoading && !detailError}
       <div class="stack"><div class="skeleton" style="height: 34px"></div><div class="skeleton" style="height: 140px"></div></div>
+    {:else if detailError}
+      <div class="notice danger" role="alert">Could not load event detail: {detailError} <button class="btn small" type="button" onclick={() => (detailNonce += 1)}>Retry</button></div>
     {:else}
-      <div class="notice info">{detailError ?? 'This event is no longer in the bounded recent buffer.'} <a href="#/detections" onclick={closeEvent}>Return to the inbox</a>.</div>
+      <div class="notice info">This event is no longer in the bounded recent buffer. <a href="#/detections" onclick={closeEvent}>Return to the inbox</a>.</div>
     {/if}
   </Drawer>
 {/if}
+
+<style>
+  .wrap-head {
+    flex-wrap: wrap;
+  }
+  .quality-file {
+    max-width: 260px;
+  }
+  .quality-table-wrap {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  table.data.compact th,
+  table.data.compact td {
+    padding: 6px 8px;
+    font-size: 11.5px;
+  }
+  .quality-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .quality-list li {
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line);
+    overflow-wrap: anywhere;
+  }
+  .quality-list li:last-child {
+    border-bottom: 0;
+  }
+  .feedback-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--bg-2);
+  }
+  .mt-4 { margin-top: 4px; }
+  @media (max-width: 720px) {
+    .quality-file { max-width: 100%; width: 100%; }
+  }
+</style>

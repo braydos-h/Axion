@@ -1,0 +1,111 @@
+{
+  "baseline": {
+    "note": "No baseline run ID given. Baseline should be built from b8b7bd0 (v1.2.0) and run on the same suite; this report compares current candidate only.",
+    "status": "not_provided"
+  },
+  "candidate_sha256": "82a584f2db74780a2f9b2628bd88954c490114f94ac0370656cfecda2b97aaa3",
+  "cross_host_peer_link": {
+    "isolated_on_host_both_hosts": true,
+    "reason": "Smoke/full suites use isolated on-host network namespaces on each VPS; no private cross-host peer link was established in this cycle (oracle has an existing xray service and vps->oracle arbitrary UDP was not reachable for a peer link test). Smallest next step: stage pinned wireguard-tools and establish a dedicated WireGuard peer link between the two hosts, then run cross-host client->gateway->server->origin.",
+    "status": "blocked"
+  },
+  "generated": 1798458102.293647,
+  "hosts": {
+    "oracle": {
+      "axion_sha256": "82a584f2db74780a2f9b2628bd88954c490114f94ac0370656cfecda2b97aaa3",
+      "axion_version": "axion 1.2.0",
+      "case_count": 20,
+      "cleanup": {
+        "axion_processes_left": [],
+        "host_nft_tables_unchanged": true,
+        "host_routes_unchanged": true,
+        "namespaces_remaining": [],
+        "nft_tables_remaining_in_gw_ns": [],
+        "notes": [],
+        "ok": true,
+        "ssh_22_listening": true,
+        "tool_processes_left": []
+      },
+      "endpoint_policy": {},
+      "enforcement": {
+        "armed": {},
+        "disarm_recovery": null,
+        "dry_run": {},
+        "nft_rollback": null
+      },
+      "error": "IndexError: list index out of range",
+      "evaluations": {},
+      "hostname": "instance-20261227-1948",
+      "results_path": "C:\\Users\\BH\\Documents\\GitHub\\Axion\\lab\\runs\\20261228T114039Z-e0eb92\\oracle\\results.json",
+      "status": "failed",
+      "tool_versions": {
+        "caddy": "v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=",
+        "caddy_sha256": "a563843e11cbce39c557bd429ebb787d56f49d51d9bbb3292cd9b36b37a60cdf",
+        "gost": "gost 3.3.3 (go1.27.3 linux/amd64)",
+        "gost_sha256": "a60f87707d679d154fad93d05313284baf3dea71fdb9ec18afecaac35db946dd",
+        "sing-box": "Error: unknown flag: --version",
+        "sing-box_sha256": "3e061edbe5b44c1d6fcaa56858ed68bd3dec500151c2d183f7788dbc130b04a5",
+        "xray": "Xray 26.3.27 (Xray, Penetrates Everything.) d2758a0 (go1.26.1 linux/amd64)",
+        "xray_sha256": "8255dd939c34cf966cc91517b6324dd3c8d0bcf49ffac8beca049a38c46845ed"
+      },
+      "trusted_context": {},
+      "vless_reality_passive": {
+        "label_policy": "classifier received packet bytes only; server logs/known IPs/labels were used only for scoring in the runner",
+        "sessions": [
+          {
+            "classification": "abstain (encrypted VLESS not claimed)",
+            "client_stack": "xray 26.3.27",
+            "client_success": true,
+            "detection_delay_ms": null,
+            "origin_success": true,
+            "protocol_labels": [
+              "tls",
+              "reality-suspected"
+            ],
+            "session_id": "d2a93a4ee28f",
+            "tls_finding_present": true,
+            "vless_plaintext_finding_present": false
+          },
+          {
+            "classification": "abstain (encrypted VLESS not claimed)",
+            "client_stack": "sing-box 1.14.11",
+            "client_success": true,
+            "detection_delay_ms": null,
+            "origin_success": true,
+            "protocol_labels": [
+              "tls",
+              "reality-suspected"
+            ],
+            "session_id": "f9cd1e557a9a",
+            "tls_finding_present": true,
+            "vless_plaintext_finding_present": false
+          },
+          {
+            "classification": "abstain (encrypted VLESS not claimed)",
+            "client_stack": "xray 26.3.27 alternate-listener",
+            "client_success": true,
+            "detection_delay_ms": null,
+            "origin_success": true,
+            "protocol_labels": [
+              "tls",
+              "reality-suspected"
+            ],
+            "session_id": "576def6667a9",
+            "tls_finding_present": true,
+            "vless_plaintext_finding_present": false
+          }
+        ],
+        "summary": {
+          "abstained": 3,
+          "honest_result": "Passive observation reports outer TLS metadata and abstains on the encrypted VLESS/REALITY/Vision inner protocol; no credit is claimed for protocol identification.",
+          "total": 3,
+          "transfers_verified": 3,
+          "vless_identified": 0
+        }
+      }
+    }
+  },
+  "run_id": "20261228T114039Z-e0eb92",
+  "scenarios_manifest": "C:\\Users\\BH\\Documents\\GitHub\\Axion\\lab\\scenarios.json",
+  "suite": "smoke"
+}

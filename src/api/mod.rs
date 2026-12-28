@@ -788,10 +788,28 @@ async fn auth_middleware(
 ) -> Response {
     let path = request.uri().path().to_string();
     let method = request.method().clone();
-    // Static dashboard assets contain no data. Health and the session
-    // endpoints implement their own checks because login must be reachable
-    // before a session exists.
-    if !path.starts_with("/api/") || path == "/api/health" || path == "/api/v1/session" {
+    // Static dashboard assets contain no data. Health has no sensitive data;
+    // the session endpoints must be reachable before login but still get the
+    // same Host-header validation as every other API route.
+    if path == "/api/v1/session" {
+        let host = request
+            .headers()
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok());
+        if !host_is_allowed(
+            host,
+            state.auth_config.bind,
+            &state.auth_config.allowed_hosts,
+        ) {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "Host header is not allowed for the management API",
+                "bad_host",
+            );
+        }
+        return next.run(request).await;
+    }
+    if !path.starts_with("/api/") || path == "/api/health" {
         return next.run(request).await;
     }
     let remote = request
@@ -839,7 +857,7 @@ async fn auth_middleware(
         && !safe
         && !path.starts_with("/api/demo/")
         && !is_read_only_post(&path)
-        && !setup_apply_allowed(&state, &method, &path, remote.as_deref())
+        && !setup_apply_allowed(&state, &method, &path, remote.as_deref(), &headers)
     {
         return error_response(
             StatusCode::FORBIDDEN,
@@ -897,7 +915,10 @@ fn demo_only_mutation(method: &Method, path: &str) -> bool {
 fn is_read_only_post(path: &str) -> bool {
     matches!(
         path,
-        "/api/v1/config/validate" | "/api/v1/rules/lint" | "/api/v1/rules/simulate"
+        "/api/v1/config/validate"
+            | "/api/v1/rules/lint"
+            | "/api/v1/rules/simulate"
+            | "/api/v1/readiness/test"
     )
 }
 
@@ -909,10 +930,16 @@ fn setup_apply_allowed(
     method: &Method,
     path: &str,
     remote: Option<&str>,
+    headers: &HeaderMap,
 ) -> bool {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
     *method == Method::POST
         && path == "/api/v1/setup/apply"
         && setup_required(state)
+        && auth::host_is_loopback(host)
+        && !auth::has_forwarding_headers(headers)
         && remote
             .and_then(|value| value.parse::<std::net::IpAddr>().ok())
             .is_some_and(|ip| ip.is_loopback())
@@ -1206,6 +1233,7 @@ mod tests {
         Request::builder()
             .method("POST")
             .uri(uri)
+            .header("host", "127.0.0.1:8787")
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap()
@@ -1262,7 +1290,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_is_public() {
-        let app = router(state(Some("secret")), 4096);
+        let app = router(state(Some("secret-token-123")), 4096);
         let response = app
             .oneshot(
                 Request::builder()
@@ -1277,7 +1305,7 @@ mod tests {
 
     #[tokio::test]
     async fn token_is_required_for_status() {
-        let app = router(state(Some("secret")), 4096);
+        let app = router(state(Some("secret-token-123")), 4096);
         let response = app
             .clone()
             .oneshot(
@@ -1294,7 +1322,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/status")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1323,14 +1351,14 @@ mod tests {
 
     #[tokio::test]
     async fn mode_switch_to_enforce() {
-        let app = router(state(Some("secret")), 4096);
+        let app = router(state(Some("secret-token-123")), 4096);
         let response = app
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri("/api/mode")
                     .header("content-type", "application/json")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .body(Body::from(r#"{"mode":"enforce"}"#))
                     .unwrap(),
             )
@@ -1385,7 +1413,7 @@ mod tests {
 
     #[tokio::test]
     async fn integration_endpoints_require_authentication_and_are_disabled_by_default() {
-        let app = router(state(Some("secret")), 4096);
+        let app = router(state(Some("secret-token-123")), 4096);
         let response = app
             .clone()
             .oneshot(
@@ -1403,7 +1431,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/integrations/pihole/health")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1420,7 +1448,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/integrations/pihole/stats")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1774,7 +1802,7 @@ mod tests {
 
     #[tokio::test]
     async fn demo_endpoints_require_the_management_token() {
-        let (api_state, _) = demo_state(Some("secret"), 4, false);
+        let (api_state, _) = demo_state(Some("secret-token-123"), 4, false);
         let app = router(api_state, 4096);
 
         let response = app
@@ -1794,7 +1822,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/demo/scenarios")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1822,7 +1850,7 @@ mod tests {
                     .method("POST")
                     .uri("/api/demo/sessions")
                     .header("content-type", "application/json")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .body(Body::from(r#"{"scenario_id":"normal-https"}"#))
                     .unwrap(),
             )
@@ -2054,7 +2082,7 @@ mod tests {
     async fn wireguard_peer_crud_and_config_download_with_authentication() {
         let config = Config::default();
         let (api_state, runtime, dir) =
-            runtime_state(config, Some("secret"), vec!["vpn.example.test"]);
+            runtime_state(config, Some("secret-token-123"), vec!["vpn.example.test"]);
         let app = router(api_state, 4096);
 
         let response = app
@@ -2063,7 +2091,7 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/api/v1/wireguard/peers")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .header("host", "vpn.example.test:8787")
                     .header("content-type", "application/json")
                     .body(Body::from(r#"{"name":"phone","address":"10.66.0.9/32"}"#))
@@ -2093,7 +2121,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/wireguard")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2109,7 +2137,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri(format!("/api/v1/wireguard/peers/{peer_id}/config"))
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .header("host", "vpn.example.test:8787")
                     .body(Body::empty())
                     .unwrap(),
@@ -2134,7 +2162,7 @@ mod tests {
                 Request::builder()
                     .method("DELETE")
                     .uri(format!("/api/v1/wireguard/peers/{peer_id}"))
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2149,7 +2177,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri(format!("/api/v1/wireguard/peers/{peer_id}/config"))
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .header("host", "vpn.example.test:8787")
                     .body(Body::empty())
                     .unwrap(),
@@ -2172,7 +2200,7 @@ mod tests {
     #[tokio::test]
     async fn wireguard_rejects_loopback_endpoint_fallback_before_adding_a_peer() {
         let config = Config::default();
-        let (api_state, runtime, dir) = runtime_state(config, Some("secret"), vec![]);
+        let (api_state, runtime, dir) = runtime_state(config, Some("secret-token-123"), vec![]);
         let app = router(api_state, 4096);
 
         let response = app
@@ -2181,7 +2209,7 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/api/v1/wireguard/peers")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .header("host", "127.0.0.1:8787")
                     .header("content-type", "application/json")
                     .body(Body::from(r#"{"name":"laptop"}"#))
@@ -2205,7 +2233,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/wireguard")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .header("host", "127.0.0.1:8787")
                     .body(Body::empty())
                     .unwrap(),
@@ -2225,7 +2253,7 @@ mod tests {
     #[tokio::test]
     async fn wireguard_config_update_validates_and_writes_toml() {
         let config = Config::default();
-        let (api_state, _runtime, dir) = runtime_state(config, Some("secret"), vec![]);
+        let (api_state, _runtime, dir) = runtime_state(config, Some("secret-token-123"), vec![]);
         let app = router(api_state, 4096);
 
         let response = app
@@ -2234,7 +2262,7 @@ mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri("/api/v1/wireguard/config")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .header("content-type", "application/json")
                     .body(Body::from(r#"{"listen_port":0}"#))
                     .unwrap(),
@@ -2254,7 +2282,7 @@ mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri("/api/v1/wireguard/config")
-                    .header("x-axion-token", "secret")
+                    .header("x-axion-token", "secret-token-123")
                     .header("content-type", "application/json")
                     .body(Body::from(
                         r#"{"enabled":true,"interface":"wg-axion","address":"10.88.0.1/24","listen_port":51821,"endpoint_host":"vpn.example.test","dns":"","mtu":1380,"nat":false,"nat_interface":"","capture_traffic":true,"persistent_keepalive_seconds":0,"restart":false}"#,
@@ -2315,6 +2343,7 @@ mod tests {
             .oneshot(from_peer(
                 Request::builder()
                     .uri("/api/v1/setup")
+                    .header("host", "127.0.0.1:8787")
                     .body(Body::empty())
                     .unwrap(),
                 [127, 0, 0, 1],
@@ -2393,6 +2422,69 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn first_boot_setup_rejects_proxy_hosts_and_forwarding_headers() {
+        let mut config = Config::default();
+        config.general.setup_wizard = true;
+        config.capture.backend = crate::config::CaptureBackend::None;
+        let (api_state, _runtime, dir) = runtime_state(config, None, vec!["axion.example.com"]);
+        let app = router(api_state, 4096);
+        let body =
+            r#"{"interface":"lo","backend":"none","api_token":"correct-horse-battery-staple"}"#;
+
+        // Reverse proxy preserving an allowed external Host: rejected even
+        // though the TCP peer is 127.0.0.1.
+        let response = app
+            .clone()
+            .oneshot(from_peer(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/setup/apply")
+                    .header("host", "axion.example.com")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+                [127, 0, 0, 1],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        // Loopback Host but reverse-proxy forwarding headers present: rejected.
+        let response = app
+            .clone()
+            .oneshot(from_peer(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/setup/apply")
+                    .header("host", "127.0.0.1:8787")
+                    .header("x-forwarded-for", "203.0.113.9")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+                [127, 0, 0, 1],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let response = app
+            .oneshot(from_peer(
+                Request::builder()
+                    .uri("/api/v1/setup")
+                    .header("host", "127.0.0.1:8787")
+                    .header("forwarded", "for=203.0.113.9")
+                    .body(Body::empty())
+                    .unwrap(),
+                [127, 0, 0, 1],
+            ))
+            .await
+            .unwrap();
+        let json = body_json(response).await;
+        assert_eq!(json["allowed"], false);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

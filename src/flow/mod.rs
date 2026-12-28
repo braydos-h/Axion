@@ -2,7 +2,7 @@
 
 pub mod reassembly;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -12,10 +12,14 @@ use dashmap::DashMap;
 use parking_lot::Mutex;
 use serde::Serialize;
 
-use crate::dpi::FlowAnalysis;
+use crate::dpi::{Finding, FlowAnalysis};
 use crate::packet::{IpProtocol, PacketView, L4};
 use crate::rules::Decision;
 use reassembly::TcpReassembler;
+
+/// Maximum number of UDP datagrams retained per direction. The flattened
+/// payload is separately capped at `protocols::MAX_INSPECT_BYTES`.
+pub const MAX_UDP_DATAGRAMS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct Endpoint {
@@ -75,6 +79,27 @@ pub struct Observation {
     pub should_analyze: bool,
     pub new_data: bool,
     pub first_packet: bool,
+    pub reassembly_truncated: bool,
+    pub datagram_dropped: bool,
+    pub datagram_truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FinalFlowRecord {
+    pub snapshot: FlowSnapshot,
+    pub reason: String,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ActionTransition {
+    pub ts_ms: u64,
+    pub action: String,
+    pub matched_rule: Option<String>,
+    pub reason: String,
+    pub matched_protocol: Option<String>,
+    pub matched_confidence: Option<f32>,
+    pub blocked: bool,
 }
 
 pub struct FlowState {
@@ -94,13 +119,26 @@ pub struct FlowState {
     pub server_fin: bool,
     pub saw_reset: bool,
     tcp: [TcpReassembler; 2],
-    datagrams: [Vec<u8>; 2],
+    /// Bounded window of the newest datagram payload lengths per direction;
+    /// parser input uses the flattened prefix below instead of duplicating
+    /// every datagram's bytes.
+    datagram_window: [VecDeque<usize>; 2],
+    /// Flattened bounded prefix for existing parsers.
+    datagram_prefix: [Vec<u8>; 2],
+    pub datagrams_dropped: u64,
+    pub datagrams_truncated: u64,
+    saw_data: bool,
+    syn_seq: [Option<u32>; 2],
     pub analysis: Option<FlowAnalysis>,
     analyzed_client_len: usize,
     analyzed_server_len: usize,
+    analysis_runs: u32,
     last_analysis_ms: u64,
     pub decision: Option<Decision>,
     pub blocked: bool,
+    pub first_finding_ms: Option<u64>,
+    pub first_decision_ms: Option<u64>,
+    pub action_transitions: Vec<ActionTransition>,
     pub detection_fingerprint: u64,
     pub event_fingerprint: u64,
     pub detections_emitted: u64,
@@ -137,13 +175,22 @@ impl FlowState {
                 TcpReassembler::new(max_reassembly),
                 TcpReassembler::new(max_reassembly),
             ],
-            datagrams: [Vec::new(), Vec::new()],
+            datagram_window: [VecDeque::new(), VecDeque::new()],
+            datagram_prefix: [Vec::new(), Vec::new()],
+            datagrams_dropped: 0,
+            datagrams_truncated: 0,
+            saw_data: false,
+            syn_seq: [None, None],
             analysis: None,
             analyzed_client_len: 0,
             analyzed_server_len: 0,
+            analysis_runs: 0,
             last_analysis_ms: 0,
             decision: None,
             blocked: false,
+            first_finding_ms: None,
+            first_decision_ms: None,
+            action_transitions: Vec::new(),
             detection_fingerprint: 0,
             event_fingerprint: 0,
             detections_emitted: 0,
@@ -157,6 +204,32 @@ impl FlowState {
             Direction::ClientToServer
         } else {
             Direction::ServerToClient
+        }
+    }
+
+    /// True when this packet starts a new connection on a reused 5-tuple.
+    fn is_new_connection_syn(&self, packet: &PacketView<'_>) -> bool {
+        if self.packets == 0 {
+            return false;
+        }
+        let L4::Tcp(tcp) = &packet.l4 else {
+            return false;
+        };
+        if !tcp.flags.syn() || tcp.flags.ack() {
+            return false;
+        }
+        let src = Endpoint::new(packet.src, packet.src_port());
+        let idx = match self.direction(&src) {
+            Direction::ClientToServer => 0,
+            Direction::ServerToClient => 1,
+        };
+        if self.saw_data || self.saw_reset {
+            return true;
+        }
+        match self.syn_seq[idx] {
+            Some(seq) if seq == tcp.seq => false,
+            Some(_) => true,
+            None => self.packets > 0 && self.tcp_flags_seen != 0,
         }
     }
 
@@ -185,6 +258,9 @@ impl FlowState {
         self.packet_sizes[packet_bucket(wire_len)] += 1;
 
         let mut new_data = false;
+        let mut reassembly_truncated = false;
+        let mut datagram_dropped = false;
+        let mut datagram_truncated = false;
         if let L4::Tcp(tcp) = &packet.l4 {
             self.tcp_flags_seen |= tcp.flags.0;
             if tcp.flags.fin() {
@@ -198,33 +274,58 @@ impl FlowState {
                 self.saw_reset = true;
             }
             if tcp.flags.syn() {
+                self.syn_seq[idx].get_or_insert(tcp.seq);
                 self.tcp[idx].observe_syn(tcp.seq);
             }
             if !tcp.payload.is_empty() {
+                self.saw_data = true;
                 let seq = if tcp.flags.syn() {
                     tcp.seq.wrapping_add(1)
                 } else {
                     tcp.seq
                 };
+                let was_truncated = self.tcp[idx].is_truncated();
                 new_data = self.tcp[idx].push(seq, tcp.payload);
+                reassembly_truncated = !was_truncated && self.tcp[idx].is_truncated();
             }
         } else if !matches!(&packet.l4, L4::Icmp(_)) {
             let payload = packet.payload();
-            let slot = &mut self.datagrams[idx];
-            if slot.is_empty() && !payload.is_empty() {
-                let take = payload.len().min(crate::protocols::MAX_INSPECT_BYTES);
-                slot.extend_from_slice(&payload[..take]);
-                new_data = true;
+            if !payload.is_empty() {
+                let window = &mut self.datagram_window[idx];
+                if window.len() >= MAX_UDP_DATAGRAMS {
+                    window.pop_front();
+                    self.datagrams_dropped = self.datagrams_dropped.saturating_add(1);
+                    datagram_dropped = true;
+                }
+                let remaining = crate::protocols::MAX_INSPECT_BYTES
+                    .saturating_sub(self.datagram_prefix[idx].len());
+                if remaining == 0 {
+                    self.datagrams_truncated = self.datagrams_truncated.saturating_add(1);
+                    datagram_truncated = true;
+                } else {
+                    if payload.len() > remaining {
+                        self.datagrams_truncated = self.datagrams_truncated.saturating_add(1);
+                        datagram_truncated = true;
+                    }
+                    let take = payload.len().min(remaining);
+                    self.datagram_prefix[idx].extend_from_slice(&payload[..take]);
+                    window.push_back(take);
+                    new_data = true;
+                }
             }
         }
 
-        let client_len = self.client_payload().len();
-        let server_len = self.server_payload().len();
+        let inspect_cap = crate::protocols::MAX_INSPECT_BYTES;
+        let client_len = self.client_payload().len().min(inspect_cap);
+        let server_len = self.server_payload().len().min(inspect_cap);
         let should_analyze = self.should_analyze(client_len, server_len, now_ms);
         Observation {
             should_analyze,
             new_data,
             first_packet,
+            reassembly_truncated,
+            datagram_dropped,
+            datagram_truncated,
         }
     }
 
@@ -232,7 +333,10 @@ impl FlowState {
         if self.blocked {
             return false;
         }
-        if self.key.protocol != IpProtocol::TCP && self.key.protocol != IpProtocol::UDP {
+        if self.key.protocol != IpProtocol::TCP
+            && self.key.protocol != IpProtocol::UDP
+            && self.key.protocol != IpProtocol(50)
+        {
             return false;
         }
         if client_len == 0 && server_len == 0 {
@@ -247,10 +351,14 @@ impl FlowState {
             return false;
         }
         let growth = total - analyzed;
-        // A truncated TLS record/HTTP header must be re-evaluated as soon as
-        // the next contiguous bytes arrive, even if a partial finding was
-        // already produced (for example a TLS record without its SNI yet).
-        if analysis.incomplete && growth >= 8 {
+        if growth == 0 {
+            return false;
+        }
+        // An incomplete handshake must be re-evaluated on new bytes,
+        // including a final one-byte terminator, in either direction. Bound
+        // how many times one flow can force full reanalysis on tiny growth
+        // so a byte-at-a-time incomplete stream cannot amplify CPU.
+        if analysis.incomplete && growth >= 1 && (self.analysis_runs < 256 || growth >= 512) {
             return true;
         }
         // A DNS response arrives in the reverse direction after the query was
@@ -259,8 +367,13 @@ impl FlowState {
         if analysis.detected_protocols.iter().any(|p| p == "dns") && growth > 0 {
             return true;
         }
-        // Handshake parsers need the full first flight; protocol changes (for
-        // example a DNS response) arrive in the reverse direction.
+        // Short handshakes (greeting -> request -> reply, split headers) are
+        // re-evaluated incrementally for every new byte up to a bounded prefix
+        // size and bounded run count. Beyond that, growth gates keep CPU
+        // bounded while classification is still unstable.
+        if total <= 4_096 && growth >= 1 && self.analysis_runs < 256 {
+            return true;
+        }
         if analysis.max_confidence < 0.90 && growth >= 32 {
             return true;
         }
@@ -273,34 +386,90 @@ impl FlowState {
     pub fn client_payload(&self) -> &[u8] {
         match self.key.protocol {
             IpProtocol::TCP => self.tcp[0].data(),
-            IpProtocol::UDP => &self.datagrams[0],
-            _ => &self.datagrams[0],
+            IpProtocol::UDP => &self.datagram_prefix[0],
+            _ => &self.datagram_prefix[0],
         }
     }
 
     pub fn server_payload(&self) -> &[u8] {
         match self.key.protocol {
             IpProtocol::TCP => self.tcp[1].data(),
-            IpProtocol::UDP => &self.datagrams[1],
-            _ => &self.datagrams[1],
+            IpProtocol::UDP => &self.datagram_prefix[1],
+            _ => &self.datagram_prefix[1],
         }
+    }
+
+    pub fn reassembly_stats(&self) -> (bool, bool, usize) {
+        (
+            self.tcp[0].is_truncated(),
+            self.tcp[1].is_truncated(),
+            self.tcp[0].pending_bytes() + self.tcp[1].pending_bytes(),
+        )
     }
 
     pub fn apply_analysis(
         &mut self,
-        analysis: FlowAnalysis,
+        mut analysis: FlowAnalysis,
         client_len: usize,
         server_len: usize,
         now_ms: u64,
     ) {
-        self.analyzed_client_len = client_len;
-        self.analyzed_server_len = server_len;
+        let mut first_seen: BTreeMap<String, u64> = BTreeMap::new();
+        if let Some(previous) = &self.analysis {
+            for finding in &previous.findings {
+                if finding.time_first_seen_ms != 0 {
+                    first_seen.insert(finding.protocol.clone(), finding.time_first_seen_ms);
+                }
+            }
+        }
+        for finding in &mut analysis.findings {
+            let prior = first_seen.get(&finding.protocol).copied();
+            finding.time_first_seen_ms = match (prior, finding.time_first_seen_ms) {
+                (Some(old), 0) => old,
+                (Some(old), stamp) => old.min(stamp),
+                (None, 0) => now_ms,
+                (None, stamp) => stamp,
+            };
+        }
+        let inspect_cap = crate::protocols::MAX_INSPECT_BYTES;
+        self.analyzed_client_len = client_len.min(inspect_cap);
+        self.analyzed_server_len = server_len.min(inspect_cap);
+        self.analysis_runs = self.analysis_runs.saturating_add(1);
         self.last_analysis_ms = now_ms;
         self.analysis = Some(analysis);
     }
 
     pub fn set_decision(&mut self, decision: Decision) {
         self.blocked = decision.action.is_blocking();
+        self.decision = Some(decision);
+    }
+
+    /// Record a decision and any action/rule transition, bounded to 32 entries.
+    pub fn record_decision(&mut self, decision: Decision, effective_blocked: bool, now_ms: u64) {
+        let action = decision.action.to_string();
+        let changed = self.decision.as_ref().is_none_or(|previous| {
+            previous.action != decision.action
+                || previous.matched_rule != decision.matched_rule
+                || previous.matched_protocol != decision.matched_protocol
+        });
+        if changed {
+            if self.first_decision_ms.is_none() {
+                self.first_decision_ms = Some(now_ms);
+            }
+            if self.action_transitions.len() >= 32 {
+                self.action_transitions.remove(0);
+            }
+            self.action_transitions.push(ActionTransition {
+                ts_ms: now_ms,
+                action: action.clone(),
+                matched_rule: decision.matched_rule.clone(),
+                reason: decision.reason.clone(),
+                matched_protocol: decision.matched_protocol.clone(),
+                matched_confidence: decision.matched_confidence,
+                blocked: effective_blocked,
+            });
+        }
+        self.blocked = effective_blocked;
         self.decision = Some(decision);
     }
 
@@ -317,6 +486,10 @@ impl FlowState {
         let decision = self.decision.as_ref();
         FlowSnapshot {
             id: self.id,
+            findings: analysis.map(|a| a.findings.clone()).unwrap_or_default(),
+            datagrams_retained: self.datagram_window[0].len() + self.datagram_window[1].len(),
+            datagrams_dropped: self.datagrams_dropped,
+            datagrams_truncated: self.datagrams_truncated,
             client: self.client.to_string(),
             server: self.server.to_string(),
             client_ip: self.client.ip.to_string(),
@@ -352,6 +525,8 @@ impl FlowState {
                 .and_then(|a| a.tls.as_ref())
                 .and_then(|t| t.ja3_hash.clone()),
             tls_version: analysis.and_then(|a| a.tls_version.clone()),
+            tls_offered_version: analysis.and_then(|a| a.tls_offered_version.clone()),
+            tls_negotiated_version: analysis.and_then(|a| a.tls_negotiated_version.clone()),
             tls_cipher_count: analysis.map(|a| a.tls_cipher_count).unwrap_or(0),
             tls_extension_count: analysis.map(|a| a.tls_extension_count).unwrap_or(0),
             tls_grease_count: analysis.map(|a| a.tls_grease_count).unwrap_or(0),
@@ -368,9 +543,15 @@ impl FlowState {
                 .map(|d| d.action.to_string())
                 .unwrap_or_else(|| "allow".to_string()),
             matched_rule: decision.and_then(|d| d.matched_rule.clone()),
+            matched_protocol: decision.and_then(|d| d.matched_protocol.clone()),
+            matched_confidence: decision.and_then(|d| d.matched_confidence),
+            reason_codes: decision.map(|d| d.reason_codes.clone()).unwrap_or_default(),
             blocked: self.blocked,
             closed: self.is_terminated(),
             dns_correlations: Vec::new(),
+            first_finding_ms: self.first_finding_ms,
+            first_decision_ms: self.first_decision_ms,
+            action_transitions: self.action_transitions.clone(),
         }
     }
 }
@@ -388,9 +569,19 @@ fn packet_bucket(len: usize) -> usize {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct FlowSnapshot {
     pub id: u64,
+    /// Structured findings carried through snapshots, policy simulation,
+    /// Decision Trace, events, APIs and webhooks.
+    #[serde(default)]
+    pub findings: Vec<Finding>,
+    #[serde(default)]
+    pub datagrams_retained: usize,
+    #[serde(default)]
+    pub datagrams_dropped: u64,
+    #[serde(default)]
+    pub datagrams_truncated: u64,
     pub client: String,
     pub server: String,
     pub client_ip: String,
@@ -420,6 +611,10 @@ pub struct FlowSnapshot {
     pub dns_answer_ips: Vec<String>,
     pub tls_ja3: Option<String>,
     pub tls_version: Option<String>,
+    #[serde(default)]
+    pub tls_offered_version: Option<String>,
+    #[serde(default)]
+    pub tls_negotiated_version: Option<String>,
     pub tls_cipher_count: usize,
     pub tls_extension_count: usize,
     pub tls_grease_count: usize,
@@ -432,10 +627,22 @@ pub struct FlowSnapshot {
     pub evidence: Vec<String>,
     pub action: String,
     pub matched_rule: Option<String>,
+    #[serde(default)]
+    pub matched_protocol: Option<String>,
+    #[serde(default)]
+    pub matched_confidence: Option<f32>,
+    #[serde(default)]
+    pub reason_codes: Vec<String>,
     pub blocked: bool,
     pub closed: bool,
     #[serde(default)]
     pub dns_correlations: Vec<crate::integrations::correlation::FlowDnsCorrelation>,
+    #[serde(default)]
+    pub first_finding_ms: Option<u64>,
+    #[serde(default)]
+    pub first_decision_ms: Option<u64>,
+    #[serde(default)]
+    pub action_transitions: Vec<ActionTransition>,
 }
 
 pub struct FlowEntry {
@@ -467,7 +674,13 @@ pub struct FlowTable {
     max_flows: usize,
     max_reassembly: usize,
     next_id: AtomicU64,
+    eviction_lock: Mutex<()>,
     evictions: AtomicU64,
+    tuple_reuses: AtomicU64,
+    finalized: Mutex<VecDeque<FinalFlowRecord>>,
+    finalized_capacity: usize,
+    finalized_total: AtomicU64,
+    finalized_dropped: AtomicU64,
 }
 
 impl FlowTable {
@@ -477,7 +690,13 @@ impl FlowTable {
             max_flows: max_flows.max(16),
             max_reassembly,
             next_id: AtomicU64::new(1),
+            eviction_lock: Mutex::new(()),
             evictions: AtomicU64::new(0),
+            tuple_reuses: AtomicU64::new(0),
+            finalized: Mutex::new(VecDeque::new()),
+            finalized_capacity: 65_536,
+            finalized_total: AtomicU64::new(0),
+            finalized_dropped: AtomicU64::new(0),
         }
     }
 
@@ -485,14 +704,39 @@ impl FlowTable {
         let src = Endpoint::new(packet.src, packet.src_port());
         let dst = Endpoint::new(packet.dst, packet.dst_port());
         let key = FlowKey::new(src, dst, packet.protocol);
+        // Orient the flow from TCP handshake flags when present so captures
+        // starting with a SYN-ACK still identify the client correctly.
+        let (client, server) = match &packet.l4 {
+            L4::Tcp(tcp) if tcp.flags.syn() && !tcp.flags.ack() => (src, dst),
+            L4::Tcp(tcp) if tcp.flags.syn() && tcp.flags.ack() => (dst, src),
+            _ => (src, dst),
+        };
         if let Some(entry) = self.flows.get(&key) {
-            return (Arc::clone(entry.value()), false);
+            let entry = Arc::clone(entry.value());
+            // Hold the flow lock across check + snapshot + reset so two
+            // concurrent SYNs cannot both reset and emit a bogus final record.
+            let mut state = entry.state.lock();
+            if state.is_new_connection_syn(packet) {
+                let old = state.snapshot(now_ms);
+                self.record_final(FinalFlowRecord {
+                    findings: old.findings.clone(),
+                    snapshot: old,
+                    reason: "tuple_reuse".to_string(),
+                });
+                let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+                *state = FlowState::new(id, key, client, server, now_ms, self.max_reassembly);
+                entry.last_seen_ms.store(now_ms, Ordering::Relaxed);
+                entry.terminated.store(false, Ordering::Relaxed);
+                self.tuple_reuses.fetch_add(1, Ordering::Relaxed);
+                drop(state);
+                return (entry, true);
+            }
+            drop(state);
+            return (entry, false);
         }
         if self.flows.len() >= self.max_flows {
-            self.evict_oldest();
+            self.evict_to_low_watermark();
         }
-        let client = src;
-        let server = dst;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut created = false;
         let state = FlowState::new(id, key, client, server, now_ms, self.max_reassembly);
@@ -512,6 +756,54 @@ impl FlowTable {
         (entry, created)
     }
 
+    fn record_final(&self, record: FinalFlowRecord) {
+        self.finalized_total.fetch_add(1, Ordering::Relaxed);
+        let mut finalized = self.finalized.lock();
+        if finalized.len() >= self.finalized_capacity {
+            finalized.pop_front();
+            self.finalized_dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        finalized.push_back(record);
+    }
+
+    pub fn final_records(&self) -> Vec<FinalFlowRecord> {
+        self.finalized.lock().iter().cloned().collect()
+    }
+
+    pub fn finalized_total(&self) -> u64 {
+        self.finalized_total.load(Ordering::Relaxed)
+    }
+
+    pub fn finalized_dropped(&self) -> u64 {
+        self.finalized_dropped.load(Ordering::Relaxed)
+    }
+
+    /// Emit a final record for every active flow (EOF / shutdown) without
+    /// losing the bounded active table view used by the console.
+    pub fn finalize_active(&self, now_ms: u64, reason: &str) -> usize {
+        // Sort by flow id so replay output is deterministic regardless of
+        // DashMap shard/hash iteration order.
+        let mut entries: Vec<(u64, Arc<FlowEntry>)> = self
+            .flows
+            .iter()
+            .map(|entry| {
+                let id = entry.value().state.lock().id;
+                (id, Arc::clone(entry.value()))
+            })
+            .collect();
+        entries.sort_by_key(|(id, _)| *id);
+        let count = entries.len();
+        for (_, entry) in &entries {
+            let snapshot = entry.state.lock().snapshot(now_ms);
+            self.record_final(FinalFlowRecord {
+                findings: snapshot.findings.clone(),
+                snapshot,
+                reason: reason.to_string(),
+            });
+        }
+        count
+    }
+
     pub fn active_flows(&self) -> usize {
         self.flows.len()
     }
@@ -520,33 +812,100 @@ impl FlowTable {
         self.evictions.load(Ordering::Relaxed)
     }
 
+    pub fn tuple_reuses(&self) -> u64 {
+        self.tuple_reuses.load(Ordering::Relaxed)
+    }
+
     pub fn gc(&self, now_ms: u64, idle_timeout_ms: u64) -> usize {
-        let before = self.flows.len();
-        self.flows.retain(|_, entry| {
-            let timeout = if entry.terminated() {
-                2_000
-            } else {
-                idle_timeout_ms
+        let _guard = self.eviction_lock.lock();
+        let mut expired: Vec<(u64, FlowKey, u64, bool)> = Vec::new();
+        for entry in self.flows.iter() {
+            let last_seen = entry.value().last_seen();
+            let terminated = entry.value().terminated();
+            let timeout = if terminated { 2_000 } else { idle_timeout_ms };
+            if now_ms.saturating_sub(last_seen) >= timeout {
+                let id = entry.value().state.lock().id;
+                expired.push((id, *entry.key(), last_seen, terminated));
+            }
+        }
+        expired.sort_by_key(|(id, _, _, _)| *id);
+        let mut removed = 0usize;
+        for (_id, key, last_seen_before, terminated) in expired {
+            // Re-check freshness under the shard write lock: a packet or
+            // tuple reuse may have touched the flow after the scan above.
+            let removed_entry = match self.flows.entry(key) {
+                dashmap::mapref::entry::Entry::Occupied(occ)
+                    if occ.get().last_seen() == last_seen_before
+                        && occ.get().terminated() == terminated =>
+                {
+                    Some(occ.remove())
+                }
+                _ => None,
             };
-            now_ms.saturating_sub(entry.last_seen()) < timeout
-        });
-        let removed = before - self.flows.len();
+            if let Some(entry) = removed_entry {
+                let snapshot = entry.state.lock().snapshot(now_ms);
+                self.record_final(FinalFlowRecord {
+                    findings: snapshot.findings.clone(),
+                    snapshot,
+                    reason: if terminated {
+                        "closed".to_string()
+                    } else {
+                        "idle_timeout".to_string()
+                    },
+                });
+                removed += 1;
+            }
+        }
         if removed > 0 {
             self.evictions.fetch_add(removed as u64, Ordering::Relaxed);
         }
         removed
     }
 
-    fn evict_oldest(&self) {
-        let oldest = self
+    /// Batch capacity eviction: scan once, remove down to a low watermark,
+    /// and re-check freshness under the shard lock before removing each flow.
+    fn evict_to_low_watermark(&self) {
+        let _guard = self.eviction_lock.lock();
+        let len = self.flows.len();
+        if len < self.max_flows {
+            return;
+        }
+        let target = (self.max_flows * 9 / 10).max(1);
+        let remove_count = len.saturating_sub(target).max(1);
+        let mut candidates: Vec<(u64, u64, FlowKey)> = self
             .flows
             .iter()
-            .min_by_key(|entry| entry.value().last_seen())
-            .map(|entry| *entry.key());
-        if let Some(key) = oldest {
-            if self.flows.remove(&key).is_some() {
-                self.evictions.fetch_add(1, Ordering::Relaxed);
+            .map(|entry| {
+                (
+                    entry.value().last_seen(),
+                    entry.value().state.lock().id,
+                    *entry.key(),
+                )
+            })
+            .collect();
+        candidates.sort_by_key(|(last_seen, id, _)| (*last_seen, *id));
+        let mut evicted = 0u64;
+        for (last_seen_before, _id, key) in candidates.into_iter().take(remove_count) {
+            let removed_entry = match self.flows.entry(key) {
+                dashmap::mapref::entry::Entry::Occupied(occ)
+                    if occ.get().last_seen() == last_seen_before =>
+                {
+                    Some(occ.remove())
+                }
+                _ => None,
+            };
+            if let Some(entry) = removed_entry {
+                let snapshot = entry.state.lock().snapshot(last_seen_before);
+                self.record_final(FinalFlowRecord {
+                    findings: snapshot.findings.clone(),
+                    snapshot,
+                    reason: "eviction".to_string(),
+                });
+                evicted += 1;
             }
+        }
+        if evicted > 0 {
+            self.evictions.fetch_add(evicted, Ordering::Relaxed);
         }
     }
 
@@ -555,10 +914,32 @@ impl FlowTable {
     }
 
     pub fn snapshots(&self, limit: usize) -> Vec<FlowSnapshot> {
-        let mut out = self.snapshots_all();
-        out.sort_by_key(|f| std::cmp::Reverse(f.last_seen_ms));
-        out.truncate(limit);
-        out
+        if limit == 0 {
+            return Vec::new();
+        }
+        let now = unix_ms();
+        let mut keys: Vec<(u64, u64, FlowKey)> = self
+            .flows
+            .iter()
+            .map(|entry| {
+                (
+                    entry.value().last_seen(),
+                    entry.value().state.lock().id,
+                    *entry.key(),
+                )
+            })
+            .collect();
+        keys.sort_by_key(|(last_seen, id, _)| {
+            (std::cmp::Reverse(*last_seen), std::cmp::Reverse(*id))
+        });
+        keys.truncate(limit);
+        keys.into_iter()
+            .filter_map(|(_, _, key)| {
+                self.flows
+                    .get(&key)
+                    .map(|entry| entry.value().state.lock().snapshot(now))
+            })
+            .collect()
     }
 
     pub fn snapshots_all(&self) -> Vec<FlowSnapshot> {

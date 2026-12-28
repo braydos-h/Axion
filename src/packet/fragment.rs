@@ -44,6 +44,8 @@ pub struct FragmentCache {
     max_total_bytes: usize,
     timeout: Duration,
     total_bytes: usize,
+    last_expire: Option<Instant>,
+    dropped: u64,
 }
 
 impl FragmentCache {
@@ -54,7 +56,17 @@ impl FragmentCache {
             max_total_bytes: max_total_bytes.max(MAX_IP_PACKET),
             timeout,
             total_bytes: 0,
+            last_expire: None,
+            dropped: 0,
         }
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    fn note_dropped(&mut self) {
+        self.dropped = self.dropped.saturating_add(1);
     }
 
     pub fn len(&self) -> usize {
@@ -76,12 +88,22 @@ impl FragmentCache {
         view: &super::FragmentedView<'_>,
         now: Instant,
     ) -> Option<ReassembledPacket> {
-        self.expire(now);
+        // Avoid O(number of sets) expiry scans on every fragment; run at most
+        // once per quarter-timeout (explicit maintenance can still expire).
+        let interval = (self.timeout / 4).max(Duration::from_millis(1));
+        if self
+            .last_expire
+            .is_none_or(|last| now.saturating_duration_since(last) >= interval)
+        {
+            self.expire(now);
+        }
         if view.payload.is_empty() && view.more_fragments {
+            self.note_dropped();
             return None;
         }
         let end = view.offset as usize + view.payload.len();
         if end > MAX_IP_PACKET {
+            self.note_dropped();
             return None;
         }
         let key = FragmentKey {
@@ -118,6 +140,7 @@ impl FragmentCache {
             self.evict_oldest();
         }
         if self.total_bytes + view.payload.len() > self.max_total_bytes {
+            self.note_dropped();
             return None;
         }
 
@@ -137,6 +160,7 @@ impl FragmentCache {
                     let bytes = set.bytes;
                     self.sets.remove(&key);
                     self.total_bytes = self.total_bytes.saturating_sub(bytes);
+                    self.dropped = self.dropped.saturating_add(1);
                     return None;
                 }
                 _ => total,
@@ -144,14 +168,17 @@ impl FragmentCache {
         }
         if let Some(total) = set.total_len {
             if end > total as usize {
+                self.dropped = self.dropped.saturating_add(1);
                 return None;
             }
         }
         if set.pieces.len() >= MAX_PIECES_PER_SET {
+            self.dropped = self.dropped.saturating_add(1);
             return None;
         }
         for piece in &set.pieces {
             if piece.offset == view.offset && piece.data.len() >= view.payload.len() {
+                self.dropped = self.dropped.saturating_add(1);
                 return None; // duplicate or fully shadowed
             }
         }
@@ -217,20 +244,17 @@ impl FragmentCache {
     }
 
     pub fn expire(&mut self, now: Instant) {
+        self.last_expire = Some(now);
         let timeout = self.timeout;
-        let before = self.total_bytes;
+        let mut removed_bytes = 0usize;
         self.sets.retain(|_, set| {
             let keep = now.saturating_duration_since(set.updated) < timeout;
             if !keep {
-                // total_bytes is recomputed below from retained sets.
+                removed_bytes = removed_bytes.saturating_add(set.bytes);
             }
             keep
         });
-        let bytes: usize = self.sets.values().map(|s| s.bytes).sum();
-        self.total_bytes = bytes;
-        if before != bytes {
-            // Values are recomputed, no further action needed.
-        }
+        self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
     }
 
     fn evict_oldest(&mut self) {
@@ -244,6 +268,7 @@ impl FragmentCache {
         };
         if let Some(set) = self.sets.remove(&oldest) {
             self.total_bytes = self.total_bytes.saturating_sub(set.bytes);
+            self.dropped = self.dropped.saturating_add(1);
         }
     }
 }

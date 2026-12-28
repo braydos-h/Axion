@@ -57,13 +57,14 @@ pub fn spawn(
                                 Some(payload) => {
                                     let result =
                                         engine.process_l3_frame(&payload, packet.timestamp);
+                                    let drop =
+                                        result.blocked || (result.malformed && !queue.fail_open());
+                                    if result.malformed {
+                                        engine.telemetry().metrics.record_enforcement_error();
+                                    }
                                     verdicts.push((
                                         packet.id,
-                                        if result.blocked {
-                                            Verdict::Drop
-                                        } else {
-                                            Verdict::Accept
-                                        },
+                                        if drop { Verdict::Drop } else { Verdict::Accept },
                                     ));
                                 }
                                 None => {
@@ -132,6 +133,13 @@ pub fn spawn(
             }
             queue.unbind();
             worker_running.store(false, Ordering::Relaxed);
+            // A dead verdict loop must never keep reporting enforcement as
+            // active/available. Drop capability and fall back to monitor so
+            // status/readiness immediately reflect the failure.
+            engine.set_can_enforce(false);
+            if engine.mode() == crate::config::Mode::Enforce {
+                let _ = engine.set_mode(crate::config::Mode::Monitor);
+            }
             engine.set_backend("nfqueue-stopped");
             tracing::info!(queue = queue_num, "NFQUEUE enforcement loop stopped");
         })

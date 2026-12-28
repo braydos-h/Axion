@@ -201,7 +201,7 @@ fn start_api_dashboard_rules_reload_and_status_cli() {
 
     let (status, _) = http_request(port, "GET", "/api/status", None, None);
     assert_eq!(status, 401, "token must protect API");
-    let (status, body) = http_request(port, "GET", "/api/status", Some("secret"), None);
+    let (status, body) = http_request(port, "GET", "/api/status", Some("secret-token-123"), None);
     assert_eq!(status, 200);
     let json: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(json["mode"], "monitor");
@@ -211,7 +211,7 @@ fn start_api_dashboard_rules_reload_and_status_cli() {
         port,
         "POST",
         "/api/mode",
-        Some("secret"),
+        Some("secret-token-123"),
         Some(r#"{"mode":"enforce"}"#),
     );
     assert_eq!(status, 409, "passive backend must reject enforce mode");
@@ -246,11 +246,11 @@ fn start_api_dashboard_rules_reload_and_status_cli() {
         port,
         "POST",
         "/api/rules/reload",
-        Some("secret"),
+        Some("secret-token-123"),
         Some("{}"),
     );
     assert_eq!(status, 200, "reload body: {body}");
-    let (status, body) = http_request(port, "GET", "/api/rules", Some("secret"), None);
+    let (status, body) = http_request(port, "GET", "/api/rules", Some("secret-token-123"), None);
     assert_eq!(status, 200);
     let json: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(json["compiled_count"], 1);
@@ -287,11 +287,11 @@ src_cidrs = ["not-a-cidr"]
         port,
         "POST",
         "/api/rules/reload",
-        Some("secret"),
+        Some("secret-token-123"),
         Some("{}"),
     );
     assert_eq!(status, 400);
-    let (status, body) = http_request(port, "GET", "/api/rules", Some("secret"), None);
+    let (status, body) = http_request(port, "GET", "/api/rules", Some("secret-token-123"), None);
     assert_eq!(status, 200);
     let json: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
@@ -602,7 +602,7 @@ interface = "lo"
 [api]
 enabled = true
 bind = "127.0.0.1:{port}"
-token = "secret"
+token = "secret-token-123"
 
 [telemetry]
 sample_interval_ms = 200

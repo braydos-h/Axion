@@ -25,7 +25,9 @@ owner-only state file `$AXION_STATE_DIR/wireguard.json` — never in
 Run `axion doctor` (or open Capture & Enforcement / WireGuard in the console) to
 check kernel WireGuard availability, `ip`, `nft`, `CAP_NET_ADMIN` and the state
 directory; `CAP_NET_RAW` for tunnel capture is reported by the capture check.
-The packaged systemd unit already grants `CAP_NET_RAW CAP_NET_ADMIN` and creates
+The packaged systemd unit grants `CAP_NET_RAW` for passive monitor and adds
+`CAP_NET_ADMIN` when `mode = "enforce"` or `[wireguard] enabled = true`
+(install.sh regenerates it from the final config), and creates
 `/var/lib/axion`.
 
 The unit sets `ProtectKernelTunables=false` so Axion can toggle

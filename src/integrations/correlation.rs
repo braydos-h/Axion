@@ -498,6 +498,8 @@ mod tests {
             dns_answer_ips: Vec::new(),
             tls_ja3: None,
             tls_version: Some("TLS 1.3".to_string()),
+            tls_offered_version: Some("TLS 1.3".to_string()),
+            tls_negotiated_version: None,
             tls_cipher_count: 5,
             tls_extension_count: 7,
             tls_grease_count: 1,
@@ -510,9 +512,19 @@ mod tests {
             evidence: Vec::new(),
             action: "allow".to_string(),
             matched_rule: None,
+            matched_protocol: None,
+            matched_confidence: None,
+            reason_codes: Vec::new(),
             blocked: false,
             closed: false,
             dns_correlations: Vec::new(),
+            findings: Vec::new(),
+            datagrams_retained: 0,
+            datagrams_dropped: 0,
+            datagrams_truncated: 0,
+            first_finding_ms: None,
+            first_decision_ms: None,
+            action_transitions: Vec::new(),
         }
     }
 

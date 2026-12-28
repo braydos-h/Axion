@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    Activity,
     CheckCircle2,
     Download,
     FileText,
+    MemoryStick,
     RefreshCw,
     RotateCcw,
     Save,
@@ -16,8 +18,11 @@
   import { router } from '../lib/router.svelte';
   import { toasts } from '../lib/toasts.svelte';
   import Modal from '../lib/Modal.svelte';
-  import type { ValidationIssue } from '../lib/types';
-  import { formatBytes, formatDateTime, formatTime } from '../lib/format';
+  import type { Readiness, ValidationIssue } from '../lib/types';
+  import { formatBytes, formatDateTime, formatNumber, formatTime } from '../lib/format';
+  import { isDegradedVisibility, readinessStateMeta } from '../lib/readiness';
+  import { buildVpsProfile } from '../lib/vps';
+  import { detectConfigChanges } from '../lib/config';
 
   interface ConfigPayload {
     version: number;
@@ -80,6 +85,7 @@
   let validation = $state<{ valid: boolean; issues: ValidationIssue[] } | null>(null);
   let configBusy = $state<string | null>(null);
   let configError = $state<string | null>(null);
+  let confirmConfigApply = $state(false);
   let applyOutcome = $state<{ version: number; restart_required: string[]; backup: string | null } | null>(null);
   let backups = $state<BackupInfo[]>([]);
   let restoreTarget = $state<string | null>(null);
@@ -90,6 +96,8 @@
   let auditAction = $state('');
   let auditLoading = $state(false);
   let about = $state<About | null>(null);
+  let readiness = $state<Readiness | null>(null);
+  let readinessError = $state<string | null>(null);
 
   async function loadConfig() {
     try {
@@ -148,19 +156,46 @@
     }
   }
 
+  async function loadReadiness() {
+    try {
+      readiness = await apiFetch<Readiness>('/api/v1/readiness');
+      readinessError = null;
+    } catch (err) {
+      readinessError = err instanceof Error ? err.message : 'Unable to load readiness';
+    }
+  }
+
   function switchTab(next: TabId) {
     tab = next;
     router.setQuery({ tab: next === 'config' ? undefined : next });
     if (next === 'logs') void loadLogs();
     if (next === 'audit') void loadAudit();
     if (next === 'backups') void loadBackups();
-    if (next === 'diagnostics') void loadAbout();
+    if (next === 'diagnostics') {
+      void loadAbout();
+      void loadReadiness();
+    }
+  }
+
+  function onTabKey(event: KeyboardEvent, index: number) {
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (index + 1) % tabs.length;
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIndex = (index - 1 + tabs.length) % tabs.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = tabs.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const next = tabs[nextIndex].id;
+    switchTab(next);
+    document.getElementById(`system-tab-${next}`)?.focus();
   }
 
   onMount(() => {
     switchTab(tab);
     void loadConfig();
     void loadAbout();
+    void loadReadiness();
+    void status.refresh();
   });
 
   $effect(() => {
@@ -190,8 +225,20 @@
     }
   }
 
+  const configRisk = $derived(detectConfigChanges(config?.raw ?? '', raw));
+
+  function requestApplyConfig() {
+    if (!config || !!configBusy) return;
+    if (!configRisk.changed) {
+      void applyConfig();
+      return;
+    }
+    confirmConfigApply = true;
+  }
+
   async function applyConfig() {
     if (!config) return;
+    confirmConfigApply = false;
     configBusy = 'apply';
     configError = null;
     try {
@@ -262,7 +309,60 @@
   }
 
   const canEditConfig = $derived(session.canManage && !!config?.writable);
+  const backendProfile = $derived(readiness?.small_vps_profile ?? null);
   const levelClass = (level: string) => level === 'ERROR' ? 'danger' : level === 'WARN' ? 'warn' : level === 'INFO' ? 'info' : '';
+
+  const liveMetrics = $derived(status.data?.metrics ?? null);
+  const configGeneral = $derived(config?.config?.general ?? null);
+  const configCapture = $derived(config?.config?.capture ?? null);
+  const configTelemetry = $derived(config?.config?.telemetry ?? null);
+  const readinessMeta = $derived(readiness ? readinessStateMeta(readiness.state) : null);
+  const degraded = $derived(
+    isDegradedVisibility(readiness) ||
+      (liveMetrics
+        ? (liveMetrics.capture_drops ?? 0) +
+            (liveMetrics.queue_drops ?? 0) +
+            (liveMetrics.enforcement_errors ?? 0) +
+            (liveMetrics.budget_exhaustions ?? 0) +
+            (liveMetrics.parser_truncations ?? 0) +
+            (liveMetrics.reassembly_truncations ?? 0) >
+          0
+        : false),
+  );
+  const vpsProfile = $derived.by(() =>
+    buildVpsProfile({
+      memoryBytes: liveMetrics?.memory_bytes ?? null,
+      activeFlows: status.data?.active_flows ?? liveMetrics?.active_flows ?? null,
+      maxFlows: typeof configGeneral?.max_flows === 'number' ? configGeneral.max_flows : null,
+      maxReassemblyBytes:
+        typeof configGeneral?.max_reassembly_bytes === 'number'
+          ? configGeneral.max_reassembly_bytes
+          : null,
+      queueCapacity:
+        typeof configCapture?.queue_capacity === 'number' ? configCapture.queue_capacity : null,
+      eventCapacity:
+        typeof configGeneral?.event_capacity === 'number' ? configGeneral.event_capacity : null,
+      maxFragmentBytes:
+        typeof configGeneral?.max_fragment_bytes === 'number'
+          ? configGeneral.max_fragment_bytes
+          : null,
+      maxFragmentSets:
+        typeof configGeneral?.max_fragment_sets === 'number' ? configGeneral.max_fragment_sets : null,
+      historySeconds:
+        typeof configTelemetry?.history_seconds === 'number' ? configTelemetry.history_seconds : null,
+      captureDrops: readiness?.capture_drops ?? liveMetrics?.capture_drops ?? 0,
+      queueDrops: readiness?.queue_drops ?? liveMetrics?.queue_drops ?? 0,
+      enforcementErrors: readiness?.enforcement_errors ?? liveMetrics?.enforcement_errors ?? 0,
+      budgetExhaustions: readiness?.budget_exhaustions ?? liveMetrics?.budget_exhaustions ?? 0,
+      parserTruncations: readiness?.parser_truncations ?? liveMetrics?.parser_truncations ?? 0,
+      reassemblyTruncations:
+        readiness?.reassembly_truncations ?? liveMetrics?.reassembly_truncations ?? 0,
+      flowExpirations: readiness?.flow_expirations ?? liveMetrics?.flow_expirations ?? 0,
+      ambiguities: readiness?.ambiguities ?? liveMetrics?.ambiguities ?? 0,
+      flowReuses: liveMetrics?.flow_reuses ?? 0,
+      state: readiness?.state ?? null,
+    }),
+  );
 </script>
 
 <div class="page-header">
@@ -271,18 +371,39 @@
     <p>Configuration, logs, audit trail, backups and a redacted support bundle. Secrets never leave the host except through your own configuration edits.</p>
   </div>
   <div class="page-actions">
-    <button class="btn" onclick={() => { void loadConfig(); if (tab === 'logs') void loadLogs(); if (tab === 'audit') void loadAudit(); if (tab === 'backups') void loadBackups(); if (tab === 'diagnostics') void loadAbout(); }}>
+    <button class="btn" onclick={() => { void loadConfig(); void loadReadiness(); void status.refresh(); if (tab === 'logs') void loadLogs(); if (tab === 'audit') void loadAudit(); if (tab === 'backups') void loadBackups(); if (tab === 'diagnostics') { void loadAbout(); void loadReadiness(); } }}>
       <RefreshCw size={14} /> Refresh
     </button>
   </div>
 </div>
 
+{#if degraded}
+  <div class="notice warn" style="margin-bottom: 14px" role="status">
+    <TriangleAlert size={15} />
+    <div class="grow">
+      <strong>Degraded visibility.</strong>
+      {vpsProfile.degradedReasons.length > 0 ? vpsProfile.degradedReasons.join(' · ') : 'Dropped or truncated samples reduce visibility.'}
+      Classifications and policy previews can miss traffic. Review the small-VPS profile in <a href="#/system?tab=diagnostics">About &amp; diagnostics</a> and the data path in <a href="#/capture">Capture &amp; Enforcement</a>.
+    </div>
+  </div>
+{/if}
+
 <div class="tabs" role="tablist" aria-label="System sections">
-  {#each tabs as item (item.id)}
-    <button role="tab" aria-selected={tab === item.id} class={tab === item.id ? 'active' : ''} onclick={() => switchTab(item.id)}>{item.label}</button>
+  {#each tabs as item, index (item.id)}
+    <button
+      id={`system-tab-${item.id}`}
+      role="tab"
+      aria-selected={tab === item.id}
+      aria-controls={`system-panel-${item.id}`}
+      tabindex={tab === item.id ? 0 : -1}
+      class={tab === item.id ? 'active' : ''}
+      onclick={() => switchTab(item.id)}
+      onkeydown={(event) => onTabKey(event, index)}
+    >{item.label}</button>
   {/each}
 </div>
 
+<div role="tabpanel" id={`system-panel-${tab}`} aria-labelledby={`system-tab-${tab}`} tabindex="0">
 {#if tab === 'config'}
   <div class="stack mt-16">
     {#if !session.canManage}
@@ -332,7 +453,7 @@
         <div class="row wrap">
           <button class="btn small" onclick={() => void validateConfig()} disabled={!config || !!configBusy}><CheckCircle2 size={13} /> Validate</button>
           <button class="btn small" onclick={() => void loadConfig()} disabled={!config || !!configBusy}><RotateCcw size={13} /> Reload from disk</button>
-          <button class="btn primary small" onclick={() => void applyConfig()} disabled={!canEditConfig || !!configBusy}>
+          <button class="btn primary small" onclick={requestApplyConfig} disabled={!canEditConfig || !!configBusy}>
             {#if configBusy === 'apply'}<span class="spinner"></span>{:else}<Save size={13} />{/if} Apply configuration
           </button>
         </div>
@@ -446,6 +567,104 @@
     </div>
   </section>
 {:else if tab === 'diagnostics'}
+  <section class="panel mt-16" aria-labelledby="vps-profile-title">
+    <div class="panel-head wrap-head">
+      <div>
+        <h3 id="vps-profile-title">Small-VPS profile &amp; memory pressure</h3>
+        <div class="sub">Derived from host memory (<span class="mono">/proc/meminfo</span>) and live runtime metrics: recommended limits from available memory, RSS, flow table use, bounded buffer budgets, drops, expirations and saturation counters.</div>
+      </div>
+      <div class="row wrap">
+        {#if readinessMeta}<span class="badge {readinessMeta.tone}">{readinessMeta.label}</span>{/if}
+        <span class="badge {vpsProfile.memoryTone === 'danger' ? 'danger' : vpsProfile.memoryTone === 'warn' ? 'warn' : 'ok'}">{vpsProfile.memoryLabel}</span>
+        <button class="btn small ghost" type="button" onclick={() => { void loadReadiness(); void status.refresh(); }}><RefreshCw size={13} /> Refresh</button>
+      </div>
+    </div>
+    <div class="panel-body stack">
+      {#if readinessError}
+        <div class="notice warn small"><TriangleAlert size={14} /><span>Readiness unavailable: {readinessError}</span></div>
+      {/if}
+      {#if vpsProfile.degradedVisibility || degraded}
+        <div class="notice {vpsProfile.severity === 'danger' ? 'danger' : 'warn'}" role="status">
+          <TriangleAlert size={15} />
+          <div class="grow">
+            <strong>Degraded visibility warning.</strong>
+            {#if vpsProfile.degradedReasons.length > 0}
+              {vpsProfile.degradedReasons.join(' · ')}.
+            {:else}
+              Readiness reports degraded visibility.
+            {/if}
+            Saturation or dropped samples mean some traffic was not inspected; reduce load, narrow the capture scope, or raise bounded limits deliberately.
+          </div>
+        </div>
+      {/if}
+      <div class="grid three">
+        <div class="card">
+          <div class="kpi-label"><MemoryStick size={13} /> Current RSS</div>
+          <div class="kpi-value" style="font-size: 20px">{formatBytes(liveMetrics?.memory_bytes)}</div>
+          <div class="kpi-sub">
+            {vpsProfile.memoryLabel} · {formatNumber(status.data?.active_flows ?? liveMetrics?.active_flows)} active flow(s)
+            {#if backendProfile}
+              · host {formatBytes(backendProfile.memory_available_bytes)} available / {formatBytes(backendProfile.memory_total_bytes)} total
+            {/if}
+          </div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><Activity size={13} /> Flow table use</div>
+          <div class="kpi-value" style="font-size: 20px">
+            {vpsProfile.flowUtilization !== null ? `${(vpsProfile.flowUtilization * 100).toFixed(1)}%` : '—'}
+          </div>
+          <div class="kpi-sub">
+            {formatNumber(status.data?.active_flows ?? liveMetrics?.active_flows)} of {configGeneral?.max_flows !== undefined ? formatNumber(configGeneral.max_flows) : '—'} configured max_flows
+          </div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Derived reassembly budget</div>
+          <div class="kpi-value" style="font-size: 20px">{formatBytes(vpsProfile.reassemblyBudgetUpperBoundBytes)}</div>
+          <div class="kpi-sub">worst-case upper bound (max_flows × max_reassembly_bytes × 2 directions)</div>
+        </div>
+      </div>
+      <div class="grid two">
+        <div class="card">
+          <div class="kpi-label">Drops, budget &amp; expiration counters</div>
+          <dl class="kv mt-8">
+            <dt>Capture / queue drops</dt><dd class="mono">{readiness?.capture_drops ?? liveMetrics?.capture_drops ?? 0} / {readiness?.queue_drops ?? liveMetrics?.queue_drops ?? 0}</dd>
+            <dt>Enforcement errors</dt><dd class="mono">{readiness?.enforcement_errors ?? liveMetrics?.enforcement_errors ?? 0}</dd>
+            <dt>Budget exhaustions</dt><dd class="mono">{readiness?.budget_exhaustions ?? liveMetrics?.budget_exhaustions ?? 0}</dd>
+            <dt>Parser / reassembly truncations</dt><dd class="mono">{readiness?.parser_truncations ?? liveMetrics?.parser_truncations ?? 0} / {readiness?.reassembly_truncations ?? liveMetrics?.reassembly_truncations ?? 0}</dd>
+            <dt>Flow expirations / ambiguities</dt><dd class="mono">{readiness?.flow_expirations ?? liveMetrics?.flow_expirations ?? 0} / {readiness?.ambiguities ?? liveMetrics?.ambiguities ?? 0}</dd>
+            <dt>Flow table reuses / finalized</dt><dd class="mono">{liveMetrics?.flow_reuses ?? 0} / {readiness?.finalized_flows ?? liveMetrics?.finalized_flows ?? 0}</dd>
+          </dl>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Bounded limits &amp; budget note</div>
+          <dl class="kv mt-8">
+            <dt>max_flows</dt><dd class="mono">{configGeneral?.max_flows ?? '—'}{#if backendProfile} <span class="muted">(rec. {formatNumber(backendProfile.recommended_max_flows)})</span>{/if}</dd>
+            <dt>max_reassembly_bytes</dt><dd class="mono">{configGeneral?.max_reassembly_bytes !== undefined ? formatBytes(configGeneral.max_reassembly_bytes) : '—'}{#if backendProfile} <span class="muted">(rec. {formatBytes(backendProfile.recommended_max_reassembly_bytes)})</span>{/if}</dd>
+            <dt>queue_capacity</dt><dd class="mono">{configCapture?.queue_capacity ?? '—'}{#if backendProfile} <span class="muted">(rec. {formatNumber(backendProfile.recommended_queue_capacity)})</span>{/if}</dd>
+            <dt>event_capacity</dt><dd class="mono">{configGeneral?.event_capacity ?? '—'}{#if backendProfile} <span class="muted">(rec. {formatNumber(backendProfile.recommended_event_capacity)})</span>{/if}</dd>
+            <dt>fragment budget</dt><dd class="mono">{configGeneral?.max_fragment_sets ?? '—'} sets · {configGeneral?.max_fragment_bytes !== undefined ? formatBytes(configGeneral.max_fragment_bytes) : '—'}</dd>
+            <dt>rate history</dt><dd class="mono">{configTelemetry?.history_seconds ?? '—'} s{#if backendProfile} <span class="muted">(rec. {backendProfile.recommended_history_seconds} s)</span>{/if}</dd>
+          </dl>
+        </div>
+      </div>
+      <div class="stack tight">
+        {#if backendProfile}
+          {#each backendProfile.notes as note}
+            <div class="notice {backendProfile.memory_budget_exceeded ? 'warn' : 'info'} small"><span>{note}</span></div>
+          {/each}
+        {/if}
+        {#each vpsProfile.notes as note}
+          <div class="notice small"><span>{note}</span></div>
+        {/each}
+      </div>
+      {#if readiness}
+        <div class="small muted">
+          Readiness: <span class="mono">{readiness.state}</span> · next action: {readiness.next_action}
+        </div>
+      {/if}
+    </div>
+  </section>
+
   <div class="grid two mt-16">
     <section class="panel">
       <div class="panel-head"><h3>About this build</h3></div>
@@ -480,6 +699,44 @@
     </section>
   </div>
 {/if}
+</div>
+
+{#if confirmConfigApply && config}
+  <Modal title="Apply raw configuration?" onclose={() => (confirmConfigApply = false)}>
+    <div class="stack">
+      {#if configRisk.warnings.length > 0}
+        <div class="notice warn" role="alert">
+          <TriangleAlert size={15} />
+          <div class="grow">
+            <strong>Review data-path impact.</strong>
+            <ul class="stack tight mt-8">
+              {#each configRisk.warnings as warning}<li>{warning}</li>{/each}
+            </ul>
+          </div>
+        </div>
+      {:else}
+        <p>Apply the edited TOML configuration?</p>
+      {/if}
+      {#if configRisk.sections.length > 0}
+        <p class="small muted">Changed sections: <span class="mono">{configRisk.sections.join(', ')}</span></p>
+      {/if}
+      {#if configRisk.armsEnforcement}
+        <div class="notice danger" role="alert">
+          <TriangleAlert size={15} />
+          <span>For controlled arming with impact preview, timed rollback and emergency disarm, use <a href="#/capture">Capture &amp; Enforcement</a> instead of raw configuration.</span>
+        </div>
+      {/if}
+      <p class="small muted">A backup is written before applying. Changes to capture, firewall/queue, API, WireGuard or limits are reported as restart-required; mode and policy changes hot-apply.</p>
+      <div class="row between">
+        <button class="btn" onclick={() => (confirmConfigApply = false)} disabled={!!configBusy}>Cancel</button>
+        <button class={configRisk.armsEnforcement ? 'btn danger' : 'btn primary'} onclick={() => void applyConfig()} disabled={!!configBusy}>
+          {#if configBusy === 'apply'}<span class="spinner"></span>{/if}
+          {configRisk.armsEnforcement ? 'Confirm and arm enforcement' : 'Confirm and apply'}
+        </button>
+      </div>
+    </div>
+  </Modal>
+{/if}
 
 {#if restoreTarget}
   <Modal title="Restore configuration backup?" onclose={() => (restoreTarget = null)}>
@@ -492,3 +749,7 @@
     </div>
   </Modal>
 {/if}
+
+<style>
+  .wrap-head { flex-wrap: wrap; }
+</style>

@@ -2,6 +2,8 @@
 //! engine. The library exposes the capture-independent analysis pipeline so it
 //! can be reused by the CLI, the dashboard and offline pcap inspection.
 
+#![recursion_limit = "512"]
+
 pub mod alerts;
 pub mod api;
 pub mod audit;

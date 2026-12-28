@@ -24,6 +24,14 @@ export interface Metrics {
   bps: number;
   cpu_percent: number;
   memory_bytes: number;
+  last_packet_ms?: number | null;
+  parser_truncations?: number;
+  reassembly_truncations?: number;
+  flow_expirations?: number;
+  ambiguities?: number;
+  budget_exhaustions?: number;
+  finalized_flows?: number;
+  flow_reuses?: number;
   protocols: Record<string, number>;
   history?: RatePoint[];
 }
@@ -55,7 +63,13 @@ export interface EnforcementState {
 export interface StatusData {
   version: string;
   mode: string;
+  mode_configured?: string;
+  mode_effective?: string;
   dry_run: boolean;
+  dry_run_configured?: boolean;
+  dry_run_effective?: boolean;
+  restart_pending?: boolean;
+  restart_pending_reasons?: string[];
   enforcement_active: boolean;
   can_enforce: boolean;
   backend: string;
@@ -301,8 +315,39 @@ export interface FlowDnsCorrelation {
   simulated: boolean;
 }
 
+export interface Finding {
+  protocol: string;
+  category: string;
+  confidence: number;
+  score?: number;
+  evidence: string[];
+  family?: string;
+  observed_layer?: string;
+  direction?: string;
+  handshake_stage?: string;
+  evidence_strength?: string;
+  reason_codes?: string[];
+  limitation?: string;
+  time_first_seen_ms?: number;
+  auto_action_eligible?: boolean;
+}
+
+export interface ActionTransition {
+  ts_ms: number;
+  action: string;
+  matched_rule: string | null;
+  reason: string;
+  matched_protocol: string | null;
+  matched_confidence: number | null;
+  blocked: boolean;
+}
+
 export interface Flow {
   id: number;
+  findings?: Finding[];
+  datagrams_retained?: number;
+  datagrams_dropped?: number;
+  datagrams_truncated?: number;
   client: string;
   server: string;
   client_ip: string;
@@ -332,6 +377,8 @@ export interface Flow {
   dns_answer_ips: string[];
   tls_ja3: string | null;
   tls_version: string | null;
+  tls_offered_version?: string | null;
+  tls_negotiated_version?: string | null;
   tls_cipher_count: number;
   tls_extension_count: number;
   tls_grease_count: number;
@@ -346,6 +393,9 @@ export interface Flow {
   matched_rule: string | null;
   blocked: boolean;
   closed: boolean;
+  first_finding_ms?: number | null;
+  first_decision_ms?: number | null;
+  action_transitions?: ActionTransition[];
   dns_correlations?: FlowDnsCorrelation[];
 }
 
@@ -369,6 +419,10 @@ export interface DetectionEvent {
   mode: string;
   sni: string | null;
   dns_names: string[];
+  findings?: Finding[];
+  matched_protocol?: string | null;
+  matched_confidence?: number | null;
+  reason_codes?: string[];
   dns_correlations?: FlowDnsCorrelation[];
 }
 
@@ -379,6 +433,12 @@ export interface TraceStep {
   matched: boolean;
   reason: string;
   source: string;
+  finding_protocol?: string | null;
+  finding_confidence?: number | null;
+  finding_stage?: string | null;
+  finding_direction?: string | null;
+  evidence?: string[];
+  limitation?: string | null;
 }
 
 export interface DecisionSummary {
@@ -386,6 +446,9 @@ export interface DecisionSummary {
   matched_rule: string | null;
   reason: string;
   log: boolean;
+  matched_protocol?: string | null;
+  matched_confidence?: number | null;
+  reason_codes?: string[];
 }
 
 export interface DecisionTrace {
@@ -441,6 +504,7 @@ export interface Rule {
   priority: number;
   action: Action;
   log: boolean;
+  expires_ms?: number | null;
   match: MatchConfig;
   compiled?: boolean;
   hits?: number;
@@ -472,11 +536,25 @@ export interface RulesPayload {
   };
 }
 
+export interface ProtocolRegistryEntry {
+  id: string;
+  family: string;
+  layer: string;
+  category: string;
+  evidence_strength: string;
+  auto_action_eligible: boolean;
+  limitation: string;
+  description: string;
+}
+
 export interface Catalog {
   actions: string[];
   transports: string[];
   directions: string[];
   protocols: string[];
+  protocol_registry?: ProtocolRegistryEntry[];
+  finding_fields?: string[];
+  match_semantics?: Record<string, string>;
   categories: string[];
   match_fields: { key: string; type: string; help?: string }[];
 }
@@ -766,4 +844,141 @@ export interface SetupApplyResult {
   enforcement: EnforcementState;
   wireguard: WireGuardSnapshot;
   initial_restart_required: string[];
+}
+
+export interface ReadinessCheck {
+  id: string;
+  status: 'pass' | 'warn' | 'fail' | string;
+  detail: string;
+}
+
+export interface ObservedScope {
+  interface: string;
+  backend: string;
+  capture_source: string;
+  gateway: boolean;
+  include_outgoing: boolean;
+  promiscuous: boolean;
+  directions: string[];
+  wireguard_tunnel: string | null;
+}
+
+export interface SmallVpsProfile {
+  memory_total_bytes: number;
+  memory_available_bytes: number;
+  memory_source: string;
+  configured_max_flows: number;
+  recommended_max_flows: number;
+  configured_max_reassembly_bytes: number;
+  recommended_max_reassembly_bytes: number;
+  configured_queue_capacity: number;
+  recommended_queue_capacity: number;
+  configured_event_capacity: number;
+  recommended_event_capacity: number;
+  configured_history_seconds: number;
+  recommended_history_seconds: number;
+  estimated_flow_working_set_bytes: number;
+  configured_worst_case_reassembly_bytes: number;
+  memory_budget_exceeded: boolean;
+  notes: string[];
+}
+
+export interface Readiness {
+  version: string;
+  ready: boolean;
+  state: string;
+  next_action: string;
+  configured_mode: string;
+  effective_mode: string;
+  mode_configured: string;
+  mode_effective: string;
+  restart_pending: boolean;
+  dry_run: boolean;
+  dry_run_configured: boolean;
+  dry_run_effective: boolean;
+  backend: string;
+  configured_backend: string;
+  interface: string;
+  capture_source: string;
+  capture: CaptureState;
+  enforcement: EnforcementState;
+  console_url: string;
+  ssh_forward_command: string | null;
+  traffic_check_available: boolean;
+  last_packet_ms: number | null;
+  last_packet_age_ms: number | null;
+  packets_total: number;
+  bytes_total: number;
+  capture_drops: number;
+  queue_drops: number;
+  enforcement_errors: number;
+  parser_truncations: number;
+  reassembly_truncations: number;
+  budget_exhaustions: number;
+  flow_expirations: number;
+  ambiguities: number;
+  finalized_flows: number;
+  host_memory?: { total_bytes: number; available_bytes: number; source: string };
+  small_vps_profile?: SmallVpsProfile;
+  observed_scope: ObservedScope;
+  warnings: string[];
+  checks: ReadinessCheck[];
+  limitations: string[];
+}
+
+export interface ReadinessTestResult {
+  traversed: boolean;
+  packets_delta?: number;
+  bytes_delta?: number;
+  datagrams_sent?: number;
+  interface?: string;
+  destination?: string;
+  loopback_capture?: boolean;
+  socket_bound_to_interface?: boolean;
+  method?: string;
+  guided_check?: string;
+  note?: string;
+  error?: string;
+  hint?: string;
+}
+
+export type EndpointPolicyState = 'active' | 'expired' | 'disabled' | string;
+
+export interface EndpointPolicy {
+  id: string;
+  description: string;
+  enabled: boolean;
+  action: 'drop' | 'reject' | string;
+  dst_cidrs: string[];
+  dst_ports: number[];
+  src_cidrs: string[];
+  source: string;
+  owner: string;
+  scope: string;
+  created_ms: number;
+  expires_ms: number | null;
+  reason: string;
+  state: EndpointPolicyState;
+}
+
+export interface EndpointPolicyInput {
+  id: string;
+  description: string;
+  enabled: boolean;
+  action: 'drop' | 'reject';
+  dst_cidrs: string[];
+  dst_ports: number[];
+  src_cidrs: string[];
+  source: string;
+  owner: string;
+  scope: string;
+  created_ms: number;
+  expires_ms: number | null;
+  reason: string;
+}
+
+export interface EndpointPolicyListResponse {
+  policies: EndpointPolicy[];
+  now_ms: number;
+  semantics: string;
 }

@@ -28,6 +28,23 @@ pub struct TlsInfo {
     pub ja3_hash: Option<String>,
     pub truncated: bool,
     pub quic: bool,
+    /// True when a ServerHello carries the RFC 8446 HelloRetryRequest magic random.
+    pub hello_retry_request: bool,
+    /// pre_shared_key extension offered/selected (resumption hint, not proof).
+    pub psk_present: bool,
+    /// Number of TLS handshake records consumed for this hello.
+    pub record_count: usize,
+}
+
+/// Highest non-GREASE offered version, bounded to known TLS versions. Legacy
+/// 0x0303 alone is not TLS 1.3; callers must use `supported_versions` for that.
+pub fn highest_offered_version(info: &TlsInfo) -> Option<u16> {
+    info.supported_versions
+        .iter()
+        .copied()
+        .filter(|v| !is_grease(*v) && (0x0300..=0x0304).contains(v))
+        .max()
+        .or(info.negotiated_version.filter(|v| !is_grease(*v)))
 }
 
 pub fn tls_version_name(version: u16) -> &'static str {
@@ -51,18 +68,60 @@ pub fn tls_record_incomplete(data: &[u8]) -> bool {
     declared > data.len() - 5
 }
 
-/// Parse a TLS record carrying a ClientHello/ServerHello.
+/// Parse TLS handshake record(s) carrying a ClientHello/ServerHello. Handshake
+/// bytes split across multiple records/segments are joined up to a bounded
+/// limit; truncation is preserved so the flow can re-analyze when more bytes
+/// arrive.
 pub fn parse_tls(data: &[u8]) -> Option<TlsInfo> {
     if !looks_like_tls_record(data) || data[0] != 22 {
         return None;
     }
-    let record_version = u16::from_be_bytes([data[1], data[2]]);
-    let record_len = u16::from_be_bytes([data[3], data[4]]) as usize;
-    let available = data.len() - 5;
-    let take = record_len.min(available);
-    let body = &data[5..5 + take];
-    let record_truncated = record_len > available;
-    parse_handshake(body, record_version, false, record_truncated)
+    let mut handshake = Vec::new();
+    let mut offset = 0usize;
+    let mut record_version = 0u16;
+    let mut record_count = 0usize;
+    let mut record_truncated = false;
+    let mut declared_handshake: Option<usize> = None;
+    while offset + 5 <= data.len() && record_count < 16 && handshake.len() < 65_536 {
+        let content_type = data[offset];
+        let version = u16::from_be_bytes([data[offset + 1], data[offset + 2]]);
+        let length = u16::from_be_bytes([data[offset + 3], data[offset + 4]]) as usize;
+        if content_type != 22
+            || !(0x0300..=0x0304).contains(&version)
+            || length == 0
+            || length > 18_432
+        {
+            break;
+        }
+        if record_count == 0 {
+            record_version = version;
+        }
+        let body_start = offset + 5;
+        let available = data.len() - body_start;
+        let take = length.min(available);
+        handshake.extend_from_slice(&data[body_start..body_start + take]);
+        record_count += 1;
+        if take < length {
+            record_truncated = true;
+            break;
+        }
+        offset = body_start + length;
+        if handshake.len() >= 4 && declared_handshake.is_none() {
+            declared_handshake =
+                Some(u32::from_be_bytes([0, handshake[1], handshake[2], handshake[3]]) as usize);
+        }
+        if let Some(declared) = declared_handshake {
+            if handshake.len() >= 4 + declared {
+                break;
+            }
+        }
+    }
+    if handshake.is_empty() {
+        return None;
+    }
+    let mut info = parse_handshake(&handshake, record_version, false, record_truncated)?;
+    info.record_count = record_count;
+    Some(info)
 }
 
 /// Parse a ClientHello carried directly in QUIC CRYPTO frame data (there is no
@@ -164,6 +223,7 @@ fn parse_client_hello(
             16 => info.alpn = parse_alpn(value),
             43 => info.supported_versions = parse_u16_vec8(value),
             51 => info.key_share_groups = parse_key_share_groups(value),
+            41 => info.psk_present = true,
             0xfe0d => info.ech_present = true,
             _ => {}
         }
@@ -187,7 +247,14 @@ fn parse_server_hello(
 ) -> Option<TlsInfo> {
     let mut cur = Cursor::new(body);
     let legacy_version = cur.u16()?;
-    cur.take(32)?;
+    let random = cur.take(32)?;
+    // RFC 8446 section 4.1.3 HelloRetryRequest magic random.
+    const HRR_RANDOM: [u8; 32] = [
+        0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8,
+        0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8,
+        0x33, 0x9c,
+    ];
+    let hello_retry_request = random == HRR_RANDOM;
     let session_id_len = cur.u8()?;
     cur.take(session_id_len as usize)?;
     let cipher = cur.u16()?;
@@ -200,6 +267,7 @@ fn parse_server_hello(
         cipher_suites: vec![cipher],
         truncated,
         quic,
+        hello_retry_request,
         ..Default::default()
     };
     if cur.remaining() >= 2 {
@@ -229,6 +297,7 @@ fn parse_server_hello(
                     }
                 }
                 51 => info.key_share_groups = parse_key_share_groups(value),
+                41 => info.psk_present = true,
                 _ => {}
             }
         }
@@ -381,6 +450,10 @@ fn md5_hex(data: &[u8]) -> String {
 
 fn is_grease(value: u16) -> bool {
     value & 0x0f0f == 0x0a0a && value >> 8 == value & 0xff
+}
+
+pub fn is_grease_version(value: u16) -> bool {
+    is_grease(value)
 }
 
 fn count_grease(values: &[u16]) -> usize {

@@ -1,5 +1,286 @@
 # Upgrading
 
+## Upgrading to Axion 2.0
+
+> **Publication status:** Axion 2.0.0 is prepared but not yet published in this
+> repository snapshot; the latest published release remains v1.0.0. Use the
+> offline candidate commands below before publication and only run the v2.0.0
+> download URLs after the release page shows v2.0.0.
+
+Axion 2.0 makes `install.sh` the entire user-facing installer. Download one
+file and run it; no Git clone, Rust toolchain, Node.js, TOML editing or
+interface name is required.
+
+```bash
+# Prepared for v2.0.0. Only run after the v2.0.0 release is published.
+curl -fsSL -o install.sh \
+  https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh
+sudo bash ./install.sh
+```
+
+Before running the downloaded script, verify it against the release
+`SHA256SUMS` (`sha256sum --check --ignore-missing SHA256SUMS`, where
+`SHA256SUMS` covers `install.sh` and both archives). A checksum on the same
+host checks integrity/transport; the archive manifest signature establishes
+release identity for archives. The bootstrap `install.sh` digest is published in
+that same co-hosted `SHA256SUMS` and is **not** signed by the manifest, so
+fetch the bootstrap over a trusted channel (or independently verify its digest)
+before running it:
+
+```bash
+openssl pkeyutl -verify -pubin -inkey packaging/release-key.pub -rawin \
+  -in manifest.json -sigfile manifest.json.sig
+```
+
+The installer verifies the signed Ed25519 `manifest.json` against its embedded
+public key (or `--release-key FILE`), plus version, architecture, filename,
+size and SHA-256 against the downloaded archive **before** extracting, then
+validates safe archive members and the ELF binary. A bad signature, digest,
+version, architecture or filename fails non-zero before any system change.
+A checksum alone is never treated as sufficient for release archives.
+
+### Offline candidate / archive commands
+
+```bash
+# Exact offline command for testing a local candidate binary:
+sudo bash ./install.sh --offline --binary ./axion
+
+# Offline release archive with signed manifest (release key or test key):
+sudo bash ./install.sh --offline \
+  --archive ./axion-v2.0.0-linux-x86_64.tar.gz \
+  --manifest ./manifest.json --release-key ./release-key.pub
+```
+
+`--offline` never uses the network. For `--binary`, release manifest signature
+verification does not apply to an explicit local binary, but ELF/architecture,
+`--version`, and SHA-256 are still verified and the hash is logged. Local and
+offline installs can be staged unprivileged with `--destdir DIR` (no user
+creation, systemctl or runtime checks).
+
+### First run: Quick Monitor (browser setup still available)
+
+Fresh installs default to **Quick Monitor**: the installer preflights OS, arch,
+glibc, RAM/disk, init system, dependencies, interface candidates (default
+route, up non-loopback, multiple routes/VLANs/bridges/tunnels) and API port
+conflicts; shows the selected interface/reason, dashboard URL/access, footprint
+and that blocking is off; asks one confirmation (or none with `--yes`/non-TTY);
+then installs and starts a real passive monitor configuration:
+
+- `general.mode = "monitor"`, `dry_run = false`, `setup_wizard = false`
+- `capture.backend = "auto"`, selected `capture.interface`, `promiscuous =
+  true`, `include_outgoing = true`
+- `api.enabled = true`, `bind = "127.0.0.1:8787"` (never public; if 8787 is
+  busy on a fresh host the next free loopback port is chosen and shown)
+- a fresh 256-bit management token written only to `/etc/axion/axion.toml`
+  (0640 root:axion) and a root-only operator copy `/etc/axion/axion.token`
+  (0600). The token is never printed, logged, placed in URLs or passed on
+  command lines. Read it with `sudo cat /etc/axion/axion.token`.
+
+For SSH sessions the installer prints the exact tunnel command, e.g.
+`ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 <hostname>`, plus an alternate local
+port (18787) when local 8787 is busy. Remote access stays loopback-only.
+
+The browser setup wizard remains available: pass `--profile api-only` (alias
+`--profile bootstrap`) to install the bootstrap config (`setup_wizard = true`,
+`capture.backend = "none"`) or choose Advanced interactively. Generated Quick
+Monitor configs always use `backend = "auto"`; an intentional `backend =
+"none"` from an existing config is never silently replaced.
+
+After start the installer runs a controlled visibility probe via
+`POST /api/v1/readiness/test` (with the token), queries `GET /api/v1/readiness`
+and prints an honest status card: version, configured vs effective mode,
+restart-pending, interface, backend, readiness state (setup pending, waiting
+for traffic, monitoring, inline dry run, enforcing, api-only, degraded, error),
+last packet, observed scope, console URL and next action. Traffic absence is
+shown as "waiting for traffic" rather than a fake pass.
+
+### Systemd unit, capabilities and enforcement safety
+
+The packaged unit now starts Axion with:
+
+```ini
+ExecStart=/usr/local/bin/axion --config /etc/axion/axion.toml start
+```
+
+There is no `--mode monitor` override, so the configured `general.mode` is
+honored on restart. The installer generates the installed unit from the final
+config with a marker comment: passive monitor units grant only
+`AmbientCapabilities=CAP_NET_RAW`/`CapabilityBoundingSet=CAP_NET_RAW` (plus
+`ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`,
+`NoNewPrivileges=true`, `ProtectKernelTunables=true` for non-WireGuard
+deployments, `StateDirectory=axion`, `ReadWritePaths=/etc/axion`).
+`CAP_NET_ADMIN` and `ProtectKernelTunables=false` are added only when the
+configuration has `mode = "enforce"` or `[wireguard] enabled = true`. Custom
+`--prefix` rewrites `ExecStart` accordingly. The installer never installs
+nftables/NFQUEUE rules and never enables packages/firewall changes.
+
+If an existing config has `mode = "enforce"`, the installer preserves it,
+warns, and does **not** start or restart the service unless you pass `--start`
+or `--yes` (or confirm the explicit `[y/N]` prompt). Legacy enforce configs are
+never armed by surprise.
+
+### Reliable lifecycle: lock, backups, upgrade checks, rollback
+
+- An install lock (`flock` on `/run/lock/axion-install.lock`; refuses a
+  predictable `/tmp` fallback, non-writable `/run/lock` and symlinked locks)
+  prevents concurrent installers; temp storage is private (`umask 077`,
+  `mktemp -d`, trap cleanup); root-owned files are staged in root-owned parent
+  filesystems, never in service-writable directories; files are installed
+  atomically via temp file + rename with exact ownership/modes (binary always
+  `0755 root:root`; setuid/setgid/sticky and group/world write bits are never
+  inherited, config 0640 root:axion, token 0600
+  root:root, unit/man 0644, `/etc/axion` 0770 root:axion for setup/console
+  edits, state `/var/lib/axion` 0700 axion:axion).
+- Before swapping, the current binary, config, token copy, unit, man page,
+  install state and version are backed up to
+  `/var/lib/axion-install-backups/<timestamp>/` (root-only `0700 root:root`,
+  verified non-symlink/root-owned/not group- or world-writable, outside the
+  service-writable state directory). Healthy snapshots are marked `KNOWN_GOOD`
+  and referenced by `latest-known-good`. Snapshot directories are validated and
+  symlink entries refused; staged backup/rollback refuses a symlinked backup
+  root. Earlier candidate builds wrote snapshots inside the service-writable
+  state directory; the installer no longer uses that location, so review/remove
+  any old snapshots there manually if upgrading from one of those builds.
+- Upgrades stage and validate the candidate binary (`--version`, ELF/arch,
+  config check with the candidate, generated unit check with
+  `systemd-analyze verify` when available) before swapping. After restart the
+  installer verifies service active, config valid, service-user
+  readability/permissions (service user can read config, execute binary and
+  write state), `/api/health`, `POST /api/v1/readiness/test`,
+  `GET /api/v1/readiness`, version match and `restart_pending=false`. On
+  failure or interruption (trap on INT/TERM/HUP/EXIT) it restores
+  binary/unit/config/man/state from the pre-swap snapshot and restarts the
+  previous service (fresh failures remove the partial new files, newly created
+  config/state directories and newly added user/group).
+- `--rollback` restores the latest known-good snapshot and restarts the
+  service; on a staged `--destdir` root it restores files without systemd.
+- Uninstall (`--uninstall`) stops/disables the service and removes binary, man
+  page and unit. Without `--purge` it keeps config, token copy, runtime state
+  (`/var/lib/axion`) and installer snapshots. `--uninstall --purge` also
+  removes config, runtime state (`/var/lib/axion`), installer snapshots
+  (`/var/lib/axion-install-backups`) and the `axion` user/group; it requires
+  interactive `purge` confirmation or `--yes` (noninteractive purge without
+  `--yes` is refused) and first writes a root-only `0600` backup archive
+  `/root/axion-purge-backup-<timestamp>.tar.gz` containing them; if that
+  archive cannot be created, purge aborts/fails rather than deleting without a
+  backup.
+
+### Migration, backup, diff and rollback
+
+Existing configs are kept unchanged in content. The installer may normalize
+`/etc/axion/axion.toml` ownership/mode to `root:axion 0640` (and `/etc/axion`
+to `0770 root:axion` when browser setup is active) so the service can read it;
+if the config contains `api.token`, a root-only `/etc/axion/axion.token` copy
+is synchronized without printing the token. Existing state
+(`/var/lib/axion`) and WireGuard data are reused.
+
+```bash
+# Show status card, configured/effective/restart-pending mode, backups:
+sudo bash ./install.sh --status
+# Redacted environment/installation diagnostics:
+sudo bash ./install.sh --diagnostics
+# Compare the backed-up config from the latest upgrade with the live config:
+ls -1t /var/lib/axion-install-backups/
+diff -u /var/lib/axion-install-backups/<timestamp>/axion.toml /etc/axion/axion.toml
+# Restore the latest known-good snapshot and restart:
+sudo bash ./install.sh --rollback
+# Repair unit/permissions/token copy using existing config + binary:
+sudo bash ./install.sh --repair
+# Update/reinstall to the pinned release (preserves config/state):
+sudo bash ./install.sh --update
+```
+
+Repeat interactive runs show status and offer update/reinstall, repair,
+rollback, diagnostics, uninstall or cancel. With `--yes`, `--non-interactive`
+or a non-TTY stdin there are no prompts: fresh installs pick Quick Monitor;
+existing installs choose update/reinstall; partial installs (missing binary or
+unit, failed service) choose repair.
+
+### Installer flags
+
+| Flag | Meaning |
+|---|---|
+| `--profile monitor\|api-only` | Quick Monitor generated config (default) or bootstrap browser setup (`api-only`; alias `bootstrap`) |
+| `--interface IFACE` | Interface override for generated config |
+| `--offline` | Never network; use `--binary`/`--archive`/sibling prebuilt artifact |
+| `--binary FILE` | Explicit local binary; ELF/arch/`--version`/SHA-256 checked, hash logged |
+| `--archive FILE`, `--manifest FILE`, `--release-key FILE` | Local signed archive verification with key override |
+| `--version [VERSION]` | No arg: print installer info, no install. With arg: pin target release (default 2.0.0; `AXION_VERSION` env also works) |
+| `--yes`, `--non-interactive`, `--dry-run` | Noninteractive consent (Quick Monitor defaults), no prompts, plan only |
+| `--destdir DIR`, `--prefix DIR` | Unprivileged staging root and custom install prefix |
+| `--config FILE`, `--force-config` | Supplied config; replace existing config (with backup) |
+| `--build`, `--no-build` | Build from source with cargo vs prebuilt only |
+| `--no-systemd`, `--no-enable`, `--start`, `--no-start` | Unit/service lifecycle policy |
+| `--update`, `--repair`, `--rollback` | Update/reinstall, repair, restore known-good snapshot |
+| `--status`, `--diagnostics` | Status card / redacted diagnostics |
+| `--uninstall [--purge]` | Remove binary/unit/man; purge also config/state/installer snapshots/user with confirmation |
+| `-h`, `--help` | Help |
+
+### Compatibility notes
+
+- Existing CLI flags (`start`, `status`, `rules`, `inspect`, `demo`, `config`,
+  `doctor`) and configs parse unchanged; `axion readiness` and the
+  `/api/v1/readiness` + `/api/v1/readiness/test` endpoints are new.
+  `axion doctor` now exits non-zero on failed checks; `axion inspect --jsonl`
+  streams finalized flow-instance records.
+- **Token minimum:** configuration validation now rejects `api.token` values
+  shorter than 12 characters (the setup wizard enforces the same minimum). If
+  an existing config or `AXION_API_TOKEN` uses a short token, generate a long
+  random token (for example `openssl rand -hex 32`), update the config/secret
+  manager, and restart Axion before or during the upgrade. The browser session
+  format is unchanged.
+- **Management-port bypass direction:** `firewall.bypass_tcp_ports` and the
+  nftables helper now exempt only the flow's server/destination management TCP
+  port (plus `firewall.bypass_cidrs`); client-chosen source ports 22/8787 no
+  longer bypass rules or NFQUEUE. Review custom rules that relied on a source
+  port exemption.
+- **Rule expiry:** rules support optional `expires_ms` (Unix ms); expired rules
+  are skipped and Decision Trace records "rule expired". This is optional and
+  backward compatible; it is suitable for time-limited ALLOW exceptions.
+- **First-boot setup:** tokenless `POST /api/v1/setup/apply` now requires a
+  direct loopback connection: loopback TCP peer, explicit loopback `Host`
+  header, and no reverse-proxy forwarding headers. Operators using `--profile
+  api-only` behind a local reverse proxy must complete setup directly on the
+  host/SSH tunnel instead.
+- Engine/console additions are backward compatible: findings gain structured
+  fields (`protocol`, `family`, `category`, `observed_layer`, `direction`,
+  `handshake_stage`, `evidence_strength`, per-finding `confidence`/`score`,
+  `reason_codes`, `limitation`, `time_first_seen_ms`, `auto_action_eligible`,
+  `evidence`); rule matching with `protocols`/`categories` is finding-scoped
+  while rules without selectors keep legacy flow-level max-confidence
+  semantics; new telemetry counters are additive (`finalized_dropped`,
+  `events_dropped`, `fragment_drops`, `flow_reuses` alongside existing
+  counters), and readiness/diagnostics add `host_memory` and advisory
+  `small_vps_profile`. `[[endpoint_policies]]` and
+  `/api/v1/endpoint-policies` are optional; endpoint policies never create
+  protocol findings or earn protocol-detection credit.
+- Existing configs with `capture.backend = "none"` remain API-only unless you
+  change them; Quick Monitor only generates `backend = "auto"` for new configs.
+  The setup wizard bug that inherited `backend = "none"` is fixed. Existing
+  `setup_wizard = true` configs still use the browser wizard until applied.
+- The installer regenerates `/etc/systemd/system/axion.service`; previous unit
+  contents (including any manual edits) are saved in the backup snapshot.
+  Prefer `systemctl edit axion` drop-ins for persistent local overrides. The
+  generated unit omits any `--mode monitor` override so `general.mode` survives
+  restart; if you manually configured a different `ExecStart`, review the unit
+  diff in the backup before restarting.
+- The bundled nftables helper changed defaults (all forwarded TCP/UDP by
+  default, both directions, destination management bypasses, conflict checks,
+  snapshots and optional timed arming). Its state root defaults to root-only
+  `/var/lib/axion-nft` (`AXION_STATE_DIR` override must be root-owned 0700
+  non-symlink; owner/snapshot/lock symlinks and ownership are validated, owner
+  hash must be non-empty, and `--status` never prints the confirmation token).
+  Before applying, run `--preview`, compare with your existing rules and keep a
+  verified out-of-band rescue session; `--rollback` restores the exact prior
+  snapshot.
+- `--no-start` installs files without starting/restarting; the status card
+  reports restart-pending/not-started honestly instead of claiming readiness.
+- Systemd, service-user permission checks, live API readiness/traffic probes
+  and auto-rollback require a real Linux host and are exercised on the VPS;
+  `scripts/test-installer.sh` covers standalone/offline staging, signature/digest
+  rejection, repeat runs, backups, rollback file restore and uninstall logic
+  unprivileged (including Git Bash staging on Windows).
+
 ## Upgrading to Axion 1.2
 
 Axion 1.2 adds an optional, read-only Pi-hole v6 integration, DNS-to-flow

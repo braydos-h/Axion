@@ -20,9 +20,12 @@
   import Modal from '../lib/Modal.svelte';
   import RuleEditor from '../lib/RuleEditor.svelte';
   import EmptyState from '../lib/EmptyState.svelte';
+  import TraceStepList from '../lib/TraceStepList.svelte';
   import type {
     Action,
     Catalog,
+    EndpointPolicy,
+    EndpointPolicyListResponse,
     MatchConfig,
     PolicyConfig,
     Rule,
@@ -30,8 +33,25 @@
     Rule as RuleType,
     TraceStep,
   } from '../lib/types';
-  import { actionTone, formatDateTime, percent, titleCase } from '../lib/format';
+  import {
+    actionTone,
+    formatBytes,
+    formatDateTime,
+    percent,
+    titleCase,
+  } from '../lib/format';
   import { reorderRules } from '../lib/rules';
+  import { decisionQuestion } from '../lib/findings';
+  import {
+    defaultEndpointPolicyForm,
+    endpointPolicyExpiryLabel,
+    endpointPolicyStateLabel,
+    endpointPolicyStateTone,
+    endpointPolicyToInput,
+    groupSimulation,
+    parseEndpointPolicyForm,
+    type EndpointPolicyFormValues,
+  } from '../lib/policies';
 
   interface SimItem {
     flow: {
@@ -72,6 +92,12 @@
     what_this_does_not_prove: string[];
   }
 
+  interface BackupInfo {
+    name: string;
+    size: number;
+    modified_ms: number;
+  }
+
   let server = $state<RulesPayload | null>(null);
   let catalog = $state<Catalog | null>(null);
   let draftRules = $state<Rule[]>([]);
@@ -89,6 +115,8 @@
   let simulating = $state(false);
   let editor = $state<{ rule: Rule; isNew: boolean } | null>(null);
   let confirmApply = $state(false);
+  let confirmRefresh = $state(false);
+  let applyError = $state<string | null>(null);
   let sim = $state<SimResult | null>(null);
   let simSource = $state<'recent_flows' | 'fixture' | 'pcap_job'>(
     router.route.query.job ? 'pcap_job' : 'recent_flows',
@@ -102,6 +130,25 @@
   let lintKey = $state('');
   let lastOutcome = $state<RulesPayload['outcome'] | null>(null);
 
+  let endpointPolicies = $state<EndpointPolicy[]>([]);
+  let endpointSemantics = $state('');
+  let endpointNowMs = $state(Date.now());
+  let endpointFetchedAt = $state(Date.now());
+  let clock = $state(Date.now());
+  let endpointLoading = $state(false);
+  let endpointError = $state<string | null>(null);
+  let endpointBusy = $state<string | null>(null);
+  let showEnroll = $state(false);
+  let epForm = $state<EndpointPolicyFormValues>(defaultEndpointPolicyForm());
+  let epErrors = $state<string[]>([]);
+  let epSubmitError = $state<string | null>(null);
+  let deleteEndpointId = $state<string | null>(null);
+
+  let backups = $state<BackupInfo[]>([]);
+  let backupsError = $state<string | null>(null);
+  let rollbackBusy = $state(false);
+  let rollbackCandidate = $state<BackupInfo | null>(null);
+
   function cleanRule(rule: Rule): Rule {
     return {
       name: rule.name,
@@ -110,6 +157,7 @@
       priority: rule.priority,
       action: rule.action,
       log: rule.log,
+      expires_ms: rule.expires_ms ?? null,
       match: {
         src_cidrs: [...(rule.match?.src_cidrs ?? [])],
         dst_cidrs: [...(rule.match?.dst_cidrs ?? [])],
@@ -144,8 +192,15 @@
 
   const draftKey = $derived(serializeDraft());
   const dirty = $derived(server !== null && draftKey !== baseline);
-  const simStale = $derived(sim !== null && simKey !== draftKey);
+  const simSourceKey = $derived(JSON.stringify({ source: simSource, sample: simSource === 'fixture' ? simSample : null, job: simSource === 'pcap_job' ? simJob.trim() : null }));
+  const simFullKey = $derived(`${draftKey}|${simSourceKey}`);
+  const simStale = $derived(sim !== null && simKey !== simFullKey);
   const lintStale = $derived(lintWarnings.length > 0 && lintKey !== draftKey);
+  const preview = $derived(sim ? groupSimulation(sim.items) : null);
+  const serverNowMs = $derived(clock + (endpointNowMs - endpointFetchedAt));
+  const latestBackup = $derived(
+    [...backups].sort((a, b) => b.modified_ms - a.modified_ms)[0] ?? null,
+  );
 
   function applyServer(payload: RulesPayload) {
     server = payload;
@@ -158,6 +213,14 @@
     monitor = Number(payload.thresholds.monitor_confidence.toFixed(4));
     detectionEnabled = payload.thresholds.detection_enabled;
     baseline = serializeDraft();
+  }
+
+  function errorText(err: unknown, fallback: string): string {
+    const apiErr = err as { message?: string; details?: { issues?: { field?: string; message?: string }[] } };
+    if (Array.isArray(apiErr.details?.issues) && apiErr.details.issues.length) {
+      return apiErr.details.issues.map((issue) => `${issue.field ?? 'field'}: ${issue.message ?? 'invalid'}`).join(' · ');
+    }
+    return err instanceof Error ? err.message : fallback;
   }
 
   async function load(silent = false) {
@@ -177,7 +240,65 @@
     }
   }
 
-  onMount(() => void load());
+  async function loadEndpointPolicies(silent = false) {
+    if (!silent) endpointLoading = true;
+    try {
+      const response = await apiFetch<EndpointPolicyListResponse>('/api/v1/endpoint-policies');
+      endpointPolicies = response.policies ?? [];
+      endpointNowMs = response.now_ms ?? Date.now();
+      endpointFetchedAt = Date.now();
+      endpointSemantics = response.semantics ?? '';
+      endpointError = null;
+    } catch (err) {
+      endpointError = err instanceof Error ? err.message : 'Unable to load endpoint policies';
+    } finally {
+      endpointLoading = false;
+    }
+  }
+
+  async function loadBackups() {
+    try {
+      const response = await apiFetch<{ backups: BackupInfo[] }>('/api/v1/config/backups');
+      backups = response.backups ?? [];
+      backupsError = null;
+    } catch (err) {
+      backups = [];
+      backupsError = err instanceof Error ? err.message : 'Unable to load configuration backups';
+    }
+  }
+
+  function reloadAll() {
+    confirmRefresh = false;
+    void load();
+    void loadEndpointPolicies();
+    void loadBackups();
+  }
+
+  function requestRefresh() {
+    if (dirty) {
+      confirmRefresh = true;
+      return;
+    }
+    reloadAll();
+  }
+
+  onMount(() => {
+    void load();
+    void loadEndpointPolicies();
+    void loadBackups();
+    const timer = window.setInterval(() => (clock = Date.now()), 15000);
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (dirty) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('beforeunload', beforeUnload);
+    };
+  });
 
   function resetDraft() {
     if (server) applyServer(server);
@@ -298,6 +419,19 @@
     };
   }
 
+  function simSourceLabel(source: string): string {
+    switch (source) {
+      case 'fixture':
+        return 'fixture (synthetic sample capture)';
+      case 'pcap_job':
+        return 'PCAP Lab job';
+      case 'recent_flows':
+        return 'recent observed flows';
+      default:
+        return source;
+    }
+  }
+
   async function simulate() {
     simulating = true;
     sim = null;
@@ -318,17 +452,11 @@
         }),
       });
       sim = result;
-      simKey = draftKey;
+      simKey = simFullKey;
       lintWarnings = result.lint;
       lintKey = draftKey;
     } catch (err) {
-      const apiErr = err as { message?: string; details?: { issues?: unknown[] } };
-      const details = apiErr.details?.issues;
-      if (Array.isArray(details) && details.length) {
-        toasts.error(details.map((issue: any) => `${issue.field}: ${issue.message}`).join(' · '));
-      } else {
-        toasts.error(err instanceof Error ? err.message : 'Simulation failed');
-      }
+      toasts.error(errorText(err, 'Simulation failed'));
     } finally {
       simulating = false;
     }
@@ -351,6 +479,7 @@
   async function applyDraft() {
     if (!server) return;
     saving = true;
+    applyError = null;
     try {
       const result = await apiFetch<RulesPayload>('/api/v1/rules', {
         method: 'PUT',
@@ -367,16 +496,91 @@
       applyServer(result);
       confirmApply = false;
       sim = null;
+      await loadBackups();
       toasts.ok(`Policy applied atomically at version ${result.version}`);
     } catch (err) {
-      const apiErr = err as { message?: string; details?: { issues?: unknown[]; current_version?: number } };
-      if (Array.isArray(apiErr.details?.issues)) {
-        toasts.error(apiErr.details.issues.map((issue: any) => `${issue.field}: ${issue.message}`).join(' · '));
-      } else {
-        toasts.error(err instanceof Error ? err.message : 'Could not apply policy');
-      }
+      applyError = errorText(err, 'Could not apply policy');
+      toasts.error(applyError);
     } finally {
       saving = false;
+    }
+  }
+
+  async function enrollEndpointPolicy() {
+    if (endpointBusy) return;
+    epSubmitError = null;
+    const parsed = parseEndpointPolicyForm(epForm, serverNowMs);
+    epErrors = parsed.errors;
+    if (!parsed.policy) return;
+    endpointBusy = 'enroll';
+    try {
+      await apiFetch('/api/v1/endpoint-policies', {
+        method: 'POST',
+        body: JSON.stringify(parsed.policy),
+      });
+      toasts.ok(`Endpoint policy ${parsed.policy.id} enrolled — no protocol-detection credit`);
+      epForm = defaultEndpointPolicyForm();
+      epErrors = [];
+      showEnroll = false;
+      await Promise.all([loadEndpointPolicies(true), loadBackups()]);
+    } catch (err) {
+      epSubmitError = errorText(err, 'Could not enroll endpoint policy');
+    } finally {
+      endpointBusy = null;
+    }
+  }
+
+  async function toggleEndpointPolicy(policy: EndpointPolicy) {
+    if (endpointBusy) return;
+    endpointBusy = `toggle:${policy.id}`;
+    try {
+      const input = endpointPolicyToInput({ ...policy, enabled: !policy.enabled });
+      await apiFetch(`/api/v1/endpoint-policies/${encodeURIComponent(policy.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      });
+      toasts.ok(`Endpoint policy ${policy.id} ${input.enabled ? 'enabled' : 'disabled'}`);
+      await Promise.all([loadEndpointPolicies(true), loadBackups()]);
+    } catch (err) {
+      toasts.error(errorText(err, 'Could not update endpoint policy'));
+    } finally {
+      endpointBusy = null;
+    }
+  }
+
+  async function deleteEndpointPolicy() {
+    if (!deleteEndpointId || endpointBusy) return;
+    const id = deleteEndpointId;
+    deleteEndpointId = null;
+    endpointBusy = `delete:${id}`;
+    try {
+      await apiFetch(`/api/v1/endpoint-policies/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      toasts.ok(`Endpoint policy ${id} removed (rollback)`);
+      await Promise.all([loadEndpointPolicies(true), loadBackups()]);
+    } catch (err) {
+      toasts.error(errorText(err, 'Could not remove endpoint policy'));
+    } finally {
+      endpointBusy = null;
+    }
+  }
+
+  async function restoreLastBackup() {
+    if (!rollbackCandidate || rollbackBusy) return;
+    const name = rollbackCandidate.name;
+    rollbackBusy = true;
+    try {
+      const outcome = await apiFetch<{ version: number; restart_required: string[]; backup: string | null }>(
+        `/api/v1/config/backups/${encodeURIComponent(name)}/restore`,
+        { method: 'POST' },
+      );
+      lastOutcome = { version: outcome.version, restart_required: outcome.restart_required, backup: outcome.backup };
+      rollbackCandidate = null;
+      toasts.ok(`Restored configuration backup ${name}`);
+      await Promise.all([load(true), loadEndpointPolicies(true), loadBackups()]);
+    } catch (err) {
+      toasts.error(errorText(err, 'Restore failed'));
+    } finally {
+      rollbackBusy = false;
     }
   }
 
@@ -391,16 +595,20 @@
     return counts;
   });
   const blockedRules = $derived(draftRules.filter((rule) => rule.action === 'drop' || rule.action === 'reject').length);
+  const findingScopeNote = $derived(
+    catalog?.match_semantics?.finding_scoped ??
+      'When protocols or categories are set, one finding must satisfy the protocol selector, category selector and min/max confidence together.',
+  );
 </script>
 
 <div class="page-header">
   <div>
     <h2>Policies</h2>
-    <p>Build rules, simulate the draft against observed traffic or a fixture, then apply atomically. Invalid drafts are rejected and the live policy stays in place.</p>
+    <p>Build rules, simulate the draft against observed traffic or a fixture, inspect grouped collateral impact, then apply atomically. Endpoint policies are separate destination denies.</p>
   </div>
   <div class="page-actions">
     {#if server}<span class="badge plain">policy v{server.version}</span>{/if}
-    <button class="btn" onclick={() => void load()}><RefreshCw size={14} /> Refresh</button>
+    <button class="btn" onclick={requestRefresh}><RefreshCw size={14} /> Refresh</button>
     <button class="btn ghost" onclick={() => router.navigate('system', { tab: 'config' })}><ArrowUpRight size={14} /> Raw config</button>
   </div>
 </div>
@@ -422,7 +630,7 @@
   <div class="panel"><div class="panel-body stack"><div class="skeleton" style="height: 34px"></div><div class="skeleton" style="height: 220px"></div></div></div>
 {:else if server}
   <section class="panel">
-    <div class="panel-head">
+    <div class="panel-head wrap-head">
       <div class="row wrap">
         <h3>Draft</h3>
         {#if dirty}<span class="badge warn"><span class="dirty-dot"></span> Unsaved changes</span>{:else}<span class="badge ok"><Check size={11} /> Matches active policy</span>{/if}
@@ -434,11 +642,24 @@
         <button class="btn small" onclick={() => void simulate()} disabled={simulating} title="Evaluate the draft in isolation without writing anything">
           {#if simulating}<span class="spinner"></span>{:else}<FlaskConical size={13} />{/if} Simulate
         </button>
+        <button
+          class="btn small outline"
+          type="button"
+          onclick={() => { if (latestBackup) rollbackCandidate = latestBackup; }}
+          disabled={!latestBackup || rollbackBusy || !session.canManage}
+          title={latestBackup ? `Restore latest backup ${latestBackup.name} (${formatDateTime(latestBackup.modified_ms)})` : backupsError ?? 'No configuration backups available yet'}
+        >
+          <RotateCcw size={13} /> Rollback backup
+        </button>
+        <a class="btn small ghost" href="#/system?tab=backups">All backups</a>
         <button class="btn primary small" onclick={() => (confirmApply = true)} disabled={!dirty || saving || !session.canManage}>
           <Zap size={13} /> Apply draft
         </button>
       </div>
     </div>
+    {#if backupsError}
+      <div class="panel-body" style="padding-bottom: 0"><div class="notice warn small"><TriangleAlert size={14} /><span>Backups unavailable: {backupsError}</span></div></div>
+    {/if}
   </section>
 
   <div class="grid side-main mt-16">
@@ -452,6 +673,7 @@
             <option value="monitor">monitor</option>
             <option value="log">log</option>
             <option value="drop">drop</option>
+            <option value="reject">reject</option>
           </select>
         </div>
         <label class="checkbox">
@@ -481,7 +703,7 @@
           <input type="checkbox" bind:checked={detectionEnabled} />
           Detection heuristics and built-in thresholds enabled
         </label>
-        <p class="hint">Only direct decoded proxy evidence can auto-block at the auto-block threshold. Transport and obfuscation heuristics never auto-block on their own.</p>
+        <p class="hint">Only direct decoded proxy evidence can auto-block at the auto-block threshold. Transport and obfuscation heuristics never auto-block on their own. {findingScopeNote}</p>
       </div>
     </section>
 
@@ -513,6 +735,16 @@
                       {#if !rule.enabled}<span class="badge">disabled</span>{/if}
                     </div>
                     {#if rule.description}<div class="muted small mt-4">{rule.description}</div>{/if}
+                    {#if rule.expires_ms}
+                      <div class="small mt-4">
+                        {#if rule.expires_ms <= serverNowMs}
+                          <span class="badge warn">expired</span>
+                        {:else}
+                          <span class="badge info">time-limited</span>
+                        {/if}
+                        <span class="muted">until {formatDateTime(rule.expires_ms)}</span>
+                      </div>
+                    {/if}
                     <div class="mt-8">
                       {#if matchSummary(rule).length === 0}
                         <span class="pill heuristic">matches all traffic</span>
@@ -544,6 +776,210 @@
     </section>
   </div>
 
+  <section class="panel mt-16" aria-labelledby="endpoint-policies-title">
+    <div class="panel-head wrap-head">
+      <div>
+        <h3 id="endpoint-policies-title">Endpoint policies</h3>
+        <div class="sub">Explicit operator-supplied destination deny with scope, owner, source and optional expiry. Enroll or roll back immediately.</div>
+      </div>
+      <div class="row wrap">
+        {#if endpointLoading}<span class="spinner"></span>{/if}
+        <button class="btn small ghost" type="button" onclick={() => void loadEndpointPolicies()} disabled={endpointLoading}>
+          <RefreshCw size={13} /> Refresh
+        </button>
+        <button
+          class="btn primary small"
+          type="button"
+          onclick={() => { showEnroll = !showEnroll; epErrors = []; epSubmitError = null; }}
+          disabled={!session.canManage}
+        >
+          <Plus size={13} /> {showEnroll ? 'Close form' : 'Enroll endpoint policy'}
+        </button>
+      </div>
+    </div>
+    <div class="panel-body stack">
+      <div class="notice info small">
+        <ShieldAlert size={14} />
+        <span><strong>No protocol-detection credit:</strong> endpoint policies kill/deny traffic by destination CIDR/port, scoped by source, owner, scope and optional expiry. They appear in Decision Trace as <span class="mono">endpoint:&lt;id&gt;</span> with source <span class="mono">endpoint_policy</span> and never create protocol findings. {endpointSemantics}</span>
+      </div>
+      <p class="hint">
+        Time-limited exceptions: rule exceptions do not carry an expiry in this version. Use an endpoint policy with <span class="code-inline">expires_ms</span> for time-bound denies, or a scoped allow rule you remove manually. Enrolling or rolling back writes configuration immediately (not part of the rule draft) and is recorded in the audit trail.
+      </p>
+      {#if !session.canManage}
+        <div class="notice info small"><TriangleAlert size={14} /><span>Endpoint policy enrollment and rollback require an authenticated management session.</span></div>
+      {/if}
+      {#if endpointError}
+        <div class="notice danger small"><TriangleAlert size={14} /><span class="grow">{endpointError}</span><button class="btn small" onclick={() => void loadEndpointPolicies()}>Retry</button></div>
+      {/if}
+
+      {#if showEnroll}
+        <form class="card stack" onsubmit={(event) => { event.preventDefault(); void enrollEndpointPolicy(); }} aria-label="Enroll endpoint policy">
+          {#if epErrors.length > 0}
+            <div class="notice danger" role="alert">
+              <TriangleAlert size={15} />
+              <div><strong>Check the form:</strong><ul class="stack tight mt-4">{#each epErrors as issue}<li>{issue}</li>{/each}</ul></div>
+            </div>
+          {/if}
+          {#if epSubmitError}
+            <div class="notice danger" role="alert"><TriangleAlert size={15} /><span>{epSubmitError}</span></div>
+          {/if}
+          <div class="form-grid">
+            <div class="field">
+              <label for="ep-id">Policy ID</label>
+              <input id="ep-id" class="input mono" bind:value={epForm.id} placeholder="lab-endpoint-1" spellcheck="false" />
+              <span class="hint">1-64 ASCII letters, digits, '-', '_' or '.'. Shown as endpoint:&lt;id&gt; in traces.</span>
+            </div>
+            <div class="field">
+              <label for="ep-description">Description</label>
+              <input id="ep-description" class="input" bind:value={epForm.description} placeholder="Deny verified isolated lab endpoint" />
+            </div>
+            <div class="field">
+              <label for="ep-action">Action</label>
+              <select id="ep-action" class="select" bind:value={epForm.action}>
+                <option value="drop">drop — deny packets</option>
+                <option value="reject">reject — enforced as DROP by NFQUEUE</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ep-owner">Owner</label>
+              <input id="ep-owner" class="input" bind:value={epForm.owner} placeholder="lab-owner" />
+            </div>
+            <div class="field span-2">
+              <label for="ep-dst-cidrs">Destination CIDRs</label>
+              <input id="ep-dst-cidrs" class="input mono" bind:value={epForm.dstCidrs} placeholder="203.0.113.10/32, 2001:db8::1/128" spellcheck="false" />
+              <span class="hint">Exact endpoints or ranges. Bare IPs are normalised to /32 or /128. At least one destination CIDR is required.</span>
+            </div>
+            <div class="field">
+              <label for="ep-dst-ports">Destination ports <span class="faint">(optional)</span></label>
+              <input id="ep-dst-ports" class="input mono" bind:value={epForm.dstPorts} placeholder="443, 8443 (empty = all ports)" spellcheck="false" />
+            </div>
+            <div class="field">
+              <label for="ep-src-cidrs">Source scope CIDRs <span class="faint">(optional)</span></label>
+              <input id="ep-src-cidrs" class="input mono" bind:value={epForm.srcCidrs} placeholder="10.0.0.0/8 (empty = any client)" spellcheck="false" />
+            </div>
+            <div class="field">
+              <label for="ep-source">Source</label>
+              <input id="ep-source" class="input mono" bind:value={epForm.source} placeholder="operator" />
+            </div>
+            <div class="field">
+              <label for="ep-scope">Scope</label>
+              <input id="ep-scope" class="input mono" bind:value={epForm.scope} placeholder="dedicated-endpoint" />
+            </div>
+            <div class="field span-2">
+              <label for="ep-reason">Reason</label>
+              <input id="ep-reason" class="input" bind:value={epForm.reason} placeholder="Why this endpoint is denied and for how long" />
+            </div>
+            <div class="field span-2">
+              <div class="row wrap" style="gap: 12px">
+                <label class="checkbox">
+                  <input type="checkbox" bind:checked={epForm.expiryEnabled} />
+                  Time-limited (expires from now)
+                </label>
+                {#if epForm.expiryEnabled}
+                  <input
+                    class="input"
+                    type="number"
+                    min="1"
+                    step="1"
+                    style="width: 110px"
+                    bind:value={epForm.expiryAmount}
+                    aria-label="Expiry duration"
+                  />
+                  <select class="select" style="width: 130px" bind:value={epForm.expiryUnit} aria-label="Expiry unit">
+                    <option value="seconds">seconds</option>
+                    <option value="minutes">minutes</option>
+                  </select>
+                {/if}
+              </div>
+              <span class="hint">
+                {#if epForm.expiryEnabled}
+                  Computed from the server clock as <span class="code-inline">expires_ms</span>; expired policies stop applying and show as Expired until rolled back.
+                {:else}
+                  No expiry (<span class="code-inline">expires_ms = null</span>). Prefer a time limit for lab exceptions.
+                {/if}
+              </span>
+            </div>
+          </div>
+          <div class="row wrap between">
+            <button class="btn" type="button" onclick={() => { showEnroll = false; epErrors = []; epSubmitError = null; }} disabled={endpointBusy === 'enroll'}>Cancel</button>
+            <button class="btn primary" type="submit" disabled={endpointBusy === 'enroll' || !session.canManage}>
+              {#if endpointBusy === 'enroll'}<span class="spinner"></span>{/if}
+              {endpointBusy === 'enroll' ? 'Enrolling…' : 'Enroll endpoint policy'}
+            </button>
+          </div>
+        </form>
+      {/if}
+
+      {#if endpointPolicies.length === 0}
+        <EmptyState
+          title="No endpoint policies"
+          message="Enroll a verified dedicated endpoint to deny it by destination, with owner, scope and optional expiry. Remove it any time with Rollback."
+        />
+      {:else}
+        <div class="table-wrap" style="border: 1px solid var(--line); border-radius: 8px">
+          <table class="data">
+            <thead>
+              <tr><th>Policy</th><th>Action &amp; state</th><th>Destination</th><th>Source scope</th><th>Expiry</th><th>Provenance</th><th class="right">Actions</th></tr>
+            </thead>
+            <tbody>
+              {#each endpointPolicies as policy (policy.id)}
+                <tr>
+                  <td>
+                    <div class="strong mono">{policy.id}</div>
+                    {#if policy.description}<div class="small muted">{policy.description}</div>{/if}
+                    {#if policy.reason}<div class="small">{policy.reason}</div>{/if}
+                  </td>
+                  <td>
+                    <span class="pill {policy.action}">{policy.action}</span>
+                    <div class="mt-4"><span class="badge {endpointPolicyStateTone(policy.state)}">{endpointPolicyStateLabel(policy.state)}</span></div>
+                  </td>
+                  <td class="mono small wrap-any">
+                    {policy.dst_cidrs.join(', ')}
+                    <div class="muted">ports: {policy.dst_ports.length > 0 ? policy.dst_ports.join(', ') : 'all'}</div>
+                  </td>
+                  <td class="mono small wrap-any">{policy.src_cidrs.length > 0 ? policy.src_cidrs.join(', ') : 'any client'}</td>
+                  <td>
+                    <div class="small strong">{endpointPolicyExpiryLabel(policy.expires_ms, serverNowMs)}</div>
+                    {#if policy.expires_ms !== null}
+                      <div class="mono small muted">{formatDateTime(policy.expires_ms)}</div>
+                    {/if}
+                  </td>
+                  <td class="small">
+                    owner <span class="mono">{policy.owner}</span> · scope <span class="mono">{policy.scope}</span><br />
+                    source <span class="mono">{policy.source}</span>
+                    <div class="muted">created {formatDateTime(policy.created_ms)}</div>
+                  </td>
+                  <td>
+                    <div class="row wrap rule-actions" style="justify-content: flex-end">
+                      <button
+                        class="btn small ghost"
+                        type="button"
+                        onclick={() => void toggleEndpointPolicy(policy)}
+                        disabled={!session.canManage || !!endpointBusy}
+                        title={policy.enabled ? 'Disable policy without deleting it' : 'Re-enable policy'}
+                      >
+                        {endpointBusy === `toggle:${policy.id}` ? 'Saving…' : policy.enabled ? 'Disable' : 'Enable'}
+                      </button>
+                      <button
+                        class="btn small danger"
+                        type="button"
+                        onclick={() => (deleteEndpointId = policy.id)}
+                        disabled={!session.canManage || !!endpointBusy}
+                        title="Remove endpoint policy and roll back the deny"
+                      >
+                        <RotateCcw size={12} /> Rollback
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+    </div>
+  </section>
+
   {#if lintWarnings.length > 0}
     <section class="panel mt-16">
       <div class="panel-head">
@@ -565,10 +1001,10 @@
   {/if}
 
   <section class="panel mt-16">
-    <div class="panel-head">
+    <div class="panel-head wrap-head">
       <div>
-        <h3>Stimulate before applying</h3>
-        <div class="sub">Run the draft over retained flows, an embedded fixture or a completed PCAP Lab job. Nothing is written.</div>
+        <h3>Simulate before applying</h3>
+        <div class="sub">Run the draft over retained flows, an embedded fixture or a completed PCAP Lab job. Nothing is written; grouped impact and collateral warnings appear first.</div>
       </div>
       <button class="btn primary small" onclick={() => void simulate()} disabled={simulating}>
         {#if simulating}<span class="spinner"></span>{/if} Run simulation
@@ -580,7 +1016,7 @@
           <label for="sim-source">Traffic source</label>
           <select id="sim-source" class="select" bind:value={simSource}>
             <option value="recent_flows">Recent observed flows</option>
-            <option value="fixture">Embedded sample capture</option>
+            <option value="fixture">Embedded sample capture (synthetic)</option>
             <option value="pcap_job">PCAP Lab job</option>
           </select>
         </div>
@@ -622,9 +1058,73 @@
           {#if sim.truncated}<span> · showing the first 200</span>{/if}
           {#if sim.changed > 0}<span> · nothing has been applied yet</span>{/if}
         </div>
-        <div class="row between mt-12">
+        {#if preview && preview.collateralCount > 0}
+          <div class="notice danger mt-12" role="alert">
+            <TriangleAlert size={15} />
+            <div class="grow">
+              <strong>Likely collateral damage:</strong> {preview.collateralCount} currently non-blocking flow(s)
+              ({preview.allowedToBlockingCount} currently allowed) would become drop/reject under this draft.
+              Review the affected services and flows before applying.
+            </div>
+          </div>
+        {/if}
+        {#if preview && preview.affectedCount > 0}
+          <div class="sim-groups mt-12">
+            <div class="card">
+              <div class="kpi-label">By action change</div>
+              {#if preview.actionChanges.length === 0}
+                <p class="small muted mt-8">No action changes.</p>
+              {:else}
+                <div class="stack tight mt-8">
+                  {#each preview.actionChanges as group (group.key)}
+                    <div class="group-row">
+                      <span class="pill {group.blocking ? 'drop' : 'allow'}">{group.label}</span>
+                      <span class="small mono">{group.count} flow{group.count === 1 ? '' : 's'}</span>
+                      {#if group.collateral}<span class="badge danger">collateral</span>{/if}
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+            <div class="card">
+              <div class="kpi-label">By rule change</div>
+              {#if preview.ruleChanges.length === 0}
+                <p class="small muted mt-8">No rule changes.</p>
+              {:else}
+                <div class="stack tight mt-8">
+                  {#each preview.ruleChanges.slice(0, 8) as group (group.key)}
+                    <div class="group-row">
+                      <span class="mono small">{group.label}</span>
+                      <span class="small mono">{group.count} flow{group.count === 1 ? '' : 's'}</span>
+                      {#if group.collateral}<span class="badge danger">collateral</span>{/if}
+                    </div>
+                  {/each}
+                  {#if preview.ruleChanges.length > 8}<span class="small muted">+{preview.ruleChanges.length - 8} more rule changes</span>{/if}
+                </div>
+              {/if}
+            </div>
+            <div class="card">
+              <div class="kpi-label">By service</div>
+              {#if preview.services.length === 0}
+                <p class="small muted mt-8">No affected services.</p>
+              {:else}
+                <div class="stack tight mt-8">
+                  {#each preview.services.slice(0, 8) as group (group.key)}
+                    <div class="group-row">
+                      <span class="mono small wrap-any">{group.label}</span>
+                      <span class="small mono">{group.count} flow{group.count === 1 ? '' : 's'}</span>
+                      {#if group.collateral}<span class="badge danger">collateral</span>{/if}
+                    </div>
+                  {/each}
+                  {#if preview.services.length > 8}<span class="small muted">+{preview.services.length - 8} more services</span>{/if}
+                </div>
+              {/if}
+            </div>
+          </div>
+        {/if}
+        <div class="row between mt-12 wrap">
           <label class="checkbox"><input type="checkbox" bind:checked={simOnlyChanged} /> Show only changed verdicts or rules</label>
-          <span class="muted small">Source: {sim.source}</span>
+          <span class="muted small">Source: {simSourceLabel(sim.source)}</span>
         </div>
         {#if visibleSimItems.length === 0}
           <div class="empty-state" style="padding: 22px">
@@ -636,7 +1136,14 @@
               <thead><tr><th>Flow</th><th>Signals</th><th>Active policy</th><th>Draft policy</th><th>Changed</th></tr></thead>
               <tbody>
                 {#each visibleSimItems.slice(0, 60) as item (item.flow.id + '-' + item.candidate.matched_rule)}
-                  <tr class="clickable" onclick={() => (selectedSim = item)}>
+                  <tr
+                    class="clickable"
+                    tabindex="0"
+                    role="button"
+                    aria-label={`Open simulation detail for flow ${item.flow.id}`}
+                    onclick={() => (selectedSim = item)}
+                    onkeydown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectedSim = item; } }}
+                  >
                     <td><div class="mono small">{item.flow.client} → {item.flow.server}</div><div class="muted small">#{item.flow.id} · {item.flow.protocol}</div></td>
                     <td>
                       {#each item.flow.protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}
@@ -644,12 +1151,24 @@
                     </td>
                     <td><span class="pill {item.current.action}">{item.current.action}</span><div class="mono small muted">{item.current.matched_rule ?? 'default'}</div></td>
                     <td><span class="pill {item.candidate.action}">{item.candidate.action}</span><div class="mono small muted">{item.candidate.matched_rule ?? 'default'}</div></td>
-                    <td>{#if item.changed}<span class="badge warn">action</span>{/if}{#if item.rule_changed && !item.changed}<span class="badge info">rule</span>{/if}{#if !item.changed && !item.rule_changed}<span class="muted">—</span>{/if}</td>
+                    <td>
+                      {#if item.changed}<span class="badge warn">action</span>{/if}
+                      {#if item.rule_changed && !item.changed}<span class="badge info">rule</span>{/if}
+                      {#if item.changed && item.candidate.action === 'drop' || item.changed && item.candidate.action === 'reject'}
+                        {#if item.current.action !== 'drop' && item.current.action !== 'reject'}<span class="badge danger" style="margin-left: 4px">collateral</span>{/if}
+                      {/if}
+                      {#if !item.changed && !item.rule_changed}<span class="muted">—</span>{/if}
+                    </td>
                   </tr>
                 {/each}
               </tbody>
             </table>
           </div>
+          {#if visibleSimItems.length > 60}
+            <div class="notice info small mt-8" role="status">
+              <span>Showing the first 60 of {visibleSimItems.length} affected flows. Grouped impact above covers all {visibleSimItems.length}; narrow the draft or source to inspect specific flows.</span>
+            </div>
+          {/if}
         {/if}
         <details class="mt-12">
           <summary class="muted small" style="cursor: pointer">What this does not prove</summary>
@@ -658,10 +1177,22 @@
           </ul>
         </details>
       {:else}
-        <p class="muted small mt-16">Choose a source and run a simulation. The draft is evaluated in isolation with the same compiled rule engine used for live traffic.</p>
+        <p class="muted small mt-16">Choose a source and run a simulation. The draft is evaluated in isolation with the same compiled rule engine used for live traffic, then grouped by action change, rule change and service.</p>
       {/if}
     </div>
   </section>
+{/if}
+
+{#if confirmRefresh}
+  <Modal title="Discard unsaved draft changes?" onclose={() => (confirmRefresh = false)}>
+    <div class="stack">
+      <p>The policy draft has unsaved edits. Refreshing reloads the active policy from the server and discards those edits.</p>
+      <div class="row between">
+        <button class="btn" type="button" onclick={() => (confirmRefresh = false)}>Keep editing</button>
+        <button class="btn danger" type="button" onclick={reloadAll}>Discard and refresh</button>
+      </div>
+    </div>
+  </Modal>
 {/if}
 
 {#if editor}
@@ -669,7 +1200,7 @@
 {/if}
 
 {#if selectedSim}
-  <Modal title="Simulation detail" onclose={() => (selectedSim = null)} width="wide">
+  <Modal title={`Simulation detail · ${decisionQuestion(selectedSim.candidate.action)}`} onclose={() => (selectedSim = null)} width="wide">
     <div class="row wrap between">
       <div class="mono small">{selectedSim.flow.client} → {selectedSim.flow.server}</div>
       <div class="row">
@@ -679,13 +1210,7 @@
     </div>
     <p class="muted small mt-8">Draft: {selectedSim.candidate.reason}</p>
     <div class="section-title">Draft trace</div>
-    {#each selectedSim.candidate_trace as step, index (step.rule + index)}
-      <div class="trace-step {step.matched ? 'matched' : 'skipped'}">
-        <span class="step-index">{index + 1}</span>
-        <div><div class="step-rule">{step.rule}</div><div class="step-reason">{step.reason} · priority {step.priority}</div></div>
-        <span class="pill {step.action}">{step.action}{step.matched ? ' · matched' : ''}</span>
-      </div>
-    {/each}
+    <TraceStepList steps={selectedSim.candidate_trace} />
   </Modal>
 {/if}
 
@@ -702,8 +1227,16 @@
           <dt>Thresholds</dt><dd>auto-block {autoBlock} · monitor {monitor}</dd>
         </dl>
       </div>
+      {#if !sim || simStale}
+        <div class="notice warn"><TriangleAlert size={14} /><span>This draft has not been simulated (or changed since the last simulation). Run Simulate to preview grouped impact before applying.</span></div>
+      {:else if preview && preview.collateralCount > 0}
+        <div class="notice danger"><TriangleAlert size={14} /><span><strong>Likely collateral damage:</strong> {preview.collateralCount} currently non-blocking flow(s) ({preview.allowedToBlockingCount} allowed) would become drop/reject under this draft in the simulated window.</span></div>
+      {/if}
       {#if server && blockedRules > 0}
         <div class="notice warn"><TriangleAlert size={14} /><span>This draft contains {blockedRules} blocking rule(s). If enforcement is active and not dry-run, matching traffic will be dropped as soon as the policy swaps.</span></div>
+      {/if}
+      {#if applyError}
+        <div class="notice danger" role="alert"><TriangleAlert size={14} /><span>{applyError}</span></div>
       {/if}
       <div class="row between">
         <button class="btn" onclick={() => (confirmApply = false)} disabled={saving}>Cancel</button>
@@ -714,3 +1247,62 @@
     </div>
   </Modal>
 {/if}
+
+{#if deleteEndpointId}
+  <Modal title="Rollback endpoint policy?" onclose={() => (deleteEndpointId = null)}>
+    <div class="stack">
+      <p>Remove <span class="mono">{deleteEndpointId}</span> from the configuration? This rolls back the destination deny immediately; the write is validated and audited. Protocol rules are unaffected.</p>
+      <div class="row between">
+        <button class="btn" type="button" onclick={() => (deleteEndpointId = null)} disabled={!!endpointBusy}>Cancel</button>
+        <button class="btn danger" type="button" onclick={() => void deleteEndpointPolicy()} disabled={!!endpointBusy}>
+          {#if endpointBusy?.startsWith('delete:')}<span class="spinner"></span>{/if}
+          Remove and roll back
+        </button>
+      </div>
+    </div>
+  </Modal>
+{/if}
+
+{#if rollbackCandidate}
+  <Modal title="Rollback to last configuration backup?" onclose={() => (rollbackBusy ? undefined : (rollbackCandidate = null))}>
+    <div class="stack">
+      <p>
+        Restore <span class="mono">{rollbackCandidate.name}</span>
+        ({formatBytes(rollbackCandidate.size)}, {formatDateTime(rollbackCandidate.modified_ms)})?
+        The current configuration is backed up first and the restored file is validated before it is applied.
+      </p>
+      <div class="notice warn small">
+        <TriangleAlert size={14} />
+        <span>This restores the whole config file — rules, thresholds, API token state and endpoint policies together. Use System → Backups to pick an older backup.</span>
+      </div>
+      <div class="row between">
+        <button class="btn" type="button" onclick={() => (rollbackCandidate = null)} disabled={rollbackBusy}>Cancel</button>
+        <button class="btn primary" type="button" onclick={() => void restoreLastBackup()} disabled={rollbackBusy}>
+          {#if rollbackBusy}<span class="spinner"></span>{/if}
+          Restore backup
+        </button>
+      </div>
+    </div>
+  </Modal>
+{/if}
+
+<style>
+  .wrap-head {
+    flex-wrap: wrap;
+  }
+  .sim-groups {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .group-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .mt-4 { margin-top: 4px; }
+  @media (max-width: 1180px) {
+    .sim-groups { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>

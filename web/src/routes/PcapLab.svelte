@@ -39,6 +39,18 @@
   let detail = $state<PcapJobDetail | null>(null);
   let detailLoading = $state(false);
   let tab = $state<'flows' | 'events'>('flows');
+
+  function onTabKey(event: KeyboardEvent) {
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      tab = tab === 'flows' ? 'events' : 'flows';
+      document.getElementById(`pcap-tab-${tab}`)?.focus();
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      tab = tab === 'events' ? 'flows' : 'events';
+      document.getElementById(`pcap-tab-${tab}`)?.focus();
+    }
+  }
   let selectedFlow = $state<Flow | null>(null);
   let selectedEvent = $state<DetectionEvent | null>(null);
   let uploading = $state(false);
@@ -147,6 +159,10 @@
   async function onDrop(event: DragEvent) {
     event.preventDefault();
     dragActive = false;
+    if (!session.canManage) {
+      toasts.error('Unlock management to upload captures');
+      return;
+    }
     const file = event.dataTransfer?.files?.[0];
     if (file) await uploadFile(file);
   }
@@ -271,8 +287,9 @@
         class="card"
         style="border-style: dashed; text-align: center; padding: 24px 16px; background: {dragActive ? 'var(--accent-soft)' : 'var(--bg-2)'}"
         role="button"
-        tabindex="0"
-        ondragover={(event) => { event.preventDefault(); dragActive = true; }}
+        tabindex={session.canManage ? 0 : -1}
+        aria-disabled={!session.canManage}
+        ondragover={(event) => { event.preventDefault(); if (session.canManage) dragActive = true; }}
         ondragleave={() => (dragActive = false)}
         ondrop={onDrop}
         onclick={() => session.canManage && fileInput?.click()}
@@ -416,11 +433,12 @@
           This is an offline replay through a fresh monitor-only engine. A drop verdict is a policy evaluation, not enforced packet handling. The capture is synthetic or supplied by you; results do not predict Internet-wide accuracy.
         </div>
 
-        <div class="tabs mt-16" role="tablist">
-          <button role="tab" aria-selected={tab === 'flows'} class={tab === 'flows' ? 'active' : ''} onclick={() => (tab = 'flows')}>Flows ({report.flows.length})</button>
-          <button role="tab" aria-selected={tab === 'events'} class={tab === 'events' ? 'active' : ''} onclick={() => (tab = 'events')}>Detections ({report.events.length})</button>
+        <div class="tabs mt-16" role="tablist" aria-label="PCAP Lab results">
+          <button id="pcap-tab-flows" role="tab" aria-selected={tab === 'flows'} aria-controls="pcap-panel-flows" tabindex={tab === 'flows' ? 0 : -1} class={tab === 'flows' ? 'active' : ''} onclick={() => (tab = 'flows')} onkeydown={onTabKey}>Flows ({report.flows.length})</button>
+          <button id="pcap-tab-events" role="tab" aria-selected={tab === 'events'} aria-controls="pcap-panel-events" tabindex={tab === 'events' ? 0 : -1} class={tab === 'events' ? 'active' : ''} onclick={() => (tab = 'events')} onkeydown={onTabKey}>Detections ({report.events.length})</button>
         </div>
 
+        <div role="tabpanel" id={`pcap-panel-${tab}`} aria-labelledby={`pcap-tab-${tab}`} tabindex="0">
         {#if tab === 'flows'}
           <div class="grid main-side mt-12">
             <div class="table-wrap" style="border: 1px solid var(--line); border-radius: 8px">
@@ -518,6 +536,7 @@
             </div>
           </div>
         {/if}
+        </div>
       </div>
     {/if}
   </section>

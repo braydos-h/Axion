@@ -521,7 +521,7 @@ pub(crate) fn rule_context_from_flow_direction<'a>(
             .copied()
             .unwrap_or(0.0),
         findings: &flow.findings,
-        now_ms: flow.last_seen_ms,
+        now_ms: crate::flow::unix_ms(),
     })
 }
 

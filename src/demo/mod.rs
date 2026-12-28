@@ -449,6 +449,7 @@ fn rule(
         priority,
         action,
         log,
+        expires_ms: None,
         matcher,
     }
 }

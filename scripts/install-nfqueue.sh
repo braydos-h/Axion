@@ -28,7 +28,8 @@
 #
 # Environment:
 #   AXION_NFQUEUE_PORTS       comma-separated ports or "all" (default: all)
-#   AXION_STATE_DIR           default /var/lib/axion
+#   AXION_STATE_DIR           root-only state root (default /var/lib/axion-nft;
+#                             must be root-owned, non-symlink, not group/world writable)
 #   AXION_MANAGEMENT_PORTS    extra management TCP ports (SSH API ports default 22,8787)
 #   AXION_NFQUEUE_INTERFACES  optional comma-separated interface names
 set -euo pipefail
@@ -46,7 +47,7 @@ ARM_TIMEOUT="0"
 CONFIRM_TOKEN=""
 ROLLBACK_SNAPSHOT=""
 FORCE=0
-STATE_DIR="${AXION_STATE_DIR:-/var/lib/axion}"
+STATE_DIR="${AXION_STATE_DIR:-/var/lib/axion-nft}"
 OWNER_DIR="$STATE_DIR/nft"
 LOCK_FILE="$STATE_DIR/nft-helper.lock"
 OWNER_FILE=""
@@ -178,15 +179,40 @@ require_nft() {
   command -v nft >/dev/null 2>&1 || die "nft is required (install nftables)"
 }
 
+verify_root_private_dir() {
+  local dir="$1"
+  [[ -L "$dir" ]] && die "refusing symlinked state directory: $dir"
+  [[ -d "$dir" ]] || die "state path is not a directory: $dir"
+  local uid mode
+  uid="$(stat -c '%u' "$dir")"
+  mode="$(stat -c '%a' "$dir")"
+  [[ "$uid" == "0" ]] || die "refusing state directory not owned by root: $dir (uid $uid)"
+  [[ "$mode" =~ ^[0-7]+$ ]] || die "cannot verify permissions on state directory: $dir"
+  (( (8#$mode & 8#022) == 0 )) || die "refusing group/world-writable state directory: $dir (mode $mode)"
+}
+
 ensure_state() {
-  mkdir -p "$OWNER_DIR" "$SNAPSHOT_DIR"
-  chmod 700 "$STATE_DIR" "$OWNER_DIR" "$SNAPSHOT_DIR"
+  local dir
+  for dir in "$STATE_DIR" "$OWNER_DIR" "$SNAPSHOT_DIR"; do
+    [[ -L "$dir" ]] && die "refusing symlinked state directory: $dir"
+    if [[ -e "$dir" ]]; then
+      verify_root_private_dir "$dir"
+    else
+      mkdir -m 700 -- "$dir" || die "failed to create state directory: $dir"
+    fi
+    chmod 700 -- "$dir" || die "failed to restrict state directory: $dir"
+    if [[ "$(id -u)" == "0" ]]; then
+      chown root:root -- "$dir" || die "failed to own state directory: $dir"
+    fi
+  done
 }
 
 lock_state() {
   ensure_state
-  exec 9>"$LOCK_FILE"
+  [[ -L "$LOCK_FILE" ]] && die "refusing symlinked lock file: $LOCK_FILE"
+  exec 9>"$LOCK_FILE" || die "cannot open lock file: $LOCK_FILE"
   chmod 600 "$LOCK_FILE" 2>/dev/null || true
+  [[ -L "$LOCK_FILE" ]] && die "refusing symlinked lock file: $LOCK_FILE"
   if command -v flock >/dev/null 2>&1; then
     flock -w 15 9 || die "another axion nftables operation is already running"
   fi
@@ -206,8 +232,8 @@ table_hash() {
 
 owner_value() {
   local key="$1"
-  [[ -f "$OWNER_FILE" ]] || return 0
-  sed -n "s/^${key}=//p" "$OWNER_FILE" | head -n 1
+  [[ -f "$OWNER_FILE" && ! -L "$OWNER_FILE" ]] || return 0
+  sed -n "s/^${key}=//p" "$OWNER_FILE" | awk 'NR == 1 { print; exit }'
 }
 
 write_owner() {
@@ -236,14 +262,14 @@ require_owned_or_absent() {
   if ! table_exists; then
     return 0
   fi
-  if [[ ! -f "$OWNER_FILE" ]]; then
+  if [[ ! -f "$OWNER_FILE" || -L "$OWNER_FILE" ]]; then
     die "table inet $TABLE exists but is not recorded as Axion-owned; refusing to modify it (inspect with: nft list table inet $TABLE)"
   fi
   local expected actual
   expected="$(owner_value hash)"
   actual="$(table_hash)"
-  if [[ -n "$expected" && "$expected" != "$actual" ]]; then
-    die "table inet $TABLE was modified after Axion created it (hash mismatch); refusing to overwrite. Inspect and reconcile manually or restore a snapshot with --rollback."
+  if [[ -z "$expected" || "$expected" != "$actual" ]]; then
+    die "table inet $TABLE was modified after Axion created it (or its owner record is invalid); refusing to overwrite. Inspect and reconcile manually or restore a snapshot with --rollback."
   fi
 }
 
@@ -310,7 +336,9 @@ build_chain() {
       echo "    oifname \"lo\" accept comment \"axion: loopback bypass\""
       ;;
   esac
-  echo "    tcp sport $mgmt_set accept comment \"axion: management bypass\""
+  # Only destination management ports are exempt. Matching client source
+  # ports would let any peer choose an ephemeral source port (22/8787) and
+  # bypass the queue entirely.
   echo "    tcp dport $mgmt_set accept comment \"axion: management bypass\""
   if [[ "$hook" == "forward" ]]; then
     if [[ -n "$INTERFACES" ]]; then
@@ -380,7 +408,7 @@ stop_watchdog() {
 
 rollback_snapshot_locked() {
   local snapshot="$1"
-  [[ -n "$snapshot" && -f "$snapshot" ]] || die "snapshot not found: ${snapshot:-<latest>}"
+  [[ -n "$snapshot" && -f "$snapshot" && ! -L "$snapshot" ]] || die "snapshot not found or is a symlink: ${snapshot:-<latest>}"
   local tmp
   tmp="$(mktemp "$OWNER_DIR/rollback.XXXXXX")"
   chmod 600 "$tmp"
@@ -585,9 +613,17 @@ do_status() {
     echo "state: absent"
   else
     echo "state: present"
-    if [[ -f "$OWNER_FILE" ]]; then
-      echo "owner: Axion-owned (recorded hash matches: $([[ "$(owner_value hash)" == "$(table_hash)" ]] && echo yes || echo no))"
-      sed 's/^/  /' "$OWNER_FILE"
+    if [[ -f "$OWNER_FILE" && ! -L "$OWNER_FILE" ]]; then
+      echo "owner: Axion-owned (recorded hash matches: $([[ -n "$(owner_value hash)" && "$(owner_value hash)" == "$(table_hash)" ]] && echo yes || echo no))"
+      # Never print confirmation/watchdog tokens from the owner record.
+      local key value
+      for key in table queue mode hook ports management_ports interfaces updated_epoch confirmed_epoch restored_epoch armed_until watchdog_pid; do
+        value="$(owner_value "$key")"
+        [[ -n "$value" ]] && echo "  ${key}=${value}"
+      done
+      if [[ -n "$(owner_value token)" ]]; then
+        echo "  confirmation_token=configured (not displayed)"
+      fi
     else
       echo "owner: NOT Axion-owned (no owner record in $OWNER_DIR)"
     fi
@@ -603,7 +639,7 @@ do_status() {
   fi
   echo "--- recent snapshots ---"
   find "$SNAPSHOT_DIR" -maxdepth 1 -type f -name '*.nft' -printf '%T@ %p\n' 2>/dev/null \
-    | sort -nr | head -n 10 | cut -d' ' -f2- || true
+    | sort -nr | awk 'NR <= 10 { print $2 }' || true
 }
 
 case "$ACTION" in

@@ -571,7 +571,7 @@ fn delivery_worker(
                     last_error = Some(format!("HTTP {}", response.status()));
                 }
                 Err(err) => {
-                    last_error = Some(err.to_string());
+                    last_error = Some(sanitize_delivery_error(&err, &job.url));
                 }
             }
             if attempt < 2 {
@@ -668,22 +668,70 @@ fn validate_webhook_url(url: &str) -> Result<(), String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("webhook_url must start with http:// or https://".to_string());
     }
-    if url.len() > 2048 || url.chars().any(char::is_whitespace) {
+    if url.len() > 2048 || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
         return Err("webhook_url is not a valid URL".to_string());
+    }
+    let without_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    if without_scheme.contains('#') {
+        return Err("webhook_url must not contain a fragment".to_string());
+    }
+    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("webhook_url must include a host".to_string());
+    }
+    if authority.contains('@') {
+        return Err(
+            "webhook_url must not embed credentials (userinfo); use webhook_secret for HMAC signing"
+                .to_string(),
+        );
     }
     Ok(())
 }
 
+/// Host[:port] only; never includes userinfo, path, query or fragment.
 fn url_host(url: &str) -> String {
     let without_scheme = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
         .unwrap_or(url);
-    without_scheme
-        .split('/')
+    let authority = without_scheme
+        .split(['/', '?', '#'])
         .next()
-        .unwrap_or(without_scheme)
-        .to_string()
+        .unwrap_or(without_scheme);
+    authority
+        .rsplit('@')
+        .next()
+        .unwrap_or(authority)
+        .to_ascii_lowercase()
+}
+
+/// Sanitize transport errors so webhook URLs (which may contain path tokens or
+/// query strings) are never persisted or returned through the API.
+fn sanitize_delivery_error(err: &ureq::Error, url: &str) -> String {
+    sanitize_error_text(&err.to_string(), url)
+}
+
+fn sanitize_error_text(input: &str, url: &str) -> String {
+    let mut text = input.to_string();
+    if !url.is_empty() {
+        text = text.replace(url, "[webhook-url]");
+    }
+    // Strip anything that looks like a URL with a query fragment as a second
+    // line of defense for transports that format the target differently.
+    if let Some(start) = text.find("http://").or_else(|| text.find("https://")) {
+        let tail = &text[start..];
+        let end = tail
+            .find(|ch: char| ch.is_whitespace() || ch == '"' || ch == '\'')
+            .unwrap_or(tail.len());
+        text.replace_range(start..start + end, "[webhook-url]");
+    }
+    if text.chars().count() > 240 {
+        text = text.chars().take(240).collect::<String>() + "…";
+    }
+    text
 }
 
 fn trim_alerts(state: &mut PersistedState) {
@@ -783,5 +831,41 @@ mod tests {
         assert_eq!(alerts[0].rule_name, "drops");
         assert!(manager.acknowledge(alerts[0].id));
         assert!(manager.alerts(10)[0].acknowledged);
+    }
+
+    #[test]
+    fn webhook_urls_reject_embedded_credentials_and_host_is_redacted() {
+        assert!(
+            validate_webhook_url("https://user:pass@hooks.example/axion?token=secret").is_err()
+        );
+        assert!(validate_webhook_url("https://hooks.example/axion#frag").is_err());
+        assert!(validate_webhook_url("https://hooks.example/hook").is_ok());
+        assert_eq!(
+            url_host("https://hooks.example/hook?token=secret"),
+            "hooks.example"
+        );
+        assert_eq!(
+            url_host("https://hooks.example:8443/hook"),
+            "hooks.example:8443"
+        );
+        assert_eq!(
+            url_host("https://hooks.example?token=secret"),
+            "hooks.example"
+        );
+    }
+
+    #[test]
+    fn delivery_errors_redact_webhook_url_query_tokens() {
+        let url = "https://hooks.example/hook?token=super-secret";
+        let sanitized = sanitize_error_text(&format!("failed to connect to {url}"), url);
+        assert!(!sanitized.contains("super-secret"), "{sanitized}");
+        assert!(!sanitized.contains("hooks.example"), "{sanitized}");
+        assert!(sanitized.contains("[webhook-url]"), "{sanitized}");
+        let fallback = sanitize_error_text(
+            "transport failed for https://other.example/p?secret=1 unexpectedly",
+            url,
+        );
+        assert!(!fallback.contains("other.example"), "{fallback}");
+        assert!(!fallback.contains("secret=1"), "{fallback}");
     }
 }

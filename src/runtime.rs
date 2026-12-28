@@ -225,8 +225,21 @@ impl Runtime {
         // external interface. A pcap replay cannot observe live tunnel traffic.
         let effective =
             capture_config_for_wireguard(config, self.wireguard.active_interface().as_deref());
-        let pipeline = CapturePipeline::start(Arc::clone(&self.engine), &effective)
-            .with_context(|| "start packet capture (CAP_NET_RAW/root may be required)")?;
+        let replay = effective.capture.pcap_file.is_some();
+        self.engine.set_replay_clock(replay);
+        let pipeline_result = if replay {
+            CapturePipeline::start_replay(Arc::clone(&self.engine), &effective)
+        } else {
+            CapturePipeline::start(Arc::clone(&self.engine), &effective)
+        };
+        let pipeline = match pipeline_result {
+            Ok(pipeline) => pipeline,
+            Err(err) => {
+                self.engine.set_replay_clock(false);
+                return Err(err)
+                    .with_context(|| "start packet capture (CAP_NET_RAW/root may be required)");
+            }
+        };
         self.engine
             .set_capture_info(pipeline.source_name().to_string(), pipeline.worker_count());
         self.engine
@@ -242,6 +255,7 @@ impl Runtime {
         let existed = slot.is_some();
         if let Some(mut pipeline) = slot.take() {
             pipeline.shutdown();
+            self.engine.set_replay_clock(false);
             self.engine.set_capture_info("none", 0);
             if self.enforcement.lock().is_none() {
                 self.engine.set_backend("none");

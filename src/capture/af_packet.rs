@@ -8,7 +8,7 @@ use std::io;
 use std::os::fd::RawFd;
 use std::time::SystemTime;
 
-use super::{BufferPool, CapturedFrame, FrameSource};
+use super::{counter_delta, BufferPool, CaptureSourceStats, CapturedFrame, FrameSource};
 use crate::config::Config;
 use crate::packet::LinkType;
 
@@ -16,7 +16,14 @@ const ETH_P_ALL: u16 = 0x0003;
 const SOL_PACKET: libc::c_int = 263;
 const PACKET_ADD_MEMBERSHIP: libc::c_int = 1;
 const PACKET_MR_PROMISC: libc::c_ushort = 1;
+const PACKET_STATISTICS: libc::c_int = 6;
 const PACKET_IGNORE_OUTGOING: libc::c_int = 23;
+
+#[repr(C)]
+struct TpacketStats {
+    tp_packets: libc::c_uint,
+    tp_drops: libc::c_uint,
+}
 
 pub struct AfPacketSource {
     fd: RawFd,
@@ -25,6 +32,8 @@ pub struct AfPacketSource {
     name: String,
     snaplen: usize,
     link_type: LinkType,
+    stats_last_packets: u64,
+    stats_last_drops: u64,
 }
 
 impl AfPacketSource {
@@ -70,6 +79,8 @@ impl AfPacketSource {
             snaplen: config.capture.snaplen.clamp(64, 65_535),
             name: format!("af_packet:{}", config.capture.interface),
             link_type: interface_link_type(&config.capture.interface),
+            stats_last_packets: 0,
+            stats_last_drops: 0,
         };
         source.configure(config)?;
         Ok(source)
@@ -275,6 +286,34 @@ impl FrameSource for AfPacketSource {
 
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn take_stats(&mut self) -> CaptureSourceStats {
+        let mut stats = TpacketStats {
+            tp_packets: 0,
+            tp_drops: 0,
+        };
+        let mut len = std::mem::size_of::<TpacketStats>() as libc::socklen_t;
+        // SAFETY: stats and len are valid out-parameters for getsockopt; the
+        // fd is owned by self.
+        let rc = unsafe {
+            libc::getsockopt(
+                self.fd,
+                SOL_PACKET,
+                PACKET_STATISTICS,
+                &mut stats as *mut TpacketStats as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        if rc < 0 {
+            return CaptureSourceStats::default();
+        }
+        let packets_now = stats.tp_packets as u64;
+        let drops_now = stats.tp_drops as u64;
+        CaptureSourceStats {
+            packets: counter_delta(packets_now, &mut self.stats_last_packets),
+            drops: counter_delta(drops_now, &mut self.stats_last_drops),
+        }
     }
 }
 

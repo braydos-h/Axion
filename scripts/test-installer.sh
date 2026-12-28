@@ -128,7 +128,8 @@ LOG2="$WORK/install2.log"
 AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --offline --binary "$FAKE1" --destdir "$ROOT1" --interface lo --yes > "$LOG2" 2>&1
 TOKEN2="$(awk -F'"' '/^[[:space:]]*token[[:space:]]*=/{print $2; exit}' "$CFG1")"
 if [[ "$TOKEN2" == "$TOKEN1" ]]; then pass "repeat run preserves existing config token"; else fail "repeat run changed existing token"; fi
-if find "$ROOT1/var/lib/axion/install-backups" -mindepth 2 -maxdepth 2 -name axion 2>/dev/null | grep -q .; then pass "repeat run backed up previous binary snapshot"; else fail "no backup snapshot found"; fi
+if find "$ROOT1/var/lib/axion-install-backups" -mindepth 2 -maxdepth 2 -name axion 2>/dev/null | grep -q .; then pass "repeat run backed up previous binary snapshot outside service state dir"; else fail "no backup snapshot found"; fi
+if [[ -e "$ROOT1/var/lib/axion/install-backups" || -L "$ROOT1/var/lib/axion/install-backups" ]]; then fail "backup snapshots must not live under service-owned state dir"; else pass "backups are outside service-owned /var/lib/axion"; fi
 STATUS_LOG="$WORK/status.log"
 bash "$STANDALONE/install.sh" --status --destdir "$ROOT1" > "$STATUS_LOG" 2>&1
 assert_contains "$STATUS_LOG" "configured=monitor" "status shows configured mode"
@@ -139,6 +140,28 @@ DIAG_LOG="$WORK/diag.log"
 bash "$STANDALONE/install.sh" --diagnostics --destdir "$ROOT1" > "$DIAG_LOG" 2>&1
 assert_contains "$DIAG_LOG" "config summary" "diagnostics shows redacted config summary"
 if grep -qF -- "$TOKEN1" "$DIAG_LOG"; then fail "diagnostics must not print token"; else pass "diagnostics never prints token"; fi
+
+echo "# 4b. setuid/setgid bits stripped from installed binary"
+SUID_BIN="$WORK/fake-axion-suid"
+make_fake_binary "$SUID_BIN" "2.0.0"
+chmod 4755 "$SUID_BIN"
+SUID_ROOT="$WORK/suid-root"
+AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --offline --binary "$SUID_BIN" --destdir "$SUID_ROOT" --interface lo --profile monitor --yes > "$WORK/suid-install.log" 2>&1
+SUID_MODE="$(stat -c '%a' "$SUID_ROOT/usr/local/bin/axion" 2>/dev/null || echo missing)"
+if [[ "$SUID_MODE" == "755" ]]; then pass "installed binary mode strips setuid/setgid (755)"; else fail "installed binary mode is $SUID_MODE, expected 755"; fi
+
+echo "# 4c. rollback refuses symlinked backup directory"
+SYM_ROOT="$WORK/symlink-root"
+AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --offline --binary "$FAKE1" --destdir "$SYM_ROOT" --interface lo --profile monitor --yes > "$WORK/symlink-install.log" 2>&1
+mkdir -p "$WORK/attacker-backup/snap" "$SYM_ROOT/var/lib"
+printf 'binary=no\nconfig=no\ntoken=no\nunit=no\nman=no\nstate=no\n' > "$WORK/attacker-backup/snap/snapshot.meta"
+printf 'snap\n' > "$WORK/attacker-backup/latest-known-good"
+ln -s "$WORK/attacker-backup" "$SYM_ROOT/var/lib/axion-install-backups"
+if AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --rollback --destdir "$SYM_ROOT" > "$WORK/symlink-rollback.log" 2>&1; then
+  fail "rollback must refuse symlinked backup directory"
+else
+  pass "rollback refuses symlinked backup directory"
+fi
 
 echo "# 5. rollback restores previous known-good version"
 FAKE2="$WORK/fake-axion-2.0.1"

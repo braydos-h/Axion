@@ -440,6 +440,10 @@ pub struct RuleConfig {
     pub priority: i32,
     pub action: Action,
     pub log: bool,
+    /// Optional wall-clock expiry (Unix ms). Expired rules are skipped, which
+    /// supports time-limited exceptions (for example a temporary ALLOW rule).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_ms: Option<u64>,
     #[serde(rename = "match")]
     pub matcher: MatchConfig,
 }
@@ -453,6 +457,7 @@ impl Default for RuleConfig {
             priority: 100,
             action: Action::Monitor,
             log: false,
+            expires_ms: None,
             matcher: MatchConfig::default(),
         }
     }
@@ -754,6 +759,13 @@ impl Config {
             push(&mut issues, "api.token", "must not be empty when set");
         }
         if let Some(token) = &self.api.token {
+            if !token.is_empty() && token.len() < 12 {
+                push(
+                    &mut issues,
+                    "api.token",
+                    "must be at least 12 characters (use a long random token)",
+                );
+            }
             if token.len() > 1024 || token.chars().any(char::is_control) {
                 push(
                     &mut issues,
@@ -1158,6 +1170,11 @@ mod tests {
         cfg.api.bind = "0.0.0.0:8787".parse().unwrap();
         assert!(cfg.validate().is_err());
         cfg.api.token = Some("secret".into());
+        assert!(
+            cfg.validate().is_err(),
+            "trivial short api tokens must be rejected"
+        );
+        cfg.api.token = Some("secret-token-123".into());
         cfg.validate().unwrap();
     }
 

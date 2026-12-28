@@ -278,6 +278,9 @@ fn next_ng<R: Read>(reader: &mut R, ng: &mut Ng) -> io::Result<Option<PcapRecord
                     tsresol_pow2: false,
                     tsoffset: 0,
                 };
+                if ng.interfaces.len() >= 64 {
+                    return Err(invalid("pcapng interface count exceeds limit (64)"));
+                }
                 parse_iface_options(ng.endian, &body[8..], &mut iface);
                 ng.interfaces.push(iface);
             }

@@ -80,6 +80,8 @@ pub struct Metrics {
     ambiguities: AtomicU64,
     budget_exhaustions: AtomicU64,
     finalized_flows: AtomicU64,
+    finalized_dropped: AtomicU64,
+    events_dropped: AtomicU64,
     flow_reuses: AtomicU64,
     protocols: Mutex<BTreeMap<String, u64>>,
     history: Mutex<VecDeque<RatePoint>>,
@@ -114,6 +116,8 @@ impl Metrics {
             ambiguities: AtomicU64::new(0),
             budget_exhaustions: AtomicU64::new(0),
             finalized_flows: AtomicU64::new(0),
+            finalized_dropped: AtomicU64::new(0),
+            events_dropped: AtomicU64::new(0),
             flow_reuses: AtomicU64::new(0),
             protocols: Mutex::new(BTreeMap::new()),
             history: Mutex::new(VecDeque::with_capacity(max_history)),
@@ -173,6 +177,10 @@ impl Metrics {
         self.capture_drops.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn record_capture_drops(&self, count: u64) {
+        self.capture_drops.fetch_add(count, Ordering::Relaxed);
+    }
+
     pub fn record_queue_drop(&self) {
         self.queue_drops.fetch_add(1, Ordering::Relaxed);
     }
@@ -211,6 +219,14 @@ impl Metrics {
 
     pub fn set_finalized_flows(&self, count: u64) {
         self.finalized_flows.store(count, Ordering::Relaxed);
+    }
+
+    pub fn set_finalized_dropped(&self, count: u64) {
+        self.finalized_dropped.store(count, Ordering::Relaxed);
+    }
+
+    pub fn set_events_dropped(&self, count: u64) {
+        self.events_dropped.store(count, Ordering::Relaxed);
     }
 
     pub fn set_active_flows(&self, value: usize) {
@@ -293,6 +309,8 @@ impl Metrics {
             ambiguities: self.ambiguities.load(Ordering::Relaxed),
             budget_exhaustions: self.budget_exhaustions.load(Ordering::Relaxed),
             finalized_flows: self.finalized_flows.load(Ordering::Relaxed),
+            finalized_dropped: self.finalized_dropped.load(Ordering::Relaxed),
+            events_dropped: self.events_dropped.load(Ordering::Relaxed),
             flow_reuses: self.flow_reuses.load(Ordering::Relaxed),
             pps: last.as_ref().map(|p| p.pps).unwrap_or(0.0),
             bps: last.as_ref().map(|p| p.bps).unwrap_or(0.0),
@@ -326,6 +344,8 @@ pub struct MetricsSnapshot {
     pub ambiguities: u64,
     pub budget_exhaustions: u64,
     pub finalized_flows: u64,
+    pub finalized_dropped: u64,
+    pub events_dropped: u64,
     pub flow_reuses: u64,
     pub pps: f64,
     pub bps: f64,
@@ -345,6 +365,7 @@ pub struct EventLog {
     events: Mutex<VecDeque<DetectionEvent>>,
     capacity: usize,
     next_id: AtomicU64,
+    dropped: AtomicU64,
     observer: RwLock<Option<std::sync::Arc<dyn EventObserver>>>,
 }
 
@@ -355,8 +376,13 @@ impl EventLog {
             events: Mutex::new(VecDeque::with_capacity(capacity.min(16_384))),
             capacity,
             next_id: AtomicU64::new(1),
+            dropped: AtomicU64::new(0),
             observer: RwLock::new(None),
         }
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
     }
 
     pub fn set_observer(&self, observer: std::sync::Arc<dyn EventObserver>) {
@@ -369,6 +395,7 @@ impl EventLog {
             let mut events = self.events.lock();
             if events.len() >= self.capacity {
                 events.pop_front();
+                self.dropped.fetch_add(1, Ordering::Relaxed);
             }
             events.push_back(event.clone());
         }

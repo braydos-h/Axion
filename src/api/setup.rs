@@ -9,6 +9,7 @@
 use std::net::SocketAddr;
 
 use axum::extract::State;
+use axum::http::{header, HeaderMap};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
@@ -33,17 +34,23 @@ fn require_runtime(state: &ApiState) -> Result<std::sync::Arc<Runtime>, ApiError
     })
 }
 
-fn setup_allowed(state: &ApiState, auth: &AuthInfo) -> bool {
+fn setup_allowed(state: &ApiState, auth: &AuthInfo, headers: &HeaderMap) -> bool {
     if !setup_required(state) {
         return false;
     }
     if state.token.is_some() {
         return auth.via != "none";
     }
-    auth.remote
-        .as_deref()
-        .and_then(|value| value.parse::<std::net::IpAddr>().ok())
-        .is_some_and(|ip| ip.is_loopback())
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
+    !super::auth::has_forwarding_headers(headers)
+        && super::auth::host_is_loopback(host)
+        && auth
+            .remote
+            .as_deref()
+            .and_then(|value| value.parse::<std::net::IpAddr>().ok())
+            .is_some_and(|ip| ip.is_loopback())
 }
 
 fn backend_name(backend: CaptureBackend) -> &'static str {
@@ -65,10 +72,11 @@ fn mode_name(mode: Mode) -> &'static str {
 async fn setup_status(
     State(state): State<ApiState>,
     Extension(auth): Extension<AuthInfo>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
     let required = setup_required(&state);
-    let allowed = setup_allowed(&state, &auth);
+    let allowed = setup_allowed(&state, &auth, &headers);
     let token_configured = state.token.is_some();
     let value = tokio::task::spawn_blocking(move || {
         let config = runtime.engine.config();
@@ -186,15 +194,16 @@ fn validate_token(token: &str) -> Result<(), ApiError> {
 async fn setup_apply(
     State(state): State<ApiState>,
     Extension(auth): Extension<AuthInfo>,
+    headers: HeaderMap,
     Json(request): Json<SetupApplyRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
     if !setup_required(&state) {
         return Err(ApiError::conflict("setup has already been completed"));
     }
-    if !setup_allowed(&state, &auth) {
+    if !setup_allowed(&state, &auth, &headers) {
         return Err(ApiError::forbidden(
-            "first-boot setup is only available from a loopback connection unless the management token is configured",
+            "first-boot setup is only available from a direct loopback connection (loopback Host, no proxy forwarding headers, no token) unless the management token is configured",
         ));
     }
 
@@ -275,6 +284,7 @@ async fn setup_apply(
         }
     }
 
+    let previous_text = super::policy::current_document(&runtime)?.to_string();
     let mut doc = super::policy::current_document(&runtime)?;
     let general = table_mut(&mut doc, "general")?;
     general["setup_wizard"] = toml_edit::value(true);
@@ -333,8 +343,16 @@ async fn setup_apply(
         let _ = runtime.stop_wireguard();
         let _ = runtime.stop_enforcement();
         let _ = runtime.stop_capture();
+        if let Err(rollback_err) =
+            runtime.apply_config_text(&previous_text, None, "setup-rollback", None)
+        {
+            tracing::error!(
+                error = %format!("{rollback_err:#}"),
+                "failed to restore previous configuration after setup data-path failure"
+            );
+        }
         return Err(ApiError::bad_request(format!(
-            "settings were saved, but the data path could not start: {err:#}; fix the settings and retry"
+            "the selected data path could not start: {err:#}; previous configuration was restored — fix the settings and retry"
         )));
     }
 
@@ -358,7 +376,7 @@ async fn setup_apply(
                 let _ = runtime.stop_wireguard();
                 let _ = runtime.stop_enforcement();
                 let _ = runtime.stop_capture();
-                let _ = runtime.apply_config_text(&initial_text, None, "setup-rollback", None);
+                let _ = runtime.apply_config_text(&previous_text, None, "setup-rollback", None);
                 return Err(super::policy::map_apply_error(err));
             }
         };

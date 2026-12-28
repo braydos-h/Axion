@@ -10,7 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use libloading::Library;
 
-use super::{BufferPool, CapturedFrame, FrameSource};
+use super::{counter_delta, BufferPool, CaptureSourceStats, CapturedFrame, FrameSource};
 use crate::config::Config;
 use crate::packet::LinkType;
 
@@ -20,6 +20,15 @@ struct PcapPkthdr {
     caplen: u32,
     len: u32,
 }
+
+#[repr(C)]
+struct PcapStat {
+    ps_recv: u32,
+    ps_drop: u32,
+    ps_ifdrop: u32,
+}
+
+type PcapStatsFn = unsafe extern "C" fn(*mut c_void, *mut PcapStat) -> c_int;
 
 type PcapOpenLive = unsafe extern "C" fn(
     device: *const c_char,
@@ -39,9 +48,12 @@ pub struct LibpcapSource {
     next_ex: PcapNextEx,
     close: PcapClose,
     geterr: PcapGetErr,
+    stats: Option<PcapStatsFn>,
     link_type: LinkType,
     name: String,
     snaplen: usize,
+    stats_last_packets: u64,
+    stats_last_drops: u64,
 }
 
 // The capture handle is used from one capture thread only. The raw pointer is
@@ -102,6 +114,10 @@ impl LibpcapSource {
             *lib.get::<PcapGetErr>(b"pcap_geterr\0")
                 .map_err(|e| io::Error::other(format!("pcap_geterr missing: {e}")))?
         };
+        // Optional: older/minimal libpcap builds still work without stats.
+        // SAFETY: symbol is looked up in the still-loaded library.
+        let stats: Option<PcapStatsFn> =
+            unsafe { lib.get::<PcapStatsFn>(b"pcap_stats\0").ok().map(|s| *s) };
 
         let device = CString::new(config.capture.interface.as_str())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "interface contains NUL"))?;
@@ -143,9 +159,12 @@ impl LibpcapSource {
             next_ex,
             close,
             geterr,
+            stats,
             link_type,
             name: format!("libpcap:{}", config.capture.interface),
             snaplen: config.capture.snaplen.clamp(64, 65_535),
+            stats_last_packets: 0,
+            stats_last_drops: 0,
         })
     }
 
@@ -213,6 +232,29 @@ impl FrameSource for LibpcapSource {
 
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn take_stats(&mut self) -> CaptureSourceStats {
+        let Some(stats_fn) = self.stats else {
+            return CaptureSourceStats::default();
+        };
+        let mut stat = PcapStat {
+            ps_recv: 0,
+            ps_drop: 0,
+            ps_ifdrop: 0,
+        };
+        // SAFETY: handle is valid for the lifetime of self; stat is a valid
+        // out-pointer for pcap_stats.
+        let rc = unsafe { stats_fn(self.handle, &mut stat) };
+        if rc != 0 {
+            return CaptureSourceStats::default();
+        }
+        let packets_now = stat.ps_recv as u64;
+        let drops_now = stat.ps_drop as u64 + stat.ps_ifdrop as u64;
+        CaptureSourceStats {
+            packets: counter_delta(packets_now, &mut self.stats_last_packets),
+            drops: counter_delta(drops_now, &mut self.stats_last_drops),
+        }
     }
 }
 

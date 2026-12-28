@@ -935,10 +935,10 @@ async fn simulate(
                 let detail = pcap
                     .get(job_id)
                     .ok_or_else(|| ApiError::not_found(format!("pcap job {job_id:?} not found")))?;
-                detail
+                let report = detail
                     .report
-                    .map(|report| report.flows)
-                    .ok_or_else(|| ApiError::conflict("pcap job has no completed report yet"))?
+                    .ok_or_else(|| ApiError::conflict("pcap job has no completed report yet"))?;
+                report.flows.iter().take(limit).cloned().collect()
             }
             _ => engine.flows().snapshots(limit),
         };

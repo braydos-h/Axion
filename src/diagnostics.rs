@@ -543,9 +543,191 @@ fn executable_in_path(name: &str) -> bool {
     false
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct HostMemory {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub source: String,
+}
+
+fn parse_meminfo_kb(text: &str) -> Option<(u64, u64)> {
+    let mut total = None;
+    let mut available = None;
+    let mut free = None;
+    let mut buffers = None;
+    let mut cached = None;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let key = parts.next()?;
+        let value = parts.next().and_then(|v| v.parse::<u64>().ok());
+        match key {
+            "MemTotal:" => total = value,
+            "MemAvailable:" => available = value,
+            "MemFree:" => free = value,
+            "Buffers:" => buffers = value,
+            "Cached:" => cached = value,
+            _ => {}
+        }
+    }
+    let total = total?;
+    let available = available.or_else(|| {
+        Some(
+            free.unwrap_or(0)
+                .saturating_add(buffers.unwrap_or(0))
+                .saturating_add(cached.unwrap_or(0)),
+        )
+    })?;
+    Some((total, available))
+}
+
+/// Host memory from /proc/meminfo (Linux). Falls back to zeros when the file
+/// is unavailable (for example in an unusual container), never invented data.
+pub fn read_host_memory() -> HostMemory {
+    match std::fs::read_to_string("/proc/meminfo") {
+        Ok(text) => match parse_meminfo_kb(&text) {
+            Some((total_kb, available_kb)) => HostMemory {
+                total_bytes: total_kb.saturating_mul(1024),
+                available_bytes: available_kb.saturating_mul(1024),
+                source: "/proc/meminfo".to_string(),
+            },
+            None => HostMemory {
+                total_bytes: 0,
+                available_bytes: 0,
+                source: "unavailable".to_string(),
+            },
+        },
+        Err(_) => HostMemory {
+            total_bytes: 0,
+            available_bytes: 0,
+            source: "unavailable".to_string(),
+        },
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SmallVpsProfile {
+    pub memory_total_bytes: u64,
+    pub memory_available_bytes: u64,
+    pub memory_source: String,
+    pub configured_max_flows: usize,
+    pub recommended_max_flows: usize,
+    pub configured_max_reassembly_bytes: usize,
+    pub recommended_max_reassembly_bytes: usize,
+    pub configured_queue_capacity: usize,
+    pub recommended_queue_capacity: usize,
+    pub configured_event_capacity: usize,
+    pub recommended_event_capacity: usize,
+    pub configured_history_seconds: usize,
+    pub recommended_history_seconds: usize,
+    pub estimated_flow_working_set_bytes: u64,
+    pub configured_worst_case_reassembly_bytes: u64,
+    pub memory_budget_exceeded: bool,
+    pub notes: Vec<String>,
+}
+
+/// Derive conservative small-VPS limits from available host memory. Leaves at
+/// least half of available memory for the OS/other services and uses a
+/// conservative per-flow working-set estimate; these are recommendations shown
+/// in readiness/diagnostics, never silently written to config.
+pub fn small_vps_profile(config: &Config, memory: &HostMemory) -> SmallVpsProfile {
+    const ESTIMATED_FLOW_BYTES: u64 = 16 * 1024;
+    let available = memory.available_bytes.max(1);
+    let working_budget = available / 2;
+    let recommended_max_flows = (working_budget / ESTIMATED_FLOW_BYTES).clamp(256, 50_000) as usize;
+    let recommended_max_reassembly_bytes = crate::protocols::MAX_INSPECT_BYTES;
+    let recommended_queue_capacity = (recommended_max_flows / 4).clamp(256, 4_096);
+    let recommended_event_capacity = (recommended_max_flows / 8).clamp(128, 2_048);
+    let recommended_history_seconds = 60usize;
+    let worst_case = (config.general.max_flows as u64)
+        .saturating_mul(config.general.max_reassembly_bytes as u64)
+        .saturating_mul(2);
+    let memory_budget_exceeded = memory.available_bytes > 0 && worst_case > memory.available_bytes;
+    let mut notes = Vec::new();
+    if memory.available_bytes == 0 {
+        notes.push(
+            "Host memory information is unavailable; using conservative advisory limits only."
+                .to_string(),
+        );
+    } else {
+        notes.push(format!(
+            "Available host memory is {:.1} MiB (total {:.1} MiB); recommendations reserve at least half for the OS and other services.",
+            memory.available_bytes as f64 / 1_048_576.0,
+            memory.total_bytes as f64 / 1_048_576.0
+        ));
+    }
+    if memory_budget_exceeded {
+        notes.push(format!(
+            "Configured worst-case reassembly budget is {:.1} GiB (max_flows × max_reassembly_bytes × 2), above available host memory. Lower max_flows/max_reassembly_bytes for a small VPS or verify measured RSS under load.",
+            worst_case as f64 / 1_073_741_824.0
+        ));
+    }
+    SmallVpsProfile {
+        memory_total_bytes: memory.total_bytes,
+        memory_available_bytes: memory.available_bytes,
+        memory_source: memory.source.clone(),
+        configured_max_flows: config.general.max_flows,
+        recommended_max_flows,
+        configured_max_reassembly_bytes: config.general.max_reassembly_bytes,
+        recommended_max_reassembly_bytes,
+        configured_queue_capacity: config.capture.queue_capacity,
+        recommended_queue_capacity,
+        configured_event_capacity: config.general.event_capacity,
+        recommended_event_capacity,
+        configured_history_seconds: config.telemetry.history_seconds,
+        recommended_history_seconds,
+        estimated_flow_working_set_bytes: ESTIMATED_FLOW_BYTES,
+        configured_worst_case_reassembly_bytes: worst_case,
+        memory_budget_exceeded,
+        notes,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_meminfo_total_and_available_with_fallback() {
+        let sample =
+            "MemTotal:        1024 kB\nMemFree:          100 kB\nMemAvailable:     512 kB\n";
+        assert_eq!(parse_meminfo_kb(sample), Some((1024, 512)));
+        let legacy = "MemTotal: 2048 kB\nMemFree: 256 kB\nBuffers: 64 kB\nCached: 128 kB\n";
+        assert_eq!(parse_meminfo_kb(legacy), Some((2048, 448)));
+        assert_eq!(parse_meminfo_kb("not meminfo"), None);
+    }
+
+    #[test]
+    fn small_vps_profile_derives_bounded_limits_from_memory() {
+        let config = Config::default();
+        let memory = HostMemory {
+            total_bytes: 1024 * 1024 * 1024,
+            available_bytes: 640 * 1024 * 1024,
+            source: "test".to_string(),
+        };
+        let profile = small_vps_profile(&config, &memory);
+        assert!(profile.recommended_max_flows >= 256);
+        assert!(profile.recommended_max_flows <= 50_000);
+        assert_eq!(
+            profile.recommended_max_reassembly_bytes,
+            crate::protocols::MAX_INSPECT_BYTES
+        );
+        assert!(profile.recommended_queue_capacity <= 4_096);
+        assert!(
+            profile.memory_budget_exceeded,
+            "default 100k flows x 256 KiB exceeds 640 MiB"
+        );
+        assert!(profile.notes.join(" ").contains("worst-case"));
+        let small = small_vps_profile(
+            &config,
+            &HostMemory {
+                total_bytes: 512 * 1024 * 1024,
+                available_bytes: 0,
+                source: "unavailable".to_string(),
+            },
+        );
+        assert!(!small.memory_budget_exceeded);
+        assert!(small.notes.join(" ").contains("unavailable"));
+    }
 
     #[test]
     fn parses_bound_queues_including_queue_zero() {

@@ -182,6 +182,8 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
     let capture = runtime.capture_state();
     let enforcement = runtime.enforcement_state();
     let capabilities = diagnostics::capabilities();
+    let host_memory = diagnostics::read_host_memory();
+    let vps_profile = diagnostics::small_vps_profile(&config, &host_memory);
     let configured_mode = config.general.mode.to_string();
     let effective_mode = engine.mode().to_string();
     let configured_dry_run = config.general.dry_run;
@@ -191,6 +193,7 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         .capture_drops
         .saturating_add(metrics.queue_drops)
         .saturating_add(metrics.enforcement_errors);
+    let enforcement_failed = runtime.enforcement_attached() && !enforcement.running;
     let observing = capture.running || enforcement.running;
     let setup_pending = config.general.setup_wizard;
     let api_only = config.capture.backend == crate::config::CaptureBackend::None
@@ -202,6 +205,8 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
     let state = if setup_pending {
         "setup_pending"
     } else if let Some(_err) = capture.last_error.as_deref() {
+        "error"
+    } else if enforcement_failed {
         "error"
     } else if engine.enforcement_active() {
         "enforcing"
@@ -241,7 +246,9 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
             config.endpoint_policies.len()
         ),
     ));
-    let capture_check = if observing {
+    let capture_check = if enforcement_failed {
+        "fail"
+    } else if observing {
         "pass"
     } else if api_only {
         "warn"
@@ -251,7 +258,12 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
     checks.push(readiness_check(
         "observation_path",
         capture_check,
-        if capture.running {
+        if enforcement_failed {
+            format!(
+                "NFQUEUE verdict loop stopped unexpectedly (queue {}); enforcement capability was revoked — inspect logs and re-arm after fixing",
+                enforcement.queue_num
+            )
+        } else if capture.running {
             format!("passive capture running on {}", capture.source)
         } else if enforcement.running {
             format!(
@@ -329,6 +341,20 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         ),
     ));
     checks.push(readiness_check(
+        "memory_budget",
+        if vps_profile.memory_budget_exceeded { "warn" } else { "pass" },
+        format!(
+            "available={} MiB; configured worst-case reassembly={} GiB; recommended max_flows={} max_reassembly_bytes={} queue_capacity={} event_capacity={} history_seconds={}",
+            vps_profile.memory_available_bytes / 1_048_576,
+            vps_profile.configured_worst_case_reassembly_bytes / 1_073_741_824,
+            vps_profile.recommended_max_flows,
+            vps_profile.recommended_max_reassembly_bytes,
+            vps_profile.recommended_queue_capacity,
+            vps_profile.recommended_event_capacity,
+            vps_profile.recommended_history_seconds
+        ),
+    ));
+    checks.push(readiness_check(
         "service_context",
         if runtime.config_writable || runtime.state_dir.is_some() {
             "pass"
@@ -385,6 +411,13 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
             "Inline verdicts happen after a flow reaches the queue; the first packets of a newly classified flow may already have passed."
                 .to_string(),
         );
+    }
+    if vps_profile.memory_budget_exceeded {
+        warnings.push(format!(
+            "Configured worst-case reassembly budget ({} GiB) exceeds available host memory ({} MiB). Review the small-VPS profile in System → About & diagnostics and lower max_flows/max_reassembly_bytes.",
+            vps_profile.configured_worst_case_reassembly_bytes / 1_073_741_824,
+            vps_profile.memory_available_bytes / 1_048_576
+        ));
     }
 
     let console_url = {
@@ -472,6 +505,16 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         "flow_expirations": metrics.flow_expirations,
         "ambiguities": metrics.ambiguities,
         "finalized_flows": metrics.finalized_flows,
+        "finalized_dropped": metrics.finalized_dropped,
+        "events_dropped": metrics.events_dropped,
+        "fragment_drops": metrics.fragment_drops,
+        "flow_reuses": metrics.flow_reuses,
+        "host_memory": {
+            "total_bytes": host_memory.total_bytes,
+            "available_bytes": host_memory.available_bytes,
+            "source": host_memory.source,
+        },
+        "small_vps_profile": vps_profile,
         "observed_scope": {
             "interface": interface,
             "backend": backend_display(config.capture.backend),
@@ -688,6 +731,11 @@ async fn diagnostics_bundle(State(state): State<ApiState>) -> Result<Json<Value>
             },
             "capabilities": capabilities,
             "interfaces": interfaces,
+            "host_memory": diagnostics::read_host_memory(),
+            "small_vps_profile": diagnostics::small_vps_profile(
+                &config,
+                &diagnostics::read_host_memory(),
+            ),
             "doctor": checks,
             "logs": runtime.logs.recent(200, None),
             "audit": runtime.audit.recent(100, None),

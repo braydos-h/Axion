@@ -373,7 +373,7 @@ Repeat runs detect existing or partial installs, show status and offer
 update/repair/rollback/diagnostics/uninstall interactively; with --yes or a
 non-TTY stdin they choose update (or repair for a partial install). Config and
 state are preserved. Installer backups live under
-/var/lib/axion/install-backups/<timestamp>/ and include the previous binary,
+/var/lib/axion-install-backups/<timestamp>/ and include the previous binary,
 config, unit, man page and version; the latest known-good snapshot is retained
 for --rollback and automatic rollback on failed upgrade health checks.
 
@@ -525,7 +525,10 @@ finalize_paths() {
   MAN_FILE="${MAN_DIR}/axion.1"
   STATE_DIR="${DESTDIR}/var/lib/axion"
   INSTALL_STATE="${STATE_DIR}/install-state.env"
-  BACKUP_ROOT="${STATE_DIR}/install-backups"
+  # Installer rollback snapshots must never live under the service-writable
+  # state directory: the axion user owns /var/lib/axion and could otherwise
+  # swap snapshots that root later restores and executes.
+  BACKUP_ROOT="${DESTDIR}/var/lib/axion-install-backups"
   LATEST_GOOD_FILE="${BACKUP_ROOT}/latest-known-good"
 
   if [[ "$YES" == 0 && "$NONINTERACTIVE" == 0 && -t 0 && -t 1 ]]; then
@@ -549,16 +552,19 @@ acquire_lock() {
   if [[ -z "$DESTDIR" ]]; then
     LOCK_FILE="/run/lock/axion-install.lock"
     mkdir -p -- /run/lock 2>/dev/null || true
-    if [[ ! -w /run/lock && ! -w "$LOCK_FILE" ]]; then
-      LOCK_FILE="${TMPDIR:-/tmp}/axion-install.lock"
+    if [[ ! -d /run/lock || ! -w /run/lock ]]; then
+      die "cannot use /run/lock for the install lock; refusing predictable lock path"
     fi
   else
     local key
     key="$(printf '%s' "$DESTDIR" | cksum | awk '{print $1}')"
-    LOCK_FILE="${TMPDIR:-/tmp}/axion-install-staged-${key}.lock"
+    LOCK_FILE="${TMPDIR:-/tmp}/axion-install-staged-${key}-$(id -u).lock"
+  fi
+  if [[ -L "$LOCK_FILE" ]]; then
+    die "refusing symlinked install lock: $LOCK_FILE"
   fi
   if command -v flock >/dev/null 2>&1; then
-    exec 9>"$LOCK_FILE" || die "cannot open install lock: $LOCK_FILE"
+    exec 9>>"$LOCK_FILE" || die "cannot open install lock: $LOCK_FILE"
     if ! flock -n 9; then
       die "another Axion installation is already running (lock: $LOCK_FILE)"
     fi
@@ -1264,8 +1270,12 @@ and features: passive monitor grants only \fBCAP_NET_RAW\fR; inline enforcement
 or WireGuard add \fBCAP_NET_ADMIN\fR.
 .TP
 .I /var/lib/axion
-State directory (audit.jsonl, backups/, alerts-state.json, wireguard.json and
-install-backups/ containing the installer's known-good snapshots).
+Runtime service state directory (audit.jsonl, config backups/,
+alerts-state.json, wireguard.json).
+.TP
+.I /var/lib/axion-install-backups
+Root-only (0700 root:root) installer snapshots, latest-known-good pointer and
+pre-rollback backups. Kept outside the service-writable runtime state dir.
 .SH MANAGEMENT API
 The embedded console and API listen on \fBhttp://127.0.0.1:8787/\fR by default.
 Important read-only endpoints:
@@ -1543,8 +1553,9 @@ binary_mode_from_source() {
   local src="$1" mode="755"
   mode="$(stat -c '%a' "$src" 2>/dev/null || echo 755)"
   if [[ "$mode" =~ ^[0-7]+$ ]]; then
-    # Preserve the source bits but ensure the service user can read and execute.
-    mode="$(printf '%o' $(( 8#$mode | 8#0555 )))"
+    # Keep only permission bits (never setuid/setgid/sticky) and ensure the
+    # service user can read and execute.
+    mode="$(printf '%o' $(( (8#$mode & 8#0777) | 8#0555 )))"
   else
     mode="755"
   fi
@@ -2185,7 +2196,7 @@ print_plan_summary() {
     echo "               If you are on another machine, run that command there; if local 8787 is busy use local port 18787."
     echo "               $CARD_SSH_ALT"
   fi
-  echo "  footprint:   $footprint; config/unit/man < 1 MiB; backups under /var/lib/axion/install-backups"
+  echo "  footprint:   $footprint; config/unit/man < 1 MiB; backups under /var/lib/axion-install-backups"
   echo "  config:      /etc/axion/axion.toml ($CONFIG_ACTION)"
   echo "  firewall:    no nftables/NFQUEUE rules installed; no OS packages installed"
 }
@@ -2512,6 +2523,7 @@ is_real_install() {
 
 ensure_dir() {
   local dir="$1" mode="$2" owner="${3:-}"
+  [[ -L "$dir" ]] && die "refusing symlinked directory: $dir"
   if [[ ! -d "$dir" ]]; then
     mkdir -p -- "$dir" || die "failed to create directory $dir"
     chmod "$mode" -- "$dir" 2>/dev/null || true
@@ -2524,11 +2536,40 @@ ensure_dir() {
   fi
 }
 
+dir_is_root_private() {
+  local dir="$1" uid mode
+  [[ -d "$dir" && ! -L "$dir" ]] || return 1
+  uid="$(stat -c '%u' "$dir" 2>/dev/null || echo "")"
+  mode="$(stat -c '%a' "$dir" 2>/dev/null || echo "")"
+  [[ "$uid" == "0" && "$mode" =~ ^[0-7]+$ ]] || return 1
+  (( (8#$mode & 8#022) == 0 ))
+}
+
 install_atomic() {
-  local src="$1" dst="$2" mode="$3" owner="${4:-}" dir tmp
+  local src="$1" dst="$2" mode="$3" owner="${4:-}" dir stage_dir tmp uid smode
   dir="$(dirname -- "$dst")"
   mkdir -p -- "$dir" || die "failed to create directory $dir"
-  tmp="$(mktemp "${dir}/.axion-tmp.XXXXXX")" || die "failed to create temporary file beside $dst"
+  [[ -L "$dir" ]] && die "refusing symlinked destination directory: $dir"
+  stage_dir="$dir"
+  # /etc/axion and /var/lib/axion are intentionally writable by the service
+  # group/user so the console can edit config atomically. Stage root-owned
+  # files in the root-owned parent filesystem instead of creating predictable
+  # temp names in a directory a compromised service account could race.
+  if is_real_install && ! dir_is_root_private "$dir"; then
+    case "$dir" in
+      /etc/axion) stage_dir="/etc" ;;
+      /var/lib/axion) stage_dir="/var/lib" ;;
+      *) die "refusing to stage root file in writable directory: $dir" ;;
+    esac
+  fi
+  [[ -d "$stage_dir" && ! -L "$stage_dir" ]] || die "invalid staging directory: $stage_dir"
+  if is_real_install; then
+    uid="$(stat -c '%u' "$stage_dir" 2>/dev/null || echo "")"
+    smode="$(stat -c '%a' "$stage_dir" 2>/dev/null || echo "")"
+    [[ "$uid" == "0" && "$smode" =~ ^[0-7]+$ ]] || die "staging directory is not root-owned: $stage_dir"
+    (( (8#$smode & 8#022) == 0 )) || die "staging directory is group/world writable: $stage_dir"
+  fi
+  tmp="$(mktemp "${stage_dir}/.axion-tmp.XXXXXX")" || die "failed to create temporary file for $dst"
   TMP_PATHS+=("$tmp")
   cp -- "$src" "$tmp" || die "failed to stage $dst"
   chmod "$mode" -- "$tmp" 2>/dev/null || die "failed to set mode $mode on $dst"
@@ -2565,6 +2606,36 @@ pre_state_healthy() {
   return 0
 }
 
+verify_backup_root() {
+  [[ -L "$BACKUP_ROOT" ]] && die "refusing symlinked backup directory: $BACKUP_ROOT"
+  [[ -d "$BACKUP_ROOT" ]] || return 1
+  if is_real_install; then
+    local uid mode
+    uid="$(stat -c '%u' "$BACKUP_ROOT" 2>/dev/null || echo "")"
+    mode="$(stat -c '%a' "$BACKUP_ROOT" 2>/dev/null || echo "")"
+    [[ "$uid" == "0" ]] || die "refusing backup directory not owned by root: $BACKUP_ROOT"
+    [[ "$mode" =~ ^[0-7]+$ ]] || die "cannot verify permissions on backup directory: $BACKUP_ROOT"
+    (( (8#$mode & 8#022) == 0 )) || die "refusing group/world-writable backup directory: $BACKUP_ROOT (mode $mode)"
+  fi
+  return 0
+}
+
+validate_snapshot_dir() {
+  local dir="$1" base f
+  [[ -n "$dir" && -d "$dir" && ! -L "$dir" ]] || return 1
+  [[ "$(dirname -- "$dir")" == "$BACKUP_ROOT" ]] || return 1
+  base="$(basename -- "$dir")"
+  [[ "$base" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+  if is_real_install; then
+    [[ "$(stat -c '%u' "$dir" 2>/dev/null || echo "")" == "0" ]] || return 1
+  fi
+  for f in snapshot.meta axion axion.toml axion.token axion.service axion.1 install-state.env VERSION KNOWN_GOOD; do
+    [[ -L "$dir/$f" ]] && return 1
+  done
+  [[ -f "$dir/snapshot.meta" ]] || return 1
+  return 0
+}
+
 create_backup_snapshot() {
   local prefix="${1:-}" mark_known_good="${2:-1}"
   local has_any=0
@@ -2577,10 +2648,18 @@ create_backup_snapshot() {
   local ts dir
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
   dir="$BACKUP_ROOT/${prefix}${ts}"
-  [[ -e "$dir" ]] && dir="${dir}-$$"
-  mkdir -p -- "$BACKUP_ROOT" || die "failed to create backup directory $BACKUP_ROOT"
-  chmod 700 -- "$BACKUP_ROOT" 2>/dev/null || true
-  mkdir -p -- "$dir" || die "failed to create snapshot directory $dir"
+  while [[ -e "$dir" || -L "$dir" ]]; do dir="${dir}-$$"; done
+  [[ -L "$BACKUP_ROOT" ]] && die "refusing symlinked backup directory: $BACKUP_ROOT"
+  if [[ ! -e "$BACKUP_ROOT" ]]; then
+    mkdir -p -- "$BACKUP_ROOT" || die "failed to create backup directory $BACKUP_ROOT"
+    chmod 700 -- "$BACKUP_ROOT" 2>/dev/null || die "failed to restrict backup directory $BACKUP_ROOT"
+  fi
+  verify_backup_root || die "backup path is not a directory: $BACKUP_ROOT"
+  chmod 700 -- "$BACKUP_ROOT" 2>/dev/null || die "failed to restrict backup directory $BACKUP_ROOT"
+  if is_real_install; then
+    chown root:root -- "$BACKUP_ROOT" || die "failed to set root ownership on $BACKUP_ROOT"
+  fi
+  mkdir -m 700 -- "$dir" || die "failed to create snapshot directory $dir"
   chmod 700 -- "$dir" 2>/dev/null || true
 
   local meta="$dir/snapshot.meta"
@@ -2694,7 +2773,10 @@ write_install_state() {
 restore_snapshot() {
   local dir="$1"
   local meta="$dir/snapshot.meta"
-  [[ -d "$dir" && -f "$meta" ]] || { warn "backup snapshot is incomplete: $dir"; return 1; }
+  if ! validate_snapshot_dir "$dir"; then
+    warn "refusing invalid or untrusted backup snapshot: $dir"
+    return 1
+  fi
   local config_owner="root:axion"
   if ! group_exists || [[ -n "$DESTDIR" ]]; then config_owner=""; fi
 
@@ -3688,18 +3770,19 @@ do_diagnostics() {
 # --rollback
 # ---------------------------------------------------------------------------
 find_latest_known_good() {
+  verify_backup_root || return 1
   local rel=""
-  if [[ -r "$LATEST_GOOD_FILE" ]]; then
+  if [[ -r "$LATEST_GOOD_FILE" && ! -L "$LATEST_GOOD_FILE" ]]; then
     rel="$(head -n 1 "$LATEST_GOOD_FILE" 2>/dev/null | tr -d '\r\n' || true)"
-    if [[ -n "$rel" && -f "$BACKUP_ROOT/$rel/snapshot.meta" ]]; then
+    if [[ "$rel" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$rel" != "." && "$rel" != ".." ]] \
+        && validate_snapshot_dir "$BACKUP_ROOT/$rel"; then
       printf '%s' "$BACKUP_ROOT/$rel"
       return 0
     fi
   fi
-  [[ -d "$BACKUP_ROOT" ]] || return 1
   local d
   while IFS= read -r d; do
-    [[ -f "$d/snapshot.meta" ]] || continue
+    validate_snapshot_dir "$d" || continue
     if [[ -f "$d/KNOWN_GOOD" || -f "$d/axion" || -f "$d/axion.toml" ]]; then
       printf '%s' "$d"
       return 0
@@ -3849,8 +3932,9 @@ do_uninstall() {
     [[ -d /var/lib/axion ]] && paths+=("var/lib/axion")
     [[ -f /etc/systemd/system/axion.service ]] && paths+=("etc/systemd/system/axion.service")
     if [[ "${#paths[@]}" -gt 0 ]]; then
-      (umask 077 && tar -czf "$purge_backup" -C / "${paths[@]}") 2>/dev/null \
-        || warn "could not create purge backup archive (continuing with purge)"
+      if ! (umask 077 && tar -czf "$purge_backup" -C / "${paths[@]}") 2>/dev/null; then
+        die "could not create purge backup archive $purge_backup; refusing to purge without a backup (free space or set a writable /root, then retry)"
+      fi
       chmod 600 -- "$purge_backup" 2>/dev/null || true
       if [[ -f "$purge_backup" ]]; then
         log "purge backup (contains secrets, root-only 0600): $purge_backup"

@@ -14,7 +14,7 @@ use crate::config::{Action, Config, Mode};
 use crate::detection;
 use crate::dpi::{AnalysisInput, Classifier};
 use crate::flow::{unix_ms, Endpoint, FlowTable};
-use crate::packet::{self, FragmentCache, LinkType, PacketView, ParseOutcome};
+use crate::packet::{self, FragmentCache, IpProtocol, LinkType, PacketView, ParseOutcome};
 use crate::rules::{PolicySnapshot, RuleContext, RuleStore};
 use crate::telemetry::{DetectionEvent, Telemetry};
 
@@ -25,6 +25,10 @@ pub struct ProcessingResult {
     pub matched_rule: Option<String>,
     pub flow_id: Option<u64>,
     pub reason: String,
+    /// Set when the packet could not be parsed as a supported L3 frame. The
+    /// enforcement loop uses this to honor fail-closed mode instead of
+    /// accepting parser-rejected traffic by default.
+    pub malformed: bool,
 }
 
 impl ProcessingResult {
@@ -35,6 +39,14 @@ impl ProcessingResult {
             matched_rule: None,
             flow_id: None,
             reason: reason.into(),
+            malformed: false,
+        }
+    }
+
+    fn malformed(reason: impl Into<String>) -> Self {
+        Self {
+            malformed: true,
+            ..Self::allow(reason)
         }
     }
 }
@@ -331,10 +343,15 @@ impl Engine {
         match outcome {
             ParseOutcome::Packet(packet) => self.process_packet(&packet, wire_len, now),
             ParseOutcome::Fragment(fragment) => {
-                let complete = {
+                let (complete, dropped_delta) = {
                     let mut cache = self.fragments.lock();
-                    cache.insert(&fragment, self.instant_for_ms(now))
+                    let before = cache.dropped();
+                    let complete = cache.insert(&fragment, self.instant_for_ms(now));
+                    (complete, cache.dropped().saturating_sub(before))
                 };
+                for _ in 0..dropped_delta {
+                    self.telemetry.metrics.record_fragment_drop();
+                }
                 if let Some(reassembled) = complete {
                     if let ParseOutcome::Packet(packet) = packet::parse_reassembled(&reassembled) {
                         return self.process_packet(&packet, wire_len, now);
@@ -342,11 +359,13 @@ impl Engine {
                 }
                 (ProcessingResult::allow("fragment pending"), None)
             }
-            ParseOutcome::Unsupported(_) => (ProcessingResult::allow("unsupported frame"), None),
+            ParseOutcome::Unsupported(_) => {
+                (ProcessingResult::malformed("unsupported frame"), None)
+            }
             ParseOutcome::Malformed(err) => {
                 self.telemetry.metrics.record_parse_error();
                 (
-                    ProcessingResult::allow(format!("malformed packet: {err}")),
+                    ProcessingResult::malformed(format!("malformed packet: {err}")),
                     None,
                 )
             }
@@ -360,19 +379,37 @@ impl Engine {
         now: u64,
     ) -> (ProcessingResult, Option<DetectionEvent>) {
         let policy = self.rules.snapshot();
-        if self.is_bypassed(
-            &policy,
-            packet.src,
-            packet.dst,
-            packet.src_port(),
-            packet.dst_port(),
-        ) {
+        if self.is_bypassed_cidr(&policy, packet.src, packet.dst) {
             return (ProcessingResult::allow("management/allowlist bypass"), None);
         }
 
+        let previous_evictions = self.flows.evictions();
+        let previous_reuses = self.flows.tuple_reuses();
         let (entry, _created) = self.flows.get_or_create(packet, now);
         let mut state = entry.state.lock();
         entry.touch(now);
+        // Core capacity eviction / tuple reuse counters are updated by the
+        // flow table; attribute deltas from this packet before classification.
+        let evictions_now = self.flows.evictions().saturating_sub(previous_evictions);
+        if evictions_now > 0 {
+            self.telemetry
+                .metrics
+                .record_flow_expirations(evictions_now);
+        }
+        let reuses_now = self.flows.tuple_reuses().saturating_sub(previous_reuses);
+        if reuses_now > 0 {
+            for _ in 0..reuses_now {
+                self.telemetry.metrics.record_flow_reuse();
+            }
+        }
+        // Management-port bypasses protect traffic to/from the management
+        // service (the flow's server port), never an arbitrary client source
+        // port chosen by the peer. The flow orientation is derived from TCP
+        // handshake flags or the first observed packet.
+        if state.key.protocol == IpProtocol::TCP && policy.bypass_ports.contains(&state.server.port)
+        {
+            return (ProcessingResult::allow("management/allowlist bypass"), None);
+        }
         let rules = &policy.rules;
         let config = &policy.config;
         let policy_version = policy.version;
@@ -384,14 +421,7 @@ impl Engine {
             state.decision = None;
         }
         let previous_fingerprint = state.detection_fingerprint;
-        let previous_evictions = self.flows.evictions();
         let observation = state.observe(packet, wire_len, now);
-        let evictions_now = self.flows.evictions().saturating_sub(previous_evictions);
-        if evictions_now > 0 {
-            self.telemetry
-                .metrics
-                .record_flow_expirations(evictions_now);
-        }
         if observation.reassembly_truncated {
             self.telemetry.metrics.record_reassembly_truncation();
         }
@@ -641,21 +671,12 @@ impl Engine {
             matched_rule: decision.matched_rule,
             flow_id: Some(state.id),
             reason: decision.reason,
+            malformed: false,
         };
         (result, event)
     }
 
-    fn is_bypassed(
-        &self,
-        policy: &PolicySnapshot,
-        src: IpAddr,
-        dst: IpAddr,
-        src_port: u16,
-        dst_port: u16,
-    ) -> bool {
-        if policy.bypass_ports.contains(&src_port) || policy.bypass_ports.contains(&dst_port) {
-            return true;
-        }
+    fn is_bypassed_cidr(&self, policy: &PolicySnapshot, src: IpAddr, dst: IpAddr) -> bool {
         policy
             .bypass_cidrs
             .iter()
@@ -684,6 +705,12 @@ impl Engine {
         self.telemetry
             .metrics
             .set_finalized_flows(self.flows.finalized_total());
+        self.telemetry
+            .metrics
+            .set_finalized_dropped(self.flows.finalized_dropped());
+        self.telemetry
+            .metrics
+            .set_events_dropped(self.telemetry.events.dropped());
         if !self.replay_clock_enabled() {
             self.telemetry.metrics.sample();
         }
@@ -848,10 +875,39 @@ mod tests {
     }
 
     #[test]
+    fn source_port_does_not_bypass_management_port_exemption() {
+        let mut config = Config::default();
+        config.general.mode = Mode::Enforce;
+        config.firewall.bypass_tcp_ports = vec![8787];
+        let engine = engine(config);
+        let mut payload = vec![5, 1, 0, 5, 1, 0, 3, 11];
+        payload.extend_from_slice(b"example.com");
+        payload.extend_from_slice(&443u16.to_be_bytes());
+        // Client chooses source port 8787 to a blocked proxy destination: this
+        // must NOT be treated as management traffic.
+        let frame = tcp_frame([192, 0, 2, 1], [198, 51, 100, 2], 8787, 443, &payload);
+        let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
+        assert!(result.blocked, "source port 8787 must not bypass rules");
+        assert!(!result.reason.contains("bypass"));
+
+        // Destination management port remains exempt (both directions of an
+        // existing flow use the flow server port).
+        let frame = tcp_frame([192, 0, 2, 1], [198, 51, 100, 2], 50000, 8787, &payload);
+        let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
+        assert!(!result.blocked);
+        assert!(result.reason.contains("bypass"));
+        let reply = tcp_frame([198, 51, 100, 2], [192, 0, 2, 1], 8787, 50000, &payload);
+        let result = engine.process_link_frame(LinkType::Ethernet, &reply, None);
+        assert!(!result.blocked);
+        assert!(result.reason.contains("bypass"));
+    }
+
+    #[test]
     fn malformed_frames_are_allowed_and_counted() {
         let engine = engine(Config::default());
         let result = engine.process_link_frame(LinkType::Ethernet, &[1, 2, 3], None);
         assert!(!result.blocked);
+        assert!(result.malformed);
         let status = engine.telemetry.metrics.snapshot(0);
         assert_eq!(status.parse_errors, 1);
     }

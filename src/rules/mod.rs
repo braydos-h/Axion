@@ -89,6 +89,7 @@ struct CompiledRule {
     priority: i32,
     action: Action,
     log: bool,
+    expires_ms: Option<u64>,
     matcher: CompiledMatch,
     stats: Arc<RuleStats>,
 }
@@ -590,6 +591,19 @@ fn evaluate_rule(
     record_hits: bool,
     reason: &str,
 ) -> Option<Decision> {
+    if rule.expires_ms.is_some_and(|expires| ctx.now_ms > expires) {
+        trace_step_finding(
+            trace,
+            &rule.name,
+            rule.priority,
+            rule.action,
+            false,
+            "rule expired (expires_ms passed)",
+            "rule",
+            None,
+        );
+        return None;
+    }
     let matched = rule.matches(ctx);
     let matched_finding = match &matched {
         RuleMatch::Finding(finding) => Some(*finding),
@@ -757,6 +771,7 @@ fn compile_rule(rule: &RuleConfig) -> Result<CompiledRule> {
         priority: rule.priority,
         action: rule.action,
         log: rule.log,
+        expires_ms: rule.expires_ms,
         matcher: CompiledMatch {
             src_cidrs: parse_nets(&m.src_cidrs, &format!("rule {} src_cidrs", rule.name))?,
             dst_cidrs: parse_nets(&m.dst_cidrs, &format!("rule {} dst_cidrs", rule.name))?,
@@ -1023,6 +1038,30 @@ mod tests {
         let d = rules.evaluate(&ctx(&protocols, &categories, Some("api.trusted.example")));
         assert_eq!(d.action, Action::Allow);
         assert_eq!(d.matched_rule.as_deref(), Some("allow-trusted"));
+    }
+
+    #[test]
+    fn rule_expiry_supports_time_limited_allow_exceptions() {
+        let mut allow = MatchConfig::default();
+        allow.sni = vec!["*.trusted.example".to_string()];
+        let mut drop = MatchConfig::default();
+        drop.ports = vec![443];
+        let mut allow_rule = rule("temporary-allow", 1000, Action::Allow, allow);
+        allow_rule.expires_ms = Some(1_700_000_100_000);
+        let rules = Rules::from_config(&config_with_rules(vec![
+            allow_rule,
+            rule("drop-all", 10, Action::Drop, drop),
+        ]))
+        .unwrap();
+        let protocols = vec!["tls".to_string()];
+        let categories = std::collections::BTreeMap::new();
+        let mut c = ctx(&protocols, &categories, Some("api.trusted.example"));
+        assert_eq!(rules.evaluate(&c).action, Action::Allow);
+        c.findings = &[];
+        c.now_ms = 1_700_000_200_000;
+        let decision = rules.evaluate(&c);
+        assert_eq!(decision.action, Action::Drop);
+        assert_eq!(decision.matched_rule.as_deref(), Some("drop-all"));
     }
 
     #[test]

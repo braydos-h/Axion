@@ -119,8 +119,10 @@ pub struct FlowState {
     pub server_fin: bool,
     pub saw_reset: bool,
     tcp: [TcpReassembler; 2],
-    /// Bounded window of datagrams per direction (newest kept up to cap).
-    datagrams: [Vec<Vec<u8>>; 2],
+    /// Bounded window of the newest datagram payload lengths per direction;
+    /// parser input uses the flattened prefix below instead of duplicating
+    /// every datagram's bytes.
+    datagram_window: [VecDeque<usize>; 2],
     /// Flattened bounded prefix for existing parsers.
     datagram_prefix: [Vec<u8>; 2],
     pub datagrams_dropped: u64,
@@ -130,6 +132,7 @@ pub struct FlowState {
     pub analysis: Option<FlowAnalysis>,
     analyzed_client_len: usize,
     analyzed_server_len: usize,
+    analysis_runs: u32,
     last_analysis_ms: u64,
     pub decision: Option<Decision>,
     pub blocked: bool,
@@ -172,7 +175,7 @@ impl FlowState {
                 TcpReassembler::new(max_reassembly),
                 TcpReassembler::new(max_reassembly),
             ],
-            datagrams: [Vec::new(), Vec::new()],
+            datagram_window: [VecDeque::new(), VecDeque::new()],
             datagram_prefix: [Vec::new(), Vec::new()],
             datagrams_dropped: 0,
             datagrams_truncated: 0,
@@ -181,6 +184,7 @@ impl FlowState {
             analysis: None,
             analyzed_client_len: 0,
             analyzed_server_len: 0,
+            analysis_runs: 0,
             last_analysis_ms: 0,
             decision: None,
             blocked: false,
@@ -287,9 +291,9 @@ impl FlowState {
         } else if !matches!(&packet.l4, L4::Icmp(_)) {
             let payload = packet.payload();
             if !payload.is_empty() {
-                let window = &mut self.datagrams[idx];
+                let window = &mut self.datagram_window[idx];
                 if window.len() >= MAX_UDP_DATAGRAMS {
-                    window.remove(0);
+                    window.pop_front();
                     self.datagrams_dropped = self.datagrams_dropped.saturating_add(1);
                     datagram_dropped = true;
                 }
@@ -305,14 +309,15 @@ impl FlowState {
                     }
                     let take = payload.len().min(remaining);
                     self.datagram_prefix[idx].extend_from_slice(&payload[..take]);
-                    window.push(payload[..take].to_vec());
+                    window.push_back(take);
                     new_data = true;
                 }
             }
         }
 
-        let client_len = self.client_payload().len();
-        let server_len = self.server_payload().len();
+        let inspect_cap = crate::protocols::MAX_INSPECT_BYTES;
+        let client_len = self.client_payload().len().min(inspect_cap);
+        let server_len = self.server_payload().len().min(inspect_cap);
         let should_analyze = self.should_analyze(client_len, server_len, now_ms);
         Observation {
             should_analyze,
@@ -349,9 +354,11 @@ impl FlowState {
         if growth == 0 {
             return false;
         }
-        // An incomplete handshake must be re-evaluated on any meaningful new
-        // byte, including a final one-byte terminator, in either direction.
-        if analysis.incomplete && growth >= 1 {
+        // An incomplete handshake must be re-evaluated on new bytes,
+        // including a final one-byte terminator, in either direction. Bound
+        // how many times one flow can force full reanalysis on tiny growth
+        // so a byte-at-a-time incomplete stream cannot amplify CPU.
+        if analysis.incomplete && growth >= 1 && (self.analysis_runs < 256 || growth >= 512) {
             return true;
         }
         // A DNS response arrives in the reverse direction after the query was
@@ -362,9 +369,9 @@ impl FlowState {
         }
         // Short handshakes (greeting -> request -> reply, split headers) are
         // re-evaluated incrementally for every new byte up to a bounded prefix
-        // size. Beyond that, growth gates keep CPU bounded while classification
-        // is still unstable.
-        if total <= 4_096 && growth >= 1 {
+        // size and bounded run count. Beyond that, growth gates keep CPU
+        // bounded while classification is still unstable.
+        if total <= 4_096 && growth >= 1 && self.analysis_runs < 256 {
             return true;
         }
         if analysis.max_confidence < 0.90 && growth >= 32 {
@@ -390,14 +397,6 @@ impl FlowState {
             IpProtocol::UDP => &self.datagram_prefix[1],
             _ => &self.datagram_prefix[1],
         }
-    }
-
-    pub fn client_datagrams(&self) -> &[Vec<u8>] {
-        &self.datagrams[0]
-    }
-
-    pub fn server_datagrams(&self) -> &[Vec<u8>] {
-        &self.datagrams[1]
     }
 
     pub fn reassembly_stats(&self) -> (bool, bool, usize) {
@@ -432,8 +431,10 @@ impl FlowState {
                 (None, stamp) => stamp,
             };
         }
-        self.analyzed_client_len = client_len;
-        self.analyzed_server_len = server_len;
+        let inspect_cap = crate::protocols::MAX_INSPECT_BYTES;
+        self.analyzed_client_len = client_len.min(inspect_cap);
+        self.analyzed_server_len = server_len.min(inspect_cap);
+        self.analysis_runs = self.analysis_runs.saturating_add(1);
         self.last_analysis_ms = now_ms;
         self.analysis = Some(analysis);
     }
@@ -486,7 +487,7 @@ impl FlowState {
         FlowSnapshot {
             id: self.id,
             findings: analysis.map(|a| a.findings.clone()).unwrap_or_default(),
-            datagrams_retained: self.datagrams[0].len() + self.datagrams[1].len(),
+            datagrams_retained: self.datagram_window[0].len() + self.datagram_window[1].len(),
             datagrams_dropped: self.datagrams_dropped,
             datagrams_truncated: self.datagrams_truncated,
             client: self.client.to_string(),
@@ -673,6 +674,7 @@ pub struct FlowTable {
     max_flows: usize,
     max_reassembly: usize,
     next_id: AtomicU64,
+    eviction_lock: Mutex<()>,
     evictions: AtomicU64,
     tuple_reuses: AtomicU64,
     finalized: Mutex<VecDeque<FinalFlowRecord>>,
@@ -688,6 +690,7 @@ impl FlowTable {
             max_flows: max_flows.max(16),
             max_reassembly,
             next_id: AtomicU64::new(1),
+            eviction_lock: Mutex::new(()),
             evictions: AtomicU64::new(0),
             tuple_reuses: AtomicU64::new(0),
             finalized: Mutex::new(VecDeque::new()),
@@ -709,13 +712,11 @@ impl FlowTable {
             _ => (src, dst),
         };
         if let Some(entry) = self.flows.get(&key) {
-            let reset = {
-                let state = entry.state.lock();
-                state.is_new_connection_syn(packet)
-            };
-            if reset {
-                let entry = Arc::clone(entry.value());
-                let mut state = entry.state.lock();
+            let entry = Arc::clone(entry.value());
+            // Hold the flow lock across check + snapshot + reset so two
+            // concurrent SYNs cannot both reset and emit a bogus final record.
+            let mut state = entry.state.lock();
+            if state.is_new_connection_syn(packet) {
                 let old = state.snapshot(now_ms);
                 self.record_final(FinalFlowRecord {
                     findings: old.findings.clone(),
@@ -730,10 +731,11 @@ impl FlowTable {
                 drop(state);
                 return (entry, true);
             }
-            return (Arc::clone(entry.value()), false);
+            drop(state);
+            return (entry, false);
         }
         if self.flows.len() >= self.max_flows {
-            self.evict_oldest();
+            self.evict_to_low_watermark();
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut created = false;
@@ -815,22 +817,32 @@ impl FlowTable {
     }
 
     pub fn gc(&self, now_ms: u64, idle_timeout_ms: u64) -> usize {
-        let mut expired: Vec<(u64, FlowKey, bool)> = Vec::new();
+        let _guard = self.eviction_lock.lock();
+        let mut expired: Vec<(u64, FlowKey, u64, bool)> = Vec::new();
         for entry in self.flows.iter() {
-            let timeout = if entry.value().terminated() {
-                2_000
-            } else {
-                idle_timeout_ms
-            };
-            if now_ms.saturating_sub(entry.value().last_seen()) >= timeout {
+            let last_seen = entry.value().last_seen();
+            let terminated = entry.value().terminated();
+            let timeout = if terminated { 2_000 } else { idle_timeout_ms };
+            if now_ms.saturating_sub(last_seen) >= timeout {
                 let id = entry.value().state.lock().id;
-                expired.push((id, *entry.key(), entry.value().terminated()));
+                expired.push((id, *entry.key(), last_seen, terminated));
             }
         }
-        expired.sort_by_key(|(id, _, _)| *id);
+        expired.sort_by_key(|(id, _, _, _)| *id);
         let mut removed = 0usize;
-        for (_id, key, terminated) in expired {
-            if let Some((_, entry)) = self.flows.remove(&key) {
+        for (_id, key, last_seen_before, terminated) in expired {
+            // Re-check freshness under the shard write lock: a packet or
+            // tuple reuse may have touched the flow after the scan above.
+            let removed_entry = match self.flows.entry(key) {
+                dashmap::mapref::entry::Entry::Occupied(occ)
+                    if occ.get().last_seen() == last_seen_before
+                        && occ.get().terminated() == terminated =>
+                {
+                    Some(occ.remove())
+                }
+                _ => None,
+            };
+            if let Some(entry) = removed_entry {
                 let snapshot = entry.state.lock().snapshot(now_ms);
                 self.record_final(FinalFlowRecord {
                     findings: snapshot.findings.clone(),
@@ -850,8 +862,17 @@ impl FlowTable {
         removed
     }
 
-    fn evict_oldest(&self) {
-        let oldest = self
+    /// Batch capacity eviction: scan once, remove down to a low watermark,
+    /// and re-check freshness under the shard lock before removing each flow.
+    fn evict_to_low_watermark(&self) {
+        let _guard = self.eviction_lock.lock();
+        let len = self.flows.len();
+        if len < self.max_flows {
+            return;
+        }
+        let target = (self.max_flows * 9 / 10).max(1);
+        let remove_count = len.saturating_sub(target).max(1);
+        let mut candidates: Vec<(u64, u64, FlowKey)> = self
             .flows
             .iter()
             .map(|entry| {
@@ -861,18 +882,30 @@ impl FlowTable {
                     *entry.key(),
                 )
             })
-            .min_by_key(|(last_seen, id, _)| (*last_seen, *id))
-            .map(|(_, _, key)| key);
-        if let Some(key) = oldest {
-            if let Some((_, entry)) = self.flows.remove(&key) {
-                let snapshot = entry.state.lock().snapshot(entry.last_seen());
+            .collect();
+        candidates.sort_by_key(|(last_seen, id, _)| (*last_seen, *id));
+        let mut evicted = 0u64;
+        for (last_seen_before, _id, key) in candidates.into_iter().take(remove_count) {
+            let removed_entry = match self.flows.entry(key) {
+                dashmap::mapref::entry::Entry::Occupied(occ)
+                    if occ.get().last_seen() == last_seen_before =>
+                {
+                    Some(occ.remove())
+                }
+                _ => None,
+            };
+            if let Some(entry) = removed_entry {
+                let snapshot = entry.state.lock().snapshot(last_seen_before);
                 self.record_final(FinalFlowRecord {
                     findings: snapshot.findings.clone(),
                     snapshot,
                     reason: "eviction".to_string(),
                 });
-                self.evictions.fetch_add(1, Ordering::Relaxed);
+                evicted += 1;
             }
+        }
+        if evicted > 0 {
+            self.evictions.fetch_add(evicted, Ordering::Relaxed);
         }
     }
 
@@ -881,10 +914,32 @@ impl FlowTable {
     }
 
     pub fn snapshots(&self, limit: usize) -> Vec<FlowSnapshot> {
-        let mut out = self.snapshots_all();
-        out.sort_by_key(|f| std::cmp::Reverse(f.last_seen_ms));
-        out.truncate(limit);
-        out
+        if limit == 0 {
+            return Vec::new();
+        }
+        let now = unix_ms();
+        let mut keys: Vec<(u64, u64, FlowKey)> = self
+            .flows
+            .iter()
+            .map(|entry| {
+                (
+                    entry.value().last_seen(),
+                    entry.value().state.lock().id,
+                    *entry.key(),
+                )
+            })
+            .collect();
+        keys.sort_by_key(|(last_seen, id, _)| {
+            (std::cmp::Reverse(*last_seen), std::cmp::Reverse(*id))
+        });
+        keys.truncate(limit);
+        keys.into_iter()
+            .filter_map(|(_, _, key)| {
+                self.flows
+                    .get(&key)
+                    .map(|entry| entry.value().state.lock().snapshot(now))
+            })
+            .collect()
     }
 
     pub fn snapshots_all(&self) -> Vec<FlowSnapshot> {

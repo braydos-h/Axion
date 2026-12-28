@@ -511,7 +511,9 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                 .iter_mut()
                 .find(|f| f.protocol == "http-connect")
             {
-                finding.auto_action_eligible = true;
+                // Only a fully framed CONNECT request (completed header block)
+                // is eligible; truncated header lines must stay monitor-only.
+                finding.auto_action_eligible = info.complete;
             }
             // Wait for the proxy's CONNECT response (2xx/4xx/407) to refine the
             // stage; the inner TLS is visible only after the header block.
@@ -659,8 +661,9 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                         finding.evidence.push(item);
                     }
                     // A complete CONNECT request stays eligible for automatic
-                    // action regardless of whether the tunnel succeeded.
-                    finding.auto_action_eligible = true;
+                    // action regardless of whether the tunnel succeeded;
+                    // incomplete/truncated requests never become eligible.
+                    finding.auto_action_eligible = request.complete;
                 }
                 if matches!(
                     new_stage,
@@ -1336,6 +1339,25 @@ mod tests {
         let a = analyze(input(request, &[]), &config());
         assert!(a.proxy_score > 0.9);
         assert!(a.detected_protocols.contains(&"http-connect".to_string()));
+        let finding = a
+            .findings
+            .iter()
+            .find(|f| f.protocol == "http-connect")
+            .expect("http-connect finding");
+        assert!(finding.auto_action_eligible);
+    }
+
+    #[test]
+    fn incomplete_http_connect_is_not_auto_action_eligible() {
+        let partial = b"CONNECT example.com:443 HTTP/1.1\r\n";
+        let a = analyze(input(partial, &[]), &config());
+        assert!(a.incomplete);
+        if let Some(finding) = a.findings.iter().find(|f| f.protocol == "http-connect") {
+            assert!(
+                !finding.auto_action_eligible,
+                "truncated CONNECT header block must not be eligible for automatic action"
+            );
+        }
     }
 
     #[test]

@@ -112,6 +112,7 @@ jobs:
           AXION_RELEASE_SIGNING_KEY: ${{ runner.temp }}/signing/release-key.pem
         run: |
           set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/signing/release-key.pem"' EXIT
           VERSION="${TAG#v}"
           X86="dist/axion-${TAG}-linux-x86_64.tar.gz"
           ARM="dist/axion-${TAG}-linux-aarch64.tar.gz"
@@ -183,3 +184,6 @@ jobs:
             "axion-${TAG}-linux-aarch64.tar.gz" "axion-${TAG}-linux-x86_64.tar.gz" | sort > /tmp/axion-expected
           diff -u /tmp/axion-expected /tmp/axion-assets
           gh release edit "$TAG" --draft=false
+      - name: Remove staged signing material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/signing"

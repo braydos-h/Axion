@@ -120,19 +120,33 @@ where
     }
     engine.maintenance();
     engine.finalize_active_flows("eof");
-    let flow_records = engine.final_flow_records();
+    let limit = limit.clamp(1, 100_000);
+    // Bound both exported representations (used by CLI JSON and PCAP Lab) by
+    // the requested limit; finalized_total/finalized_dropped still report the
+    // complete streaming totals.
+    let flow_records: Vec<FinalFlowRecord> = engine
+        .final_flow_records()
+        .into_iter()
+        .take(limit)
+        .collect();
     let flows: Vec<FlowSnapshot> = flow_records
         .iter()
-        .take(100_000)
         .map(|record| record.snapshot.clone())
         .collect();
     let finalized_total = engine.flows().finalized_total();
     let finalized_dropped = engine.flows().finalized_dropped();
-    let limit = limit.clamp(1, 100_000);
     engine
         .telemetry()
         .metrics
         .set_finalized_flows(finalized_total);
+    engine
+        .telemetry()
+        .metrics
+        .set_finalized_dropped(finalized_dropped);
+    engine
+        .telemetry()
+        .metrics
+        .set_events_dropped(engine.telemetry().events.dropped());
     let metrics = engine.telemetry().metrics.snapshot(engine.active_flows());
     Ok(Some(InspectReport {
         pcap: label.to_string(),

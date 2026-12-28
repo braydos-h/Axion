@@ -14,7 +14,15 @@ fn ethernet(payload: &[u8]) -> Vec<u8> {
     frame
 }
 
-fn tcp_frame(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16, seq: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+fn tcp_frame(
+    src: [u8; 4],
+    dst: [u8; 4],
+    sport: u16,
+    dport: u16,
+    seq: u32,
+    flags: u8,
+    payload: &[u8],
+) -> Vec<u8> {
     let mut ip = vec![0u8; 20];
     ip[0] = 0x45;
     ip[2..4].copy_from_slice(&((20 + 20 + payload.len()) as u16).to_be_bytes());
@@ -79,17 +87,32 @@ fn mixed_ten_thousand_flow_replay_identical_at_different_speeds() {
             let mut payload = vec![5, 1, 0, 5, 1, 0, 3, 11];
             payload.extend_from_slice(b"example.com");
             payload.extend_from_slice(&443u16.to_be_bytes());
-            records.push((sec, usec.saturating_add(500), tcp_frame(src, dst, sport, 1080, 1001, 0x18, &payload)));
+            records.push((
+                sec,
+                usec.saturating_add(500),
+                tcp_frame(src, dst, sport, 1080, 1001, 0x18, &payload),
+            ));
         } else {
             let request = b"GET /index HTTP/1.1\r\nHost: benign.example\r\n\r\n";
-            records.push((sec, usec.saturating_add(500), tcp_frame(src, dst, sport, 443, 1001, 0x18, request)));
+            records.push((
+                sec,
+                usec.saturating_add(500),
+                tcp_frame(src, dst, sport, 443, 1001, 0x18, request),
+            ));
         }
     }
     // Append a backwards timestamp and an identical timestamp to define/verify
     // monotonic clamping and identical-timestamp handling.
     let src = [10, 250, 0, 1];
-    let back = tcp_frame(src, [198, 51, 100, 30], 5555, 80, 1, 0x18,
-        b"GET /backwards HTTP/1.1\r\nHost: t.example\r\n\r\n");
+    let back = tcp_frame(
+        src,
+        [198, 51, 100, 30],
+        5555,
+        80,
+        1,
+        0x18,
+        b"GET /backwards HTTP/1.1\r\nHost: t.example\r\n\r\n",
+    );
     records.push((base_sec - 100, 0, back.clone()));
     records.push((base_sec + 100, 0, back));
 
@@ -135,19 +158,38 @@ fn mixed_ten_thousand_flow_replay_identical_at_different_speeds() {
     let digest = |report: &axion::inspect::InspectReport| {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         use std::hash::{Hash, Hasher};
-        serde_json::to_string(&report.flow_records).unwrap().hash(&mut hasher);
-        serde_json::to_string(&report.events).unwrap().hash(&mut hasher);
-        serde_json::to_string(&report.metrics.protocols).unwrap().hash(&mut hasher);
+        serde_json::to_string(&report.flow_records)
+            .unwrap()
+            .hash(&mut hasher);
+        serde_json::to_string(&report.events)
+            .unwrap()
+            .hash(&mut hasher);
+        serde_json::to_string(&report.metrics.protocols)
+            .unwrap()
+            .hash(&mut hasher);
         hasher.finish()
     };
-    assert_eq!(digest(&fast), digest(&slow), "replay speed changed decisions/records/events");
+    assert_eq!(
+        digest(&fast),
+        digest(&slow),
+        "replay speed changed decisions/records/events"
+    );
 
     // Capture timestamps are in events; the backwards timestamp was clamped.
-    assert!(fast.events.iter().all(|event| event.ts_ms >= base_sec as u64 * 1000 - 100 * 1000));
+    assert!(fast
+        .events
+        .iter()
+        .all(|event| event.ts_ms >= base_sec as u64 * 1000 - 100 * 1000));
     let socks_records = fast
         .flow_records
         .iter()
-        .filter(|record| record.snapshot.detected_protocols.iter().any(|p| p == "socks5"))
+        .filter(|record| {
+            record
+                .snapshot
+                .detected_protocols
+                .iter()
+                .any(|p| p == "socks5")
+        })
         .count();
     let expected_socks = (total_flows as usize).div_ceil(100);
     assert_eq!(socks_records, expected_socks);
@@ -157,7 +199,10 @@ fn mixed_ten_thousand_flow_replay_identical_at_different_speeds() {
         .iter()
         .filter(|record| record.snapshot.action == "drop")
         .count();
-    assert_eq!(blocked, socks_records, "only direct SOCKS5 evidence should would-block");
+    assert_eq!(
+        blocked, socks_records,
+        "only direct SOCKS5 evidence should would-block"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::DetectionConfig;
 use crate::packet::IpProtocol;
-use crate::protocols::registry;
 use crate::protocols::dns::{dns_type_name, parse_dns, DnsInfo};
 use crate::protocols::http::{parse_http, HttpInfo};
 use crate::protocols::http2::{parse_http2, Http2Info};
@@ -19,6 +18,7 @@ use crate::protocols::plaintext_proxy::{
     byte_entropy, parse_trojan, parse_vless, TrojanInfo, VlessInfo,
 };
 use crate::protocols::quic::{parse_quic, QuicInfo};
+use crate::protocols::registry;
 use crate::protocols::socks::{parse_socks, SocksInfo};
 use crate::protocols::tls::{parse_tls, TlsInfo};
 use crate::protocols::{looks_like_tls_record, MAX_INSPECT_BYTES};
@@ -90,12 +90,7 @@ impl Default for Finding {
 
 impl Finding {
     /// Construct a finding using the shared protocol registry for metadata.
-    pub fn new(
-        protocol: &str,
-        category: &str,
-        confidence: f32,
-        evidence: Vec<String>,
-    ) -> Self {
+    pub fn new(protocol: &str, category: &str, confidence: f32, evidence: Vec<String>) -> Self {
         let confidence = confidence.clamp(0.0, 1.0);
         let spec = registry::lookup(protocol);
         Self {
@@ -309,8 +304,8 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
     let client_hello = parse_tls(client).filter(|t| t.handshake == "client_hello");
     let server_hello = parse_tls(server).filter(|t| t.handshake == "server_hello");
     if let Some(info) = &client_hello {
-        let version = crate::protocols::tls::highest_offered_version(info)
-            .unwrap_or(info.legacy_version);
+        let version =
+            crate::protocols::tls::highest_offered_version(info).unwrap_or(info.legacy_version);
         let version_name = crate::protocols::tls::tls_version_name(version);
         let evidence = format!(
             "TLS {} ClientHello, {} ciphers, {} extensions",
@@ -430,21 +425,23 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
             "record_header",
             &["tls_record_truncated"],
         );
-    } else if client_hello.is_some() && looks_like_tls_record(server) {
-        if crate::protocols::tls::tls_record_incomplete(server) {
-            out.incomplete = true;
-        }
+    } else if client_hello.is_some()
+        && looks_like_tls_record(server)
+        && crate::protocols::tls::tls_record_incomplete(server)
+    {
+        out.incomplete = true;
     }
 
     // --- HTTP/1.x (both directions) ---------------------------------------
     let client_http = parse_http(client);
     let server_http = parse_http(server);
-    if tcp && client_http.is_none() && server_http.is_none() {
-        if crate::protocols::http::http_looks_incomplete(client)
-            || crate::protocols::http::http_looks_incomplete(server)
-        {
-            out.incomplete = true;
-        }
+    if tcp
+        && client_http.is_none()
+        && server_http.is_none()
+        && (crate::protocols::http::http_looks_incomplete(client)
+            || crate::protocols::http::http_looks_incomplete(server))
+    {
+        out.incomplete = true;
     }
     if let Some(info) = &client_http {
         out.incomplete |= info.truncated && !info.complete;
@@ -495,9 +492,8 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
             out.evidence.push(format!("HTTP host: {host}"));
         }
         if info.has_proxy_auth {
-            out.evidence.push(
-                "Proxy-Authorization header present (credentials not retained)".to_string(),
-            );
+            out.evidence
+                .push("Proxy-Authorization header present (credentials not retained)".to_string());
         }
         if info.connect {
             add_directed(
@@ -510,7 +506,11 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                 "connect_request",
                 &["http_connect_request"],
             );
-            if let Some(finding) = out.findings.iter_mut().find(|f| f.protocol == "http-connect") {
+            if let Some(finding) = out
+                .findings
+                .iter_mut()
+                .find(|f| f.protocol == "http-connect")
+            {
                 finding.auto_action_eligible = true;
             }
             // Wait for the proxy's CONNECT response (2xx/4xx/407) to refine the
@@ -518,7 +518,10 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
             if server_http.is_none() {
                 out.incomplete = true;
             }
-            for (tail, direction) in [(after_headers(client), "client_to_server"), (after_headers(server), "server_to_client")] {
+            for (tail, direction) in [
+                (after_headers(client), "client_to_server"),
+                (after_headers(server), "server_to_client"),
+            ] {
                 if let Some(tail) = tail {
                     if let Some(tls) = parse_tls(tail) {
                         add_directed(
@@ -526,7 +529,10 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                             "tls-in-connect",
                             CAT_ENCRYPTED,
                             0.98,
-                            vec![format!("TLS {} observed inside CONNECT tunnel", tls.handshake)],
+                            vec![format!(
+                                "TLS {} observed inside CONNECT tunnel",
+                                tls.handshake
+                            )],
                             direction,
                             "inner_tls",
                             &["connect_inner_tls"],
@@ -635,8 +641,10 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                 } else {
                     ("connect_request", "connect_response_incomplete")
                 };
-                if let Some(finding) =
-                    out.findings.iter_mut().find(|f| f.protocol == "http-connect")
+                if let Some(finding) = out
+                    .findings
+                    .iter_mut()
+                    .find(|f| f.protocol == "http-connect")
                 {
                     finding.handshake_stage = new_stage.to_string();
                     if !finding.reason_codes.iter().any(|r| r == reason) {
@@ -654,7 +662,10 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                     // action regardless of whether the tunnel succeeded.
                     finding.auto_action_eligible = true;
                 }
-                if matches!(new_stage, "connect_established" | "connect_auth_required" | "connect_refused") {
+                if matches!(
+                    new_stage,
+                    "connect_established" | "connect_auth_required" | "connect_refused"
+                ) {
                     // The CONNECT exchange is complete; do not keep
                     // reclassifying every payload byte on this flow.
                     out.incomplete = false;
@@ -771,7 +782,11 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                 confidence,
                 evidence,
                 "client_to_server",
-                if info.is_initial { "initial" } else { "long_header" },
+                if info.is_initial {
+                    "initial"
+                } else {
+                    "long_header"
+                },
                 &["quic_header_parsed"],
             );
             if let Some(hello) = &info.client_hello {
@@ -828,7 +843,9 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                 evidence.push(format!("method selected 0x{method:02x}"));
             }
             if let Some(outcome) = &info.auth_outcome {
-                evidence.push(format!("authentication outcome: {outcome} (secrets not retained)"));
+                evidence.push(format!(
+                    "authentication outcome: {outcome} (secrets not retained)"
+                ));
             }
             if let Some(reply) = &info.reply_name {
                 evidence.push(format!("reply: {reply}"));
@@ -936,10 +953,7 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
             );
         };
         if tcp {
-            for (data, direction) in [
-                (client.as_ref(), "client_to_server"),
-                (server.as_ref(), "server_to_client"),
-            ] {
+            for (data, direction) in [(client, "client_to_server"), (server, "server_to_client")] {
                 if let Some(mut obs) = vpn::detect_ssh(data, transport) {
                     obs.direction = direction;
                     add_obs(&mut out, obs);
@@ -1164,8 +1178,8 @@ fn add_directed(
     stage: &str,
     reason_codes: &[&str],
 ) {
-    let mut finding = Finding::new(protocol, category, confidence, evidence)
-        .with_direction(direction);
+    let mut finding =
+        Finding::new(protocol, category, confidence, evidence).with_direction(direction);
     if !stage.is_empty() {
         finding = finding.with_stage(stage);
     }
@@ -1199,8 +1213,7 @@ fn merge_finding(out: &mut FlowAnalysis, incoming: Finding) {
                 }
             }
         }
-        existing
-            .auto_action_eligible |= incoming.auto_action_eligible;
+        existing.auto_action_eligible |= incoming.auto_action_eligible;
         for item in incoming.evidence {
             if !existing.evidence.contains(&item) {
                 existing.evidence.push(item);

@@ -180,26 +180,22 @@ fn parse_server(data: &[u8]) -> Option<SocksInfo> {
                 }
                 // Full request reply requires RSV=0 and a valid ATYP/address.
                 if rest.len() >= 4 && rest[2] == 0 && rest[1] <= 8 {
-                    if let Some((address, _atype, port, consumed)) =
-                        parse_address_typed(&rest[3..])
+                    if let Some((address, _atype, port, consumed)) = parse_address_typed(&rest[3..])
                     {
                         result.reply_code = Some(rest[1]);
                         result.reply_name = Some(socks5_reply_name(rest[1]).to_string());
                         result.address = Some(address);
                         result.port = Some(port);
+                        let _ = consumed;
                         result.stage = "reply".to_string();
                         result.incomplete = false;
                         saw = true;
-                        offset += 3 + consumed;
                         break;
                     }
                 }
                 // Method selection: exactly two bytes before the next server
                 // frame (auth reply/reply), or a partial full reply header.
-                if rest.len() == 2
-                    || (rest.len() >= 3 && rest[2] != 0)
-                    || rest[1] > 8
-                {
+                if rest.len() == 2 || (rest.len() >= 3 && rest[2] != 0) || rest[1] > 8 {
                     result.selected_method = Some(rest[1]);
                     result.stage = "method_selection".to_string();
                     result.incomplete = false;
@@ -635,11 +631,7 @@ mod tests {
     #[test]
     fn socks4_reply_is_parsed() {
         let reply = [0, 90, 0, 0, 0, 0, 0, 0];
-        let info = parse_socks_pair(
-            &[4, 1, 0, 80, 1, 2, 3, 4, 0],
-            &reply,
-        )
-        .unwrap();
+        let info = parse_socks_pair(&[4, 1, 0, 80, 1, 2, 3, 4, 0], &reply).unwrap();
         assert_eq!(info.stage, "connect_established");
         assert_eq!(info.reply_code, Some(90));
         let reply = [0, 91, 0, 0, 0, 0, 0, 0];
@@ -651,5 +643,4 @@ mod tests {
     fn rejects_bad_version() {
         assert!(parse_socks(&[3, 1, 2], true).is_none());
     }
-
 }

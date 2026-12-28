@@ -53,9 +53,11 @@ pub fn http_looks_incomplete(data: &[u8]) -> bool {
     if data.starts_with(b"HTTP/1.") {
         return data.len() <= 8 || data[8] == b' ' || data[8].is_ascii_digit();
     }
-    let first = data.iter().position(|b| *b == b' ' || *b == b'\r' || *b == b'\n');
+    let first = data
+        .iter()
+        .position(|b| *b == b' ' || *b == b'\r' || *b == b'\n');
     match first {
-        Some(sp) if sp >= 3 && sp <= 16 => data[..sp]
+        Some(sp) if (3..=16).contains(&sp) => data[..sp]
             .iter()
             .all(|b| b.is_ascii_uppercase() || *b == b'-'),
         None if data.len() <= 16 => data.iter().all(|b| b.is_ascii_uppercase() || *b == b'-'),
@@ -132,11 +134,7 @@ pub fn parse_http(data: &[u8]) -> Option<HttpInfo> {
             let port = port?;
             info.host = Some(host.clone());
             info.authority_port = Some(port);
-            info.target = Some(format!(
-                "{}:{}",
-                bracket_if_ipv6(&host),
-                port
-            ));
+            info.target = Some(format!("{}:{}", bracket_if_ipv6(&host), port));
             info.target_form = "authority".to_string();
         } else if method == b"OPTIONS" && target == b"*" {
             info.target_form = "asterisk".to_string();
@@ -161,8 +159,8 @@ pub fn parse_http(data: &[u8]) -> Option<HttpInfo> {
 
     // A trailing single CRLF/LF after the last header is not a terminator; the
     // blank line requires two line endings (\r\n\r\n or \n\n).
-    let complete = text.windows(4).any(|w| w == b"\r\n\r\n")
-        || text.windows(2).any(|w| w == b"\n\n");
+    let complete =
+        text.windows(4).any(|w| w == b"\r\n\r\n") || text.windows(2).any(|w| w == b"\n\n");
     let mut header_bytes = first.len() + 1;
     for raw in lines.take(MAX_HEADERS + 1) {
         let line = trim_cr(raw);
@@ -416,8 +414,15 @@ fn split_query(path: &[u8]) -> (&[u8], bool) {
 
 fn sanitize_path(target: &[u8]) -> (String, bool) {
     let (path, has_query) = split_query(target);
-    let path = if path.is_empty() { b"/".as_slice() } else { path };
-    (String::from_utf8_lossy(path).chars().take(512).collect(), has_query)
+    let path = if path.is_empty() {
+        b"/".as_slice()
+    } else {
+        path
+    };
+    (
+        String::from_utf8_lossy(path).chars().take(512).collect(),
+        has_query,
+    )
 }
 
 fn parse_absolute_target(target: &[u8]) -> Option<(String, Option<u16>, String, bool)> {
@@ -435,7 +440,11 @@ fn parse_absolute_target(target: &[u8]) -> Option<(String, Option<u16>, String, 
     let (host, port) = parse_authority(authority.as_bytes(), false)?;
     let path_and_more = &rest[authority_end..];
     let (path, has_query) = split_query(path_and_more.as_bytes());
-    let path = if path.is_empty() { b"/".as_slice() } else { path };
+    let path = if path.is_empty() {
+        b"/".as_slice()
+    } else {
+        path
+    };
     let sanitized = format!(
         "{}://{}{}",
         scheme.to_ascii_lowercase(),
@@ -452,12 +461,18 @@ fn sanitize_location_host(value: &[u8]) -> Option<String> {
     }
     if let Some(rest) = text.strip_prefix("//") {
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let authority = rest[..end].rsplit_once('@').map(|(_, h)| h).unwrap_or(&rest[..end]);
+        let authority = rest[..end]
+            .rsplit_once('@')
+            .map(|(_, h)| h)
+            .unwrap_or(&rest[..end]);
         return parse_authority(authority.as_bytes(), false).map(|(host, _)| host);
     }
     if let Some((_, after)) = text.split_once("://") {
         let end = after.find(['/', '?', '#']).unwrap_or(after.len());
-        let authority = after[..end].rsplit_once('@').map(|(_, h)| h).unwrap_or(&after[..end]);
+        let authority = after[..end]
+            .rsplit_once('@')
+            .map(|(_, h)| h)
+            .unwrap_or(&after[..end]);
         return parse_authority(authority.as_bytes(), false).map(|(host, _)| host);
     }
     if text.starts_with('/') {
@@ -500,7 +515,8 @@ mod tests {
 
     #[test]
     fn parses_absolute_form_and_strips_query_and_userinfo() {
-        let data = b"GET http://example.com/path?token=secret HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        let data =
+            b"GET http://example.com/path?token=secret HTTP/1.1\r\nHost: example.com\r\n\r\n";
         let info = parse_http(data).unwrap();
         assert!(info.absolute_form);
         assert_eq!(info.host.as_deref(), Some("example.com"));
@@ -526,7 +542,8 @@ mod tests {
         assert_eq!(info.status, Some(407));
         assert!(info.auth_challenge);
         assert_eq!(info.proxy_auth_scheme.as_deref(), Some("basic"));
-        let request = b"GET / HTTP/1.1\r\nHost: example.com\r\nProxy-Authorization: Basic c2VjcmV0\r\n\r\n";
+        let request =
+            b"GET / HTTP/1.1\r\nHost: example.com\r\nProxy-Authorization: Basic c2VjcmV0\r\n\r\n";
         let info = parse_http(request).unwrap();
         assert!(info.has_proxy_auth);
         assert!(!format!("{info:?}").contains("c2VjcmV0"));
@@ -534,7 +551,8 @@ mod tests {
 
     #[test]
     fn parses_redirect_location_host_only() {
-        let response = b"HTTP/1.1 302 Found\r\nLocation: https://other.example/secret?token=x\r\n\r\n";
+        let response =
+            b"HTTP/1.1 302 Found\r\nLocation: https://other.example/secret?token=x\r\n\r\n";
         let info = parse_http(response).unwrap();
         assert!(info.redirect);
         assert_eq!(info.location_host.as_deref(), Some("other.example"));
@@ -574,7 +592,9 @@ mod tests {
         assert!(info.truncated);
         assert!(!info.complete);
         assert!(http_looks_incomplete(b"GET / HTTP/1.1\r\nHost: exam"));
-        assert!(!http_looks_incomplete(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"));
+        assert!(!http_looks_incomplete(
+            b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"
+        ));
     }
 
     #[test]

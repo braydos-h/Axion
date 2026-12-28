@@ -170,9 +170,7 @@ fn trace_step(
     reason: &str,
     source: &str,
 ) {
-    trace_step_finding(
-        trace, rule, priority, action, matched, reason, source, None,
-    );
+    trace_step_finding(trace, rule, priority, action, matched, reason, source, None);
 }
 
 #[derive(Debug, Clone)]
@@ -332,13 +330,9 @@ impl Rules {
 
         if self.allow_rules_first {
             for rule in self.rules.iter().filter(|r| r.action == Action::Allow) {
-                if let Some(decision) = evaluate_rule(
-                    rule,
-                    ctx,
-                    &mut trace,
-                    record_hits,
-                    "ALLOW rule matched",
-                ) {
+                if let Some(decision) =
+                    evaluate_rule(rule, ctx, &mut trace, record_hits, "ALLOW rule matched")
+                {
                     return decision;
                 }
             }
@@ -414,7 +408,8 @@ impl Rules {
             .iter()
             .filter(|r| !self.allow_rules_first || r.action != Action::Allow)
         {
-            if let Some(decision) = evaluate_rule(rule, ctx, &mut trace, record_hits, "rule matched")
+            if let Some(decision) =
+                evaluate_rule(rule, ctx, &mut trace, record_hits, "rule matched")
             {
                 return decision;
             }
@@ -434,15 +429,16 @@ impl Rules {
                         .partial_cmp(&b.confidence)
                         .unwrap_or(std::cmp::Ordering::Equal)
                 });
-            let auto_hit = strongest_auto.is_some_and(|f| {
-                f.confidence > 0.0 && f.confidence >= self.auto_block_confidence
-            });
+            let auto_hit = strongest_auto
+                .is_some_and(|f| f.confidence > 0.0 && f.confidence >= self.auto_block_confidence);
             let auto_reason = match strongest_auto {
                 Some(f) if auto_hit => format!(
                     "eligible {} finding {:.2} >= auto-block threshold {:.2}",
                     f.protocol, f.confidence, self.auto_block_confidence
                 ),
-                _ => "no positive eligible direct proxy finding vs auto-block threshold".to_string(),
+                _ => {
+                    "no positive eligible direct proxy finding vs auto-block threshold".to_string()
+                }
             };
             trace_step_finding(
                 &mut trace,
@@ -486,9 +482,8 @@ impl Rules {
                         .partial_cmp(&b.confidence)
                         .unwrap_or(std::cmp::Ordering::Equal)
                 });
-            let monitor_hit = strongest.is_some_and(|f| {
-                f.confidence > 0.0 && f.confidence >= self.monitor_confidence
-            });
+            let monitor_hit = strongest
+                .is_some_and(|f| f.confidence > 0.0 && f.confidence >= self.monitor_confidence);
             let monitor_reason = match strongest {
                 Some(f) if monitor_hit => format!(
                     "{} finding {:.2} >= monitor threshold {:.2}",
@@ -1126,9 +1121,16 @@ mod tests {
         c.findings = &findings;
         c.confidence = 0.99;
         let d = rules.evaluate(&c);
-        assert_eq!(d.action, Action::Allow, "weak REALITY hint must not borrow TLS 0.99");
+        assert_eq!(
+            d.action,
+            Action::Allow,
+            "weak REALITY hint must not borrow TLS 0.99"
+        );
         let trace = rules.evaluate_with_trace(&c);
-        assert!(!trace.steps.iter().any(|s| s.rule == "deny-reality" && s.matched));
+        assert!(!trace
+            .steps
+            .iter()
+            .any(|s| s.rule == "deny-reality" && s.matched));
 
         // The same rule matches when its own finding is strong enough.
         let strong = vec![Finding::new(
@@ -1210,19 +1212,20 @@ mod tests {
         let mut m = MatchConfig::default();
         m.protocols = vec!["socks5".into()];
         m.min_confidence = 0.9;
-        let rules = Rules::from_config(&config_with_rules(vec![rule(
-            "socks",
-            50,
-            Action::Drop,
-            m,
-        )]))
-        .unwrap();
+        let rules =
+            Rules::from_config(&config_with_rules(vec![rule("socks", 50, Action::Drop, m)]))
+                .unwrap();
         let protocols = vec!["tls".into(), "socks5".into()];
         let categories = std::collections::BTreeMap::new();
         let findings = vec![
             Finding::new("tls", crate::dpi::CAT_ENCRYPTED, 0.99, vec![]),
-            Finding::new("socks5", crate::dpi::CAT_PROXY, 0.20, vec!["greeting".into()])
-                .with_stage("greeting"),
+            Finding::new(
+                "socks5",
+                crate::dpi::CAT_PROXY,
+                0.20,
+                vec!["greeting".into()],
+            )
+            .with_stage("greeting"),
         ];
         let mut c = ctx(&protocols, &categories, None);
         c.findings = &findings;
@@ -1230,10 +1233,7 @@ mod tests {
         assert_eq!(rules.evaluate(&c).action, Action::Allow);
         let trace = rules.evaluate_with_trace(&c);
         assert_eq!(trace.decision.action, Action::Allow);
-        assert!(trace
-            .steps
-            .iter()
-            .any(|s| s.rule == "socks" && !s.matched));
+        assert!(trace.steps.iter().any(|s| s.rule == "socks" && !s.matched));
     }
 
     #[test]
@@ -1347,7 +1347,9 @@ mod tests {
         let d = rules.evaluate(&c);
         assert_eq!(d.action, Action::Drop);
         assert_eq!(d.matched_rule.as_deref(), Some("endpoint:lab-endpoint-1"));
-        assert!(d.reason_codes.contains(&"no_protocol_detection_credit".to_string()));
+        assert!(d
+            .reason_codes
+            .contains(&"no_protocol_detection_credit".to_string()));
         assert_eq!(d.matched_protocol, None);
         // Expired policy no longer denies (and does not trigger builtin).
         c.now_ms = 1_700_000_200_000;
@@ -1370,7 +1372,10 @@ mod tests {
         assert_eq!(d.action, Action::Allow);
         assert_eq!(d.matched_rule.as_deref(), Some("allow-endpoint-owner"));
         let trace = rules2.evaluate_with_trace(&c);
-        assert!(trace.steps.iter().any(|s| s.rule == "allow-endpoint-owner" && s.matched));
+        assert!(trace
+            .steps
+            .iter()
+            .any(|s| s.rule == "allow-endpoint-owner" && s.matched));
     }
 
     #[test]

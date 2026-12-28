@@ -27,7 +27,8 @@ pub enum Transport {
 /// Type 1 initiation is exactly 148 bytes, type 2 response 92, type 3 cookie
 /// reply 64, type 4 transport data >= 32 bytes. Reserved bytes must be zero.
 pub fn detect_wireguard(data: &[u8], transport: Transport) -> Option<VpnObservation> {
-    if transport != Transport::Udp || data.len() < 4 || data[1] != 0 || data[2] != 0 || data[3] != 0 {
+    if transport != Transport::Udp || data.len() < 4 || data[1] != 0 || data[2] != 0 || data[3] != 0
+    {
         return None;
     }
     match data[0] {
@@ -45,7 +46,8 @@ pub fn detect_wireguard(data: &[u8], transport: Transport) -> Option<VpnObservat
                 confidence: 0.97,
                 stage: "handshake_initiation",
                 direction: "client_to_server",
-                evidence: "WireGuard handshake initiation structure (148 bytes, reserved=0)".to_string(),
+                evidence: "WireGuard handshake initiation structure (148 bytes, reserved=0)"
+                    .to_string(),
                 reason_code: "wireguard_handshake_structure",
                 incomplete: false,
             })
@@ -62,7 +64,8 @@ pub fn detect_wireguard(data: &[u8], transport: Transport) -> Option<VpnObservat
                 confidence: 0.97,
                 stage: "handshake_response",
                 direction: "server_to_client",
-                evidence: "WireGuard handshake response structure (92 bytes, reserved=0)".to_string(),
+                evidence: "WireGuard handshake response structure (92 bytes, reserved=0)"
+                    .to_string(),
                 reason_code: "wireguard_handshake_structure",
                 incomplete: false,
             })
@@ -224,10 +227,10 @@ pub fn detect_ikev2(data: &[u8], transport: Transport) -> Option<VpnObservation>
         stage: name,
         direction: client_side,
         evidence: format!(
-            "IKEv2 {} header (version 2.0, length {}, {}){}; negotiation only, no established data path proven",
+            "IKEv2 {} header (version 2.0, length {}, next payload {}){}; negotiation only, no established data path proven",
             name,
             declared,
-            format!("next payload {}", ike[16]),
+            ike[16],
             if natt { ", NAT-T non-ESP marker" } else { "" }
         ),
         reason_code: "ikev2_header_structure",
@@ -290,7 +293,10 @@ pub fn detect_ssh(data: &[u8], transport: Transport) -> Option<VpnObservation> {
     };
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     let text = std::str::from_utf8(line).ok()?;
-    if !(text.starts_with("SSH-2.0-") || text.starts_with("SSH-1.99-") || text.starts_with("SSH-1.5-")) {
+    if !(text.starts_with("SSH-2.0-")
+        || text.starts_with("SSH-1.99-")
+        || text.starts_with("SSH-1.5-"))
+    {
         return None;
     }
     if text.len() < 8 || !text.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
@@ -303,7 +309,11 @@ pub fn detect_ssh(data: &[u8], transport: Transport) -> Option<VpnObservation> {
         direction: "either",
         evidence: format!(
             "SSH identification exchange ({})",
-            if line_end.is_some() { "complete line" } else { "line incomplete" }
+            if line_end.is_some() {
+                "complete line"
+            } else {
+                "line incomplete"
+            }
         ),
         reason_code: "ssh_banner",
         incomplete: line_end.is_none(),
@@ -328,7 +338,10 @@ pub fn detect_esp(data: &[u8], transport: Transport) -> Option<VpnObservation> {
         confidence: 0.78,
         stage: "esp_packet",
         direction: "either",
-        evidence: format!("IPsec ESP packet (IP protocol 50, {} bytes); encrypted payload not inspected", data.len()),
+        evidence: format!(
+            "IPsec ESP packet (IP protocol 50, {} bytes); encrypted payload not inspected",
+            data.len()
+        ),
         reason_code: "esp_ip_protocol",
         incomplete: false,
     })
@@ -367,7 +380,10 @@ mod tests {
     fn wireguard_cookie_reply() {
         let mut cookie = vec![0u8; 64];
         cookie[0] = 3;
-        assert_eq!(detect_wireguard(&cookie, Transport::Udp).unwrap().stage, "cookie_reply");
+        assert_eq!(
+            detect_wireguard(&cookie, Transport::Udp).unwrap().stage,
+            "cookie_reply"
+        );
     }
 
     #[test]
@@ -412,7 +428,11 @@ mod tests {
         let ssh = b"SSH-2.0-OpenSSH_9.6\r\n";
         let obs = detect_ssh(ssh, Transport::Tcp).unwrap();
         assert_eq!(obs.stage, "identification");
-        assert!(detect_ssh(b"SSH-2.0-partial", Transport::Tcp).unwrap().incomplete);
+        assert!(
+            detect_ssh(b"SSH-2.0-partial", Transport::Tcp)
+                .unwrap()
+                .incomplete
+        );
         assert!(detect_ssh(b"GET / HTTP/1.1\r\n", Transport::Tcp).is_none());
     }
 

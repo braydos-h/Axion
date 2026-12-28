@@ -261,7 +261,10 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         } else if api_only {
             "API-only mode: no capture path is active".to_string()
         } else {
-            format!("no observation path is active; backend={}", backend_display(config.capture.backend))
+            format!(
+                "no observation path is active; backend={}",
+                backend_display(config.capture.backend)
+            )
         },
     ));
     let privileges_status = if config.general.mode == crate::config::Mode::Enforce
@@ -312,7 +315,10 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         ),
     ));
     let bypass_ok = config.firewall.bypass_tcp_ports.contains(&22)
-        || config.firewall.bypass_tcp_ports.contains(&config.api.bind.port());
+        || config
+            .firewall
+            .bypass_tcp_ports
+            .contains(&config.api.bind.port());
     checks.push(readiness_check(
         "management_rescue",
         if bypass_ok { "pass" } else { "warn" },
@@ -408,7 +414,10 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         && has_traffic
         && capture.last_error.is_none()
         && !degraded
-        && !matches!(state, "error" | "stopped" | "api_only" | "waiting_for_traffic");
+        && !matches!(
+            state,
+            "error" | "stopped" | "api_only" | "waiting_for_traffic"
+        );
 
     let next_action = match state {
         "setup_pending" => "Complete setup at the console URL (loopback or SSH-forwarded).".to_string(),
@@ -516,7 +525,10 @@ fn bind_socket_to_interface(socket: &std::net::UdpSocket, interface: &str) -> st
 }
 
 #[cfg(not(target_os = "linux"))]
-fn bind_socket_to_interface(_socket: &std::net::UdpSocket, _interface: &str) -> std::io::Result<()> {
+fn bind_socket_to_interface(
+    _socket: &std::net::UdpSocket,
+    _interface: &str,
+) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -548,15 +560,12 @@ fn run_visibility_test(runtime: &Runtime) -> Value {
             } else {
                 Ok(())
             };
-            let addr: std::net::SocketAddr = destination.parse().unwrap_or_else(|_| {
-                "192.0.2.1:53".parse().expect("valid test-net address")
-            });
+            let addr: std::net::SocketAddr = destination
+                .parse()
+                .unwrap_or_else(|_| "192.0.2.1:53".parse().expect("valid test-net address"));
             let mut sent = 0u32;
             for _ in 0..3 {
-                if socket
-                    .send_to(b"AXION-VISIBILITY-CHECK", addr)
-                    .is_ok()
-                {
+                if socket.send_to(b"AXION-VISIBILITY-CHECK", addr).is_ok() {
                     sent += 1;
                 }
             }

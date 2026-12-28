@@ -388,7 +388,9 @@ impl Engine {
         let observation = state.observe(packet, wire_len, now);
         let evictions_now = self.flows.evictions().saturating_sub(previous_evictions);
         if evictions_now > 0 {
-            self.telemetry.metrics.record_flow_expirations(evictions_now);
+            self.telemetry
+                .metrics
+                .record_flow_expirations(evictions_now);
         }
         if observation.reassembly_truncated {
             self.telemetry.metrics.record_reassembly_truncation();
@@ -617,14 +619,14 @@ impl Engine {
         if newly_blocked {
             self.telemetry.metrics.record_blocked_flow();
         }
-        if analysis_changed && state.first_finding_ms.is_none() {
-            if state
+        if analysis_changed
+            && state.first_finding_ms.is_none()
+            && state
                 .analysis
                 .as_ref()
                 .is_some_and(|analysis| !analysis.findings.is_empty())
-            {
-                state.first_finding_ms = Some(now);
-            }
+        {
+            state.first_finding_ms = Some(now);
         }
         if observation.should_analyze {
             if let Some(analysis) = state.analysis.as_mut() {
@@ -672,7 +674,9 @@ impl Engine {
             * 1000;
         let expired = self.flows.gc(now, idle_timeout_ms);
         if expired > 0 {
-            self.telemetry.metrics.record_flow_expirations(expired as u64);
+            self.telemetry
+                .metrics
+                .record_flow_expirations(expired as u64);
         }
         self.fragments.lock().expire(self.instant_for_ms(now));
         let active = self.flows.active_flows();

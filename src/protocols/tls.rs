@@ -86,7 +86,11 @@ pub fn parse_tls(data: &[u8]) -> Option<TlsInfo> {
         let content_type = data[offset];
         let version = u16::from_be_bytes([data[offset + 1], data[offset + 2]]);
         let length = u16::from_be_bytes([data[offset + 3], data[offset + 4]]) as usize;
-        if content_type != 22 || !(0x0300..=0x0304).contains(&version) || length == 0 || length > 18_432 {
+        if content_type != 22
+            || !(0x0300..=0x0304).contains(&version)
+            || length == 0
+            || length > 18_432
+        {
             break;
         }
         if record_count == 0 {

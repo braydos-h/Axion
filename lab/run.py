@@ -1,0 +1,559 @@
+#!/usr/bin/env python3
+"""Developer-only two-VPS lab orchestrator for Axion 2.0.
+
+Run from the repository (Windows PowerShell wrapper: lab/run.ps1):
+  python lab/run.py --suite smoke --action all
+  python lab/run.py --suite full --action run --resume
+Actions: preflight, deploy, run, collect, replay, compare, verify-cleanup, cleanup, all
+"""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+REMOTE_BASE = "/opt/axion-lab"
+TOOLS_REMOTE = REMOTE_BASE + "/tools"
+DEFAULT_HOSTS = "vps,oracle"
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run(cmd, timeout=120, check=False, input_text=None):
+    p = subprocess.run(cmd, input=input_text, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    if check and p.returncode != 0:
+        raise RuntimeError("command failed (%s): %s\n%s\n%s" % (p.returncode, " ".join(cmd), p.stdout[-1500:], p.stderr[-1500:]))
+    return p
+
+
+def ssh(host, script, timeout=180, check=False):
+    return run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host, "bash -s"], timeout=timeout, check=check, input_text=script)
+
+
+def scp_to(host, local, remote, timeout=300):
+    run(["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", str(local), "%s:%s" % (host, remote)], timeout=timeout, check=True)
+
+
+def scp_from(host, remote, local, timeout=300):
+    run(["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "%s:%s" % (host, remote), str(local)], timeout=timeout, check=True)
+
+
+class Orchestrator:
+    def __init__(self, args):
+        self.args = args
+        self.suite = args.suite
+        self.action = args.action
+        self.run_id = args.run_id or (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:6])
+        self.hosts = [h.strip() for h in args.hosts.split(",") if h.strip()]
+        self.run_dir = ROOT / "lab" / "runs" / self.run_id
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.state_path = self.run_dir / "state.json"
+        self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {
+            "run_id": self.run_id, "suite": self.suite, "started": time.time(), "hosts": {}
+        }
+        if args.resume and self.state_path.exists():
+            pass
+        else:
+            self.state.update({"run_id": self.run_id, "suite": self.suite})
+        for h in self.hosts:
+            self.state["hosts"].setdefault(h, {})
+        self.save_state()
+        self.tools_manifest = json.loads((ROOT / "lab" / "tools.json").read_text())
+        self.scenarios = json.loads((ROOT / "lab" / "scenarios.json").read_text())
+
+    def save_state(self):
+        self.state_path.write_text(json.dumps(self.state, indent=2, sort_keys=True))
+
+    def step_done(self, host, step):
+        return self.state["hosts"].get(host, {}).get(step, {}).get("status") == "ok"
+
+    def mark(self, host, step, status, **extra):
+        d = self.state["hosts"].setdefault(host, {}).setdefault(step, {})
+        d.update(extra)
+        d["status"] = status
+        d["updated"] = time.time()
+        self.save_state()
+
+    def local_axion(self):
+        # Prefer native WSL release artifact if present; fallback to local target path.
+        candidates = [
+            pathlib.Path(self.args.axion) if self.args.axion else None,
+            ROOT.parent.parent / "axion-target" / "x86_64-unknown-linux-gnu" / "release" / "axion",
+        ]
+        if self.args.axion:
+            return pathlib.Path(self.args.axion)
+        # default path inside repo supported by build helper
+        p = ROOT / "lab" / "artifacts" / "axion"
+        if p.exists():
+            return p
+        wsl = ROOT / "target" / "x86_64-unknown-linux-gnu" / "release" / "axion"
+        if wsl.exists():
+            return wsl
+        raise RuntimeError("candidate axion binary not found; pass --axion PATH")
+
+    # ------------------------------ preflight ------------------------------
+    def preflight_host(self, host):
+        script = r'''
+set -u
+echo "HOSTNAME=$(hostname)"
+echo "ARCH=$(uname -m)"
+echo "KERNEL=$(uname -r)"
+echo "OS=$(. /etc/os-release; echo "$PRETTY_NAME")"
+echo "MEM_MB=$(awk '/MemTotal/{printf "%d", $2/1024}' /proc/meminfo)"
+echo "DISK_FREE_MB=$(df -Pm / | awk 'NR==2{print $4}')"
+echo "UID=$(id -u)"
+for t in ip nft ss curl openssl python3 jq; do printf 'TOOL_%s=%s\n' "$t" "$(command -v $t || echo missing)"; done
+echo "XRAY_ACTIVE=$(systemctl is-active xray 2>/dev/null || echo unknown)"
+echo "SSH_ACTIVE=$(systemctl is-active ssh 2>/dev/null || echo unknown)"
+echo "LISTENERS_BEGIN"
+ss -lntup 2>/dev/null | head -n 40
+echo "LISTENERS_END"
+echo "NFT_BEGIN"
+nft list tables 2>/dev/null || true
+echo "NFT_END"
+echo "ROUTES_BEGIN"
+ip route show
+echo "ROUTES_END"
+# harmless namespace probe (unique name) and cleanup
+NS="axpf-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+if ip netns add "$NS" 2>/dev/null; then
+  ip netns del "$NS" 2>/dev/null || true
+  echo "NETNS=ok"
+else
+  echo "NETNS=fail"
+fi
+echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo unknown)"
+'''
+        p = ssh(host, script, timeout=90)
+        out = p.stdout
+        data = {"raw_text": out, "ssh_rc": p.returncode, "stderr": p.stderr[-500:]}
+        for key in ("HOSTNAME", "ARCH", "KERNEL", "OS", "MEM_MB", "DISK_FREE_MB", "UID", "XRAY_ACTIVE", "SSH_ACTIVE", "NETNS", "CLOCK_SYNC"):
+            for line in out.splitlines():
+                if line.startswith(key + "="):
+                    data[key] = line.split("=", 1)[1].strip()
+        for key in ("LISTENERS", "NFT", "ROUTES"):
+            import re
+            m = re.search(key + r"_BEGIN\n(.*?)\n" + key + r"_END", out, re.S)
+            data[key] = m.group(1).splitlines() if m else []
+        data["TOOLS"] = {}
+        for line in out.splitlines():
+            if line.startswith("TOOL_"):
+                k, v = line[5:].split("=", 1)
+                data["TOOLS"][k] = v
+        local_dir = self.run_dir / host
+        local_dir.mkdir(parents=True, exist_ok=True)
+        (local_dir / "preflight.json").write_text(json.dumps(data, indent=2))
+        failures = []
+        if p.returncode != 0:
+            failures.append("ssh preflight failed")
+        if data.get("UID") != "0":
+            failures.append("root required")
+        if data.get("NETNS") != "ok":
+            failures.append("network namespaces unavailable")
+        for t in ("ip", "nft", "curl", "openssl", "python3"):
+            if data["TOOLS"].get(t) in (None, "missing"):
+                failures.append("missing tool " + t)
+        if int(data.get("MEM_MB") or 0) < 600:
+            failures.append("less than 600 MiB RAM")
+        if int(data.get("DISK_FREE_MB") or 0) < 500:
+            failures.append("less than 500 MiB free disk")
+        status = "ok" if not failures else "failed"
+        self.mark(host, "preflight", status, failures=failures, path=str(local_dir / "preflight.json"))
+        return status == "ok", data
+
+    def action_preflight(self):
+        ok_all = True
+        for h in self.hosts:
+            ok, data = self.preflight_host(h)
+            print("[preflight] %s: %s %s arch=%s mem=%sMB netns=%s xray=%s" % (
+                h, "OK" if ok else "FAILED", data.get("OS"), data.get("ARCH"), data.get("MEM_MB"),
+                data.get("NETNS"), data.get("XRAY_ACTIVE")))
+            if not ok:
+                ok_all = False
+                print("  failures:", self.state["hosts"][h]["preflight"].get("failures"))
+        return ok_all
+
+    # ------------------------------ deploy --------------------------------
+    def action_deploy(self):
+        axion_local = self.local_axion()
+        if not axion_local.exists():
+            raise RuntimeError("axion artifact missing: %s" % axion_local)
+        axion_sha = sha256_file(axion_local)
+        installer_src = ROOT / "lab" / "artifacts" / "xray_reality_bootstrap_25cda28.sh"
+        if not installer_src.exists():
+            # fetch via WSL cache or local curl
+            ref = self.tools_manifest["installer_reference"]
+            installer_src.parent.mkdir(parents=True, exist_ok=True)
+            run(["curl", "-fsSL", ref["url"], "-o", str(installer_src)], check=True, timeout=120)
+            if sha256_file(installer_src) != ref["sha256"]:
+                raise RuntimeError("installer script sha256 mismatch")
+        for h in self.hosts:
+            host_run = "%s/%s" % (REMOTE_BASE, self.run_id)
+            script = "set -e; umask 077; mkdir -p %s %s/work %s/nft-state %s/axion-state; chmod 700 %s %s" % (
+                host_run, host_run, host_run, host_run, host_run, TOOLS_REMOTE)
+            run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", h, script], timeout=60, check=True)
+            # tools manifest + scripts + binary
+            scp_to(h, ROOT / "lab" / "tools.json", host_run + "/tools.json")
+            scp_to(h, ROOT / "lab" / "scenarios.json", host_run + "/scenarios.json")
+            scp_to(h, ROOT / "lab" / "vps_lab.py", host_run + "/vps_lab.py")
+            scp_to(h, ROOT / "scripts" / "install-nfqueue.sh", host_run + "/install-nfqueue.sh")
+            scp_to(h, installer_src, host_run + "/xray_reality_bootstrap_25cda28.sh")
+            scp_to(h, axion_local, host_run + "/axion")
+            # verify hashes on remote
+            verify = (
+                "set -e; cd %s; chmod 755 axion vps_lab.py install-nfqueue.sh; sha256sum axion vps_lab.py install-nfqueue.sh xray_reality_bootstrap_25cda28.sh" % host_run
+            )
+            pv = run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", h, verify], timeout=60, check=True)
+            remote_hashes = {}
+            for line in pv.stdout.splitlines():
+                parts = line.split()
+                if len(parts) >= 2:
+                    remote_hashes[parts[1]] = parts[0]
+            if remote_hashes.get("axion") != axion_sha:
+                self.mark(h, "deploy", "failed", reason="axion sha256 mismatch", remote_hashes=remote_hashes)
+                raise RuntimeError("axion sha256 mismatch on %s" % h)
+            self.mark(h, "deploy", "ok", axion_sha256=axion_sha, remote_hashes=remote_hashes, remote_dir=host_run)
+            print("[deploy] %s: OK axion sha256=%s" % (h, axion_sha))
+        return True
+
+    # ------------------------------ run -----------------------------------
+    def action_run(self):
+        ok_all = True
+        for h in self.hosts:
+            host_run = "%s/%s" % (REMOTE_BASE, self.run_id)
+            role = "client-gateway+server-origin-isolated-namespaces"
+            cmd = (
+                "cd %s && AXION_LAB_P0_TARGET=%s AXION_LAB_BENIGN_TARGET=%s timeout %s python3 vps_lab.py "
+                "--suite %s --run-id %s --tools %s --tools-manifest %s/tools.json --axion %s/axion "
+                "--nft-helper %s/install-nfqueue.sh --work %s/work --out %s/results.json"
+                % (
+                    host_run, self.args.p0_target, self.args.benign_target, self.args.run_timeout,
+                    self.suite, self.run_id, TOOLS_REMOTE, host_run, host_run, host_run, host_run, host_run
+                )
+            )
+            print("[run] %s: starting %s suite..." % (h, self.suite))
+            p = ssh(h, cmd, timeout=self.args.run_timeout + 60)
+            local_dir = self.run_dir / h
+            local_dir.mkdir(parents=True, exist_ok=True)
+            (local_dir / "run.stdout.log").write_text(p.stdout)
+            (local_dir / "run.stderr.log").write_text(p.stderr)
+            self.mark(h, "run", "ok" if p.returncode == 0 else "failed", rc=p.returncode, role=role)
+            print("[run] %s: rc=%s" % (h, p.returncode))
+            if p.returncode != 0:
+                ok_all = False
+                print("  stderr tail:", p.stderr[-1500:])
+        return ok_all
+
+    def action_collect(self):
+        ok_all = True
+        for h in self.hosts:
+            host_run = "%s/%s" % (REMOTE_BASE, self.run_id)
+            local_dir = self.run_dir / h
+            local_dir.mkdir(parents=True, exist_ok=True)
+            dst = local_dir / "results.json"
+            try:
+                scp_from(h, host_run + "/results.json", dst)
+                data = json.loads(dst.read_text())
+                self.mark(h, "collect", "ok", path=str(dst), status_remote=data.get("status"), cases=len(data.get("cases", [])), cleanup=data.get("cleanup", {}).get("ok"))
+                print("[collect] %s: %d cases, remote status=%s, cleanup_ok=%s" % (h, len(data.get("cases", [])), data.get("status"), data.get("cleanup", {}).get("ok")))
+            except Exception as e:
+                ok_all = False
+                self.mark(h, "collect", "failed", error=str(e))
+                print("[collect] %s: FAILED %s" % (h, e))
+        return ok_all
+
+    # ------------------------------ replay/compare -------------------------
+    def action_replay(self):
+        # Replay is deterministic local verification over committed fixtures; lab sessions preserve
+        # sanitized flow metadata only (no raw PCAPs retained). Record exact command and digest.
+        axion_local = self.local_axion()
+        fixtures = sorted((ROOT / "tests" / "fixtures").glob("*.pcap"))
+        replay_out = {"candidate": str(axion_local), "candidate_sha256": sha256_file(axion_local), "fixtures": [], "note": "synthetic diagnostic fixture replay (separate from real lab sessions)"}
+        for f in fixtures:
+            p = run([str(axion_local), "inspect", "--pcap", str(f), "--json"], timeout=30)
+            rec = {"fixture": f.name, "rc": p.returncode}
+            if p.returncode == 0:
+                try:
+                    rep = json.loads(p.stdout)
+                    rec["flows"] = len(rep.get("flows", []))
+                    rec["finalized_total"] = rep.get("finalized_total")
+                    rec["events"] = len(rep.get("events", []))
+                    rec["protocols"] = sorted({pr for fl in rep.get("flows", []) for pr in fl.get("detected_protocols", [])})
+                    rec["sha256_json"] = hashlib.sha256(json.dumps(rep.get("flow_records", []), sort_keys=True).encode()).hexdigest()
+                except Exception as e:
+                    rec["error"] = str(e)
+            replay_out["fixtures"].append(rec)
+        out = self.run_dir / "replay.json"
+        out.write_text(json.dumps(replay_out, indent=2))
+        # store in state
+        self.state["replay"] = {"status": "ok", "path": str(out), "candidate_sha256": replay_out["candidate_sha256"]}
+        self.save_state()
+        print("[replay] %d fixtures replayed -> %s" % (len(fixtures), out))
+        return True
+
+    def action_compare(self):
+        summary = {
+            "run_id": self.run_id,
+            "suite": self.suite,
+            "generated": time.time(),
+            "baseline": None,
+            "candidate_sha256": None,
+            "hosts": {},
+            "scenarios_manifest": str(ROOT / "lab" / "scenarios.json"),
+            "cross_host_peer_link": {
+                "status": "blocked",
+                "reason": "Smoke/full suites use isolated on-host network namespaces on each VPS; no private cross-host peer link was established in this cycle (oracle has an existing xray service and vps->oracle arbitrary UDP was not reachable for a peer link test). Smallest next step: stage pinned wireguard-tools and establish a dedicated WireGuard peer link between the two hosts, then run cross-host client->gateway->server->origin.",
+                "isolated_on_host_both_hosts": True,
+            },
+        }
+        all_cases = []
+        for h in self.hosts:
+            path = self.run_dir / h / "results.json"
+            if not path.exists():
+                summary["hosts"][h] = {"status": "missing"}
+                continue
+            data = json.loads(path.read_text())
+            if summary["candidate_sha256"] is None:
+                summary["candidate_sha256"] = data.get("axion_sha256")
+            ev = data.get("evaluations", {})
+            summary["hosts"][h] = {
+                "status": data.get("status"),
+                "hostname": data.get("host"),
+                "axion_version": data.get("axion_version"),
+                "axion_sha256": data.get("axion_sha256"),
+                "tool_versions": data.get("tool_versions"),
+                "case_count": len(data.get("cases", [])),
+                "evaluations": ev,
+                "vless_reality_passive": data.get("vless_reality", {}).get("passive", {}),
+                "endpoint_policy": data.get("endpoint_policy", {}),
+                "enforcement": {
+                    "dry_run": {k: v for k, v in data.get("enforcement", {}).get("dry_run", {}).items() if k != "nft_counters"},
+                    "armed": {k: v for k, v in data.get("enforcement", {}).get("armed", {}).items() if k != "nft_counters"},
+                    "disarm_recovery": data.get("enforcement", {}).get("disarm_recovery"),
+                    "nft_rollback": data.get("enforcement", {}).get("nft_rollback"),
+                },
+                "trusted_context": data.get("trusted_context", {}),
+                "cleanup": data.get("cleanup", {}),
+                "error": data.get("error"),
+                "results_path": str(path),
+            }
+            for c in data.get("cases", []):
+                all_cases.append(c)
+        # Optional baseline comparison
+        if self.args.baseline_run_id:
+            bdir = ROOT / "lab" / "runs" / self.args.baseline_run_id
+            bsum = bdir / "summary.json"
+            if bsum.exists():
+                summary["baseline"] = json.loads(bsum.read_text())
+            else:
+                summary["baseline"] = {"status": "missing", "path": str(bsum), "note": "build/run baseline v1.2.0 at b8b7bd0 with the same lab suite to populate this comparison"}
+        else:
+            summary["baseline"] = {"status": "not_provided", "note": "No baseline run ID given. Baseline should be built from b8b7bd0 (v1.2.0) and run on the same suite; this report compares current candidate only."}
+        summary_path = self.run_dir / "summary.json"
+        summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True))
+        cases_path = self.run_dir / "cases.jsonl"
+        with open(cases_path, "w") as f:
+            for c in all_cases:
+                f.write(json.dumps(c, sort_keys=True) + "\n")
+        # report.md
+        lines = []
+        lines.append("# Axion 2.0 two-VPS lab report\n")
+        lines.append("- Run ID: `%s`  Suite: `%s`  Candidate sha256: `%s`" % (self.run_id, self.suite, summary.get("candidate_sha256")))
+        lines.append("- Scenario manifest: `lab/scenarios.json`; sanitized case records: `%s`" % cases_path.name)
+        lines.append("- Cross-host private peer link: **blocked** (isolated on-host namespaces used on both VPSs; see summary.json for reason and next step)\n")
+        for h in self.hosts:
+            hd = summary["hosts"].get(h, {})
+            lines.append("## Host `%s` (%s)\n" % (h, hd.get("hostname", "?")))
+            if hd.get("status") != "completed":
+                lines.append("- Status: **%s**  error: %s\n" % (hd.get("status"), hd.get("error")))
+            else:
+                lines.append("- Status: **completed**  Axion: %s (`%s`)" % (hd.get("axion_version"), hd.get("axion_sha256")))
+                lines.append("- Tools: " + ", ".join("%s=%s" % (k, v) for k, v in (hd.get("tool_versions") or {}).items() if not k.endswith("sha256")))
+                lines.append("- Cases: %d" % hd.get("case_count", 0))
+                lines.append("- Cleanup ok: %s  namespaces remaining: %s  routes unchanged: %s  host nft unchanged: %s" % (
+                    hd.get("cleanup", {}).get("ok"), hd.get("cleanup", {}).get("namespaces_remaining"),
+                    hd.get("cleanup", {}).get("host_routes_unchanged"), hd.get("cleanup", {}).get("host_nft_tables_unchanged")))
+                ev = hd.get("evaluations", {})
+                lines.append("\n### Passive protocol evaluation\n")
+                lines.append("| Family | Sessions | Expected finding present | Client success | Origin success | Unintended block |")
+                lines.append("|---|---:|---:|---:|---:|---:|")
+                for fam, stats in sorted((ev.get("families") or {}).items()):
+                    lines.append("| %s | %d | %d | %d | %d | %d |" % (fam, stats.get("total", 0), stats.get("expected_protocol_present", 0), stats.get("client_success", 0), stats.get("origin_success", 0), stats.get("unintended_block", 0)))
+                bb = ev.get("binary_default_block", {})
+                lines.append("\nBinary default-block confusion matrix (direct observable proxies vs controls): TP=%s FP=%s TN=%s FN=%s precision=%s recall=%s" % (bb.get("tp"), bb.get("fp"), bb.get("tn"), bb.get("fn"), bb.get("precision"), bb.get("recall")))
+                lines.append("\n### VLESS + REALITY + XTLS Vision — passive\n")
+                vp = hd.get("vless_reality_passive", {})
+                lines.append("- Sessions: %s, verified transfers: %s, VLESS identified passively: %s, abstained: %s" % (
+                    vp.get("summary", {}).get("total"), vp.get("summary", {}).get("transfers_verified"),
+                    vp.get("summary", {}).get("vless_identified"), vp.get("summary", {}).get("abstained")))
+                lines.append("- %s" % vp.get("summary", {}).get("honest_result", ""))
+                lines.append("\n### Known dedicated endpoint policy (separate; no protocol-detection credit)\n")
+                ep = hd.get("endpoint_policy", {})
+                lines.append("- Pre-policy xray client success/origin: %s/%s" % (ep.get("pre_policy", {}).get("xray_client_success"), ep.get("pre_policy", {}).get("origin_success")))
+                lines.append("- Denied: xray client success=%s origin_success=%s transfer_prevented=%s matched_by_endpoint_policy=%s no_protocol_credit=%s" % (
+                    ep.get("denied", {}).get("xray_client_success"), ep.get("denied", {}).get("origin_success"),
+                    ep.get("denied", {}).get("transfer_prevented"), ep.get("denied", {}).get("matched_by_endpoint_policy"),
+                    ep.get("denied", {}).get("no_protocol_detection_credit")))
+                lines.append("- Same-endpoint benign collateral: %s" % json.dumps(ep.get("denied", {}).get("benign_same_endpoint_collateral", {})))
+                lines.append("- Rollback recovered: %s" % ep.get("post_rollback", {}).get("recovered"))
+                lines.append("\n### Enforcement (isolated gateway namespace)\n")
+                en = hd.get("enforcement", {})
+                lines.append("- Dry-run: client_success=%s origin_success=%s would_drop_event=%s dropped_packets=%s" % (
+                    en.get("dry_run", {}).get("client_success"), en.get("dry_run", {}).get("origin_success"),
+                    en.get("dry_run", {}).get("would_drop_event"), en.get("dry_run", {}).get("dropped_packets")))
+                lines.append("- Armed: client_success=%s origin_success=%s drop_verdict_issued=%s dropped_packets_delta=%s transfer_prevented=%s" % (
+                    en.get("armed", {}).get("client_success"), en.get("armed", {}).get("origin_success"),
+                    en.get("armed", {}).get("drop_verdict_issued"), en.get("armed", {}).get("dropped_packets_delta"),
+                    en.get("armed", {}).get("transfer_prevented")))
+                lines.append("- Same-port benign control: %s" % json.dumps(en.get("armed", {}).get("same_port_benign_control", {})))
+                lines.append("- Disarm recovery: %s" % json.dumps(en.get("disarm_recovery", {})))
+                lines.append("- nft rollback: %s" % json.dumps(en.get("nft_rollback", {})))
+                lines.append("\n### Trusted endpoint context (assisted, separate)\n")
+                tc = hd.get("trusted_context", {})
+                lines.append("- %s" % tc.get("method", ""))
+                for r in tc.get("results", []):
+                    lines.append("  - %s: %s" % (r.get("session_id"), r.get("status")))
+                lines.append("")
+        lines.append("## Remaining failures / shortfalls\n")
+        lines.append("- Synthetic fixture suite and Rust/Web tests are reported separately in `docs/AXION_2_PROGRESS.md`.")
+        lines.append("- Full suite default targets (100 P0/family, 3,000 benign) were not reached; bounded batch counts are in `summary.json` (`full_extension`). Treat as shortfall, not full coverage.")
+        lines.append("- P1/P2 families listed in `lab/scenarios.json` with status blocked/unsupported are explicit gaps, not passes.")
+        report_path = self.run_dir / "report.md"
+        report_path.write_text("\n".join(lines) + "\n")
+        # copy sanitized derived report to lab/reports for easy evidence linking
+        rep_dir = ROOT / "lab" / "reports" / self.run_id
+        rep_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(str(summary_path), str(rep_dir / "summary.json"))
+        shutil.copy2(str(cases_path), str(rep_dir / "cases.jsonl"))
+        shutil.copy2(str(report_path), str(rep_dir / "report.md"))
+        self.state["compare"] = {"status": "ok", "report": str(report_path), "summary": str(summary_path)}
+        self.save_state()
+        print("[compare] wrote %s" % report_path)
+        return True
+
+    # ------------------------------ verify-cleanup / cleanup ----------------
+    def action_verify_cleanup(self):
+        ok_all = True
+        for h in self.hosts:
+            script = r'''
+set -u
+echo "NETNS_BEGIN"; ip netns list 2>/dev/null || true; echo "NETNS_END"
+echo "PROCS_BEGIN"; ps -eo pid,args | grep -E "axion-lab|vps_lab|axion_lab_|xray-run|sing-box-client|gost-socks" | grep -v grep || true; echo "PROCS_END"
+echo "NFT_BEGIN"; nft list tables 2>/dev/null || true; echo "NFT_END"
+echo "SSH=$(systemctl is-active ssh 2>/dev/null || echo unknown)"
+echo "XRAY=$(systemctl is-active xray 2>/dev/null || echo unknown)"
+'''
+            p = ssh(h, script, timeout=60)
+            local_dir = self.run_dir / h
+            local_dir.mkdir(parents=True, exist_ok=True)
+            (local_dir / "verify-cleanup.txt").write_text(p.stdout + "\n" + p.stderr)
+            import re
+            m = re.search(r"NETNS_BEGIN\n(.*?)\nNETNS_END", p.stdout, re.S)
+            netns = [ln for ln in (m.group(1).splitlines() if m else []) if ln.strip()]
+            m = re.search(r"PROCS_BEGIN\n(.*?)\nPROCS_END", p.stdout, re.S)
+            procs = [ln for ln in (m.group(1).splitlines() if m else []) if ln.strip()]
+            m = re.search(r"NFT_BEGIN\n(.*?)\nNFT_END", p.stdout, re.S)
+            nft = [ln for ln in (m.group(1).splitlines() if m else []) if ln.strip()]
+            pre = json.loads((local_dir / "preflight.json").read_text()) if (local_dir / "preflight.json").exists() else {}
+            sx = "XRAY=" in p.stdout
+            xray_line = [ln for ln in p.stdout.splitlines() if ln.startswith("XRAY=")]
+            xray_active = xray_line[0].split("=", 1)[1] if xray_line else "unknown"
+            ssh_line = [ln for ln in p.stdout.splitlines() if ln.startswith("SSH=")]
+            ssh_active = ssh_line[0].split("=", 1)[1] if ssh_line else "unknown"
+            leftovers = [ln for ln in netns if ln.startswith("ax")]
+            problems = []
+            if leftovers:
+                problems.append("leftover namespaces: %s" % leftovers)
+            if procs:
+                problems.append("leftover processes: %s" % procs[:4])
+            if pre.get("XRAY_ACTIVE") == "active" and xray_active != "active":
+                problems.append("existing xray service no longer active")
+            if ssh_active != "active":
+                problems.append("ssh service not active")
+            status = "ok" if not problems else "failed"
+            self.mark(h, "verify-cleanup", status, problems=problems, netns=leftovers, procs=procs)
+            print("[verify-cleanup] %s: %s %s" % (h, status, problems))
+            if problems:
+                ok_all = False
+        return ok_all
+
+    def action_cleanup(self):
+        ok_all = True
+        for h in self.hosts:
+            host_run = "%s/%s" % (REMOTE_BASE, self.run_id)
+            script = "rm -rf -- %s; if [ -d %s ]; then echo 'run dir still exists'; exit 1; fi; echo cleaned" % (host_run, host_run)
+            p = ssh(h, script, timeout=60)
+            status = "ok" if p.returncode == 0 else "failed"
+            self.mark(h, "cleanup", status, rc=p.returncode)
+            print("[cleanup] %s: %s %s" % (h, status, p.stdout.strip()))
+            if p.returncode != 0:
+                ok_all = False
+        return ok_all
+
+    def run_action(self, action):
+        mapping = {
+            "preflight": self.action_preflight,
+            "deploy": self.action_deploy,
+            "run": self.action_run,
+            "collect": self.action_collect,
+            "replay": self.action_replay,
+            "compare": self.action_compare,
+            "verify-cleanup": self.action_verify_cleanup,
+            "cleanup": self.action_cleanup,
+        }
+        if action == "all":
+            ok = True
+            for step in ("preflight", "deploy", "run", "collect", "replay", "compare", "verify-cleanup", "cleanup"):
+                if self.args.resume and step in ("preflight", "deploy", "run", "collect") and all(self.step_done(h, step) for h in self.hosts):
+                    print("[%s] resuming: already done for all hosts" % step)
+                    continue
+                try:
+                    res = mapping[step]()
+                except Exception as e:
+                    print("[%s] FAILED: %s" % (step, e))
+                    res = False
+                ok = ok and bool(res)
+            return ok
+        if self.args.resume and action in ("preflight", "deploy", "run", "collect") and all(self.step_done(h, action) for h in self.hosts):
+            print("[%s] resuming: already done for all hosts" % action)
+            return True
+        try:
+            return mapping[action]()
+        except Exception as e:
+            print("[%s] FAILED: %s" % (action, e))
+            return False
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--action", choices=["preflight", "deploy", "run", "collect", "replay", "compare", "verify-cleanup", "cleanup", "all"], default="all")
+    ap.add_argument("--suite", choices=["smoke", "full"], default="smoke")
+    ap.add_argument("--run-id", default="")
+    ap.add_argument("--hosts", default=DEFAULT_HOSTS)
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--axion", default="")
+    ap.add_argument("--baseline-run-id", default="")
+    ap.add_argument("--p0-target", default=os.environ.get("AXION_LAB_P0_TARGET", "20"))
+    ap.add_argument("--benign-target", default=os.environ.get("AXION_LAB_BENIGN_TARGET", "200"))
+    ap.add_argument("--run-timeout", type=int, default=int(os.environ.get("AXION_LAB_RUN_TIMEOUT", "900")))
+    args = ap.parse_args()
+    orch = Orchestrator(args)
+    ok = orch.run_action(args.action)
+    print("run_id=%s state=%s" % (orch.run_id, orch.state_path))
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

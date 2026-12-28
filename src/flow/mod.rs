@@ -293,8 +293,8 @@ impl FlowState {
                     self.datagrams_dropped = self.datagrams_dropped.saturating_add(1);
                     datagram_dropped = true;
                 }
-                let remaining =
-                    crate::protocols::MAX_INSPECT_BYTES.saturating_sub(self.datagram_prefix[idx].len());
+                let remaining = crate::protocols::MAX_INSPECT_BYTES
+                    .saturating_sub(self.datagram_prefix[idx].len());
                 if remaining == 0 {
                     self.datagrams_truncated = self.datagrams_truncated.saturating_add(1);
                     datagram_truncated = true;

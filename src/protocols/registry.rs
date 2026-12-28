@@ -325,7 +325,11 @@ mod tests {
         for spec in PROTOCOLS {
             if spec.auto_action_eligible {
                 assert_eq!(spec.category, "proxy", "{}", spec.id);
-                assert_eq!(spec.evidence_strength, "deterministic_parser", "{}", spec.id);
+                assert_eq!(
+                    spec.evidence_strength, "deterministic_parser",
+                    "{}",
+                    spec.id
+                );
             }
             if matches!(
                 spec.id,

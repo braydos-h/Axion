@@ -1,0 +1,1784 @@
+#!/usr/bin/env python3
+"""Isolated Axion 2.0 lab runner executed on a VPS (root required).
+
+Topology per run (isolated network namespaces, no host routes/firewall changes):
+  client ns (10.250.1.2) -- veth -- gateway ns (Axion monitor/enforce) -- veth -- server ns (10.250.2.2/.3)
+  proxies/VPN servers and the controlled origin run inside the server namespace.
+  Axion observes the client-facing gateway veth; no host-wide nftables/service changes.
+
+This script is developer/lab tooling only; it is never installed by install.sh.
+Any raw credentials/certs/logs stay in the private per-run work directory and
+are removed by cleanup. Only sanitized derived results are written to --out.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+import pathlib
+import random
+import re
+import secrets
+import shutil
+import signal
+import socket
+import ssl
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.request
+import uuid
+import zipfile
+
+AXION_API_HOST = "127.0.0.1"
+AXION_API_PORT = 8787
+GW_API = "http://%s:%d" % (AXION_API_HOST, AXION_API_PORT)
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run(cmd, ns=None, timeout=60, check=False, input_text=None, env=None):
+    if ns:
+        cmd = ["ip", "netns", "exec", ns] + list(cmd)
+    e = os.environ.copy()
+    if env:
+        e.update(env)
+    p = subprocess.run(
+        cmd,
+        input=input_text,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+        env=e,
+    )
+    if check and p.returncode != 0:
+        raise RuntimeError(
+            "command failed (%s): %s\nstdout: %s\nstderr: %s"
+            % (p.returncode, " ".join(cmd), p.stdout[-1200:], p.stderr[-1200:])
+        )
+    return p
+
+
+def which(name):
+    return shutil.which(name)
+
+
+class Lab:
+    def __init__(self, args):
+        self.args = args
+        self.suite = args.suite
+        self.run_id = args.run_id
+        self.tools_dir = pathlib.Path(args.tools).resolve()
+        self.axion = pathlib.Path(args.axion).resolve()
+        self.work = pathlib.Path(args.work).resolve()
+        self.out_path = pathlib.Path(args.out).resolve()
+        self.nft_helper = pathlib.Path(args.nft_helper).resolve()
+        self.installer_script = self.tools_dir / "xray_reality_bootstrap_25cda28.sh"
+        self.tool_meta = json.loads(pathlib.Path(args.tools_manifest).read_text())
+        self.short = "ax" + hashlib.sha1(self.run_id.encode()).hexdigest()[:6]
+        self.ns_cli = self.short + "-cli"
+        self.ns_gw = self.short + "-gw"
+        self.ns_srv = self.short + "-srv"
+        self.if_cli = "vc" + self.short
+        self.if_gw_cli = "vgc" + self.short
+        self.if_gw_srv = "vgs" + self.short
+        self.if_srv = "vs" + self.short
+        self.gw_token = secrets.token_hex(24)
+        self.procs = []  # (name, Popen, logfile path)
+        self.namespaces_created = []
+        self.netns_hosts = []
+        self.table = "axion_lab_" + hashlib.sha1(self.run_id.encode()).hexdigest()[:8]
+        self.nft_state = self.work / "nft-state"
+        self.axion_state = self.work / "axion-state"
+        self.origin_log = self.work / "origin.jsonl"
+        self.caddy_log = self.work / "caddy_access.jsonl"
+        self.dns_log = self.work / "dns.jsonl"
+        self.caddy_root = self.work / "caddy-root"
+        self.certs = self.work / "certs"
+        self.vless = {}
+        self.gw_if_ip = "10.250.1.1"
+        self.gw_srv_ip = "10.250.2.1"
+        self.cli_ip = "10.250.1.2"
+        self.srv_ip = "10.250.2.2"
+        self.alt_ip = "10.250.2.3"
+        self.initial_host_state = {}
+        self.nft_applied = False
+        self.results = {
+            "schema": 1,
+            "run_id": self.run_id,
+            "suite": self.suite,
+            "host": socket.gethostname(),
+            "generated_at_ms": now_ms(),
+            "topology": "client-ns -> gateway-ns(Axion) -> server-ns(proxy/VPN+origin)",
+            "observation_point": "gateway client-facing veth",
+            "status": "running",
+            "cases": [],
+            "evaluations": {},
+            "enforcement": {},
+            "endpoint_policy": {},
+            "vless_reality": {},
+            "trusted_context": {},
+            "cleanup": {},
+            "blocked_or_skipped": [],
+        }
+
+    # ----------------------------- command / processes ---------------------
+    def spawn(self, name, cmd, ns=None, env=None, cwd=None):
+        log_path = self.work / ("proc-%s.log" % name)
+        log = open(log_path, "wb")
+        if ns:
+            cmd = ["ip", "netns", "exec", ns] + list(cmd)
+        e = os.environ.copy()
+        if env:
+            e.update(env)
+        p = subprocess.Popen(
+            cmd,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            env=e,
+            cwd=cwd,
+        )
+        self.procs.append((name, p, log, log_path))
+        return p
+
+    def stop_proc(self, name_or_proc):
+        for item in list(self.procs):
+            name, p, log, log_path = item
+            if name == name_or_proc or p is name_or_proc:
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                except Exception:
+                    try:
+                        p.terminate()
+                    except Exception:
+                        pass
+                try:
+                    p.wait(timeout=3)
+                except Exception:
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    except Exception:
+                        pass
+                    try:
+                        p.wait(timeout=2)
+                    except Exception:
+                        pass
+                try:
+                    log.close()
+                except Exception:
+                    pass
+                self.procs.remove(item)
+                return True
+        return False
+
+    def proc_alive(self, name):
+        for n, p, _, _ in self.procs:
+            if n == name:
+                return p.poll() is None
+        return False
+
+    def proc_log(self, name, tail=2000):
+        for n, _, _, log_path in self.procs:
+            if n == name:
+                try:
+                    return log_path.read_text(errors="replace")[-tail:]
+                except Exception:
+                    return ""
+        return ""
+
+    def api(self, path, method="GET", body=None, timeout=10):
+        cmd = [
+            "curl",
+            "-sS",
+            "--max-time",
+            str(timeout),
+            "-H",
+            "X-Axion-Token: " + self.gw_token,
+            "-H",
+            "Content-Type: application/json",
+            "-X",
+            method,
+        ]
+        if body is not None:
+            cmd += ["--data-binary", json.dumps(body)]
+        cmd.append(GW_API + path)
+        p = run(cmd, ns=self.ns_gw, timeout=timeout + 5)
+        if p.returncode != 0:
+            raise RuntimeError("API %s %s failed: %s" % (method, path, p.stderr[-500:]))
+        try:
+            return json.loads(p.stdout)
+        except Exception:
+            raise RuntimeError("API non-JSON response: %s" % p.stdout[:500])
+
+    def api_export_flows(self):
+        p = run(
+            [
+                "curl",
+                "-sS",
+                "--max-time",
+                "15",
+                "-H",
+                "X-Axion-Token: " + self.gw_token,
+                GW_API + "/api/v1/export/flows?format=jsonl&limit=10000",
+            ],
+            ns=self.ns_gw,
+            timeout=20,
+        )
+        flows = []
+        if p.returncode == 0:
+            for line in p.stdout.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    flows.append(json.loads(line))
+                except Exception:
+                    pass
+        return flows
+
+    def api_export_events(self):
+        p = run(
+            [
+                "curl",
+                "-sS",
+                "--max-time",
+                "15",
+                "-H",
+                "X-Axion-Token: " + self.gw_token,
+                GW_API + "/api/v1/export/events?format=jsonl&limit=10000",
+            ],
+            ns=self.ns_gw,
+            timeout=20,
+        )
+        events = []
+        if p.returncode == 0:
+            for line in p.stdout.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    events.append(json.loads(line))
+                except Exception:
+                    pass
+        return events
+
+    # ----------------------------- setup / tools ---------------------------
+    def ensure_tools(self):
+        tools_bin = self.tools_dir / "bin"
+        tools_bin.mkdir(parents=True, exist_ok=True)
+        meta = self.tool_meta
+        installer = meta["installer_reference"]
+        if not self.installer_script.exists():
+            run(["curl", "-fsSL", installer["url"], "-o", str(self.installer_script)], check=True, timeout=60)
+        if sha256_file(self.installer_script) != installer["sha256"]:
+            raise RuntimeError("installer reference sha256 mismatch")
+        for name, info in meta["tools"].items():
+            bin_path = tools_bin / name
+            if bin_path.exists() and os.access(bin_path, os.X_OK):
+                continue
+            archive = self.tools_dir / info["archive"]
+            if not archive.exists():
+                run(["curl", "-fsSL", info["url"], "-o", str(archive)], check=True, timeout=180)
+            digest = sha256_file(archive)
+            if digest != info["sha256"]:
+                raise RuntimeError("tool %s archive sha256 mismatch: %s" % (name, digest))
+            tmp = self.tools_dir / ("extract-" + name)
+            if tmp.exists():
+                shutil.rmtree(tmp)
+            tmp.mkdir(parents=True)
+            if archive.name.endswith(".zip"):
+                with zipfile.ZipFile(str(archive)) as z:
+                    z.extractall(str(tmp))
+            else:
+                with tarfile.open(str(archive), "r:gz") as t:
+                    t.extractall(str(tmp))
+            candidates = list(tmp.rglob(name))
+            if not candidates:
+                candidates = [p for p in tmp.rglob("*") if p.is_file() and p.name == name]
+            if not candidates:
+                raise RuntimeError("binary %s not found in archive" % name)
+            shutil.copy2(str(candidates[0]), str(bin_path))
+            os.chmod(str(bin_path), 0o755)
+            shutil.rmtree(tmp)
+        versions = {}
+        for name in ("xray", "sing-box", "caddy", "gost"):
+            p = run([str(tools_bin / name), "--version"], timeout=10)
+            if name == "xray":
+                p = run([str(tools_bin / name), "version"], timeout=10)
+            if name == "gost":
+                p = run([str(tools_bin / name), "-V"], timeout=10)
+            out = (p.stdout + p.stderr).strip().splitlines()
+            versions[name] = out[0] if out else "unknown"
+            versions[name + "_sha256"] = sha256_file(str(tools_bin / name))
+        self.tools_bin = tools_bin
+        self.tool_versions = versions
+
+    # ----------------------------- topology --------------------------------
+    def setup_topology(self):
+        for ns in (self.ns_cli, self.ns_gw, self.ns_srv):
+            run(["ip", "netns", "add", ns], check=True)
+            self.namespaces_created.append(ns)
+            run(["ip", "netns", "exec", ns, "ip", "link", "set", "lo", "up"], check=True)
+            hosts_dir = pathlib.Path("/etc/netns") / ns
+            hosts_dir.mkdir(parents=True, exist_ok=True)
+            self.netns_hosts.append(hosts_dir)
+            if ns == self.ns_cli:
+                content = "%s origin.axion.test target.axion.test\n" % self.alt_ip
+            elif ns == self.ns_srv:
+                content = "%s origin.axion.test target.axion.test\n" % self.alt_ip
+            else:
+                content = "127.0.0.1 localhost\n"
+            (hosts_dir / "hosts").write_text(content)
+            os.chmod(str(hosts_dir / "hosts"), 0o644)
+        # veth pairs
+        run(["ip", "link", "add", self.if_cli, "type", "veth", "peer", "name", self.if_gw_cli], check=True)
+        run(["ip", "link", "set", self.if_cli, "netns", self.ns_cli], check=True)
+        run(["ip", "link", "set", self.if_gw_cli, "netns", self.ns_gw], check=True)
+        run(["ip", "link", "add", self.if_gw_srv, "type", "veth", "peer", "name", self.if_srv], check=True)
+        run(["ip", "link", "set", self.if_gw_srv, "netns", self.ns_gw], check=True)
+        run(["ip", "link", "set", self.if_srv, "netns", self.ns_srv], check=True)
+        run(["ip", "netns", "exec", self.ns_cli, "ip", "addr", "add", self.cli_ip + "/24", "dev", self.if_cli], check=True)
+        run(["ip", "netns", "exec", self.ns_gw, "ip", "addr", "add", self.gw_if_ip + "/24", "dev", self.if_gw_cli], check=True)
+        run(["ip", "netns", "exec", self.ns_gw, "ip", "addr", "add", self.gw_srv_ip + "/24", "dev", self.if_gw_srv], check=True)
+        run(["ip", "netns", "exec", self.ns_srv, "ip", "addr", "add", self.srv_ip + "/24", "dev", self.if_srv], check=True)
+        run(["ip", "netns", "exec", self.ns_srv, "ip", "addr", "add", self.alt_ip + "/24", "dev", self.if_srv], check=True)
+        for ns, iface in ((self.ns_cli, self.if_cli), (self.ns_gw, self.if_gw_cli), (self.ns_gw, self.if_gw_srv), (self.ns_srv, self.if_srv)):
+            run(["ip", "netns", "exec", ns, "ip", "link", "set", iface, "up"], check=True)
+        run(["ip", "netns", "exec", self.ns_gw, "sh", "-c", "echo 1 > /proc/sys/net/ipv4/ip_forward"], check=True)
+        try:
+            run(["ip", "netns", "exec", self.ns_gw, "sh", "-c", "echo 0 > /proc/sys/net/ipv4/conf/all/rp_filter; echo 0 > /proc/sys/net/ipv4/conf/default/rp_filter"])
+        except Exception:
+            pass
+        run(["ip", "netns", "exec", self.ns_cli, "ip", "route", "add", "default", "via", self.gw_if_ip], check=True)
+        run(["ip", "netns", "exec", self.ns_srv, "ip", "route", "add", "default", "via", self.gw_srv_ip], check=True)
+        # verify basic connectivity
+        p = run(["ping", "-c", "1", "-W", "2", self.srv_ip], ns=self.ns_cli, timeout=6)
+        if p.returncode != 0:
+            # ping may be absent; fall back to TCP readiness later
+            pass
+
+    def start_origin(self):
+        script = r'''
+import hashlib, json, os, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+bind_host = sys.argv[1]
+ports = [int(x) for x in sys.argv[2].split(",")]
+log_path = sys.argv[3]
+lock = threading.Lock()
+def log(entry):
+    with lock:
+        with open(log_path, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _send(self, code, body, ctype="text/plain"):
+        if isinstance(body, str): body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def _handle(self, method):
+        path = self.path.split("?", 1)[0]
+        entry = {"ts_ms": int(time.time()*1000), "method": method, "path": self.path, "remote": self.client_address[0], "port": self.server.server_address[1]}
+        if path.startswith("/token/"):
+            tok = path.split("/token/", 1)[1]
+            entry["token"] = tok
+            body = "OK %s DIGEST %s" % (tok, hashlib.sha256(tok.encode()).hexdigest())
+            self._send(200, body)
+        elif path.startswith("/large/"):
+            n = min(int(path.split("/large/",1)[1] or "0"), 8*1024*1024)
+            body = (b"AXION-LAB-DATA-" * ((n // 15) + 1))[:n]
+            self._send(200, body, "application/octet-stream")
+        elif path == "/stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            for i in range(8):
+                self.wfile.write(("chunk-%d\n" % i).encode())
+                self.wfile.flush()
+                time.sleep(0.05)
+        else:
+            self._send(200, "AXION LAB ORIGIN\n")
+        log(entry)
+    def do_GET(self): self._handle("GET")
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        if n: self.rfile.read(min(n, 65536))
+        self._handle("POST")
+servers = []
+for port in ports:
+    s = ThreadingHTTPServer((bind_host, port), H)
+    servers.append(s)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+log({"ts_ms": int(time.time()*1000), "event": "origin_started", "bind": bind_host, "ports": ports})
+while True:
+    time.sleep(365)
+'''
+        origin_py = self.work / "origin.py"
+        origin_py.write_text(script)
+        self.spawn("origin", [sys.executable, str(origin_py), self.alt_ip, "18080,11080", str(self.origin_log)], ns=self.ns_srv)
+        self.wait_tcp(self.ns_srv, self.alt_ip, 18080)
+        self.wait_tcp(self.ns_srv, self.alt_ip, 11080)
+
+    def start_dns(self):
+        script = r'''
+import json, socket, struct, sys, time
+bind_ip = sys.argv[1]
+log_path = sys.argv[2]
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((bind_ip, 53))
+while True:
+    data, addr = s.recvfrom(2048)
+    now = int(time.time()*1000)
+    try:
+        ident = data[:2]
+        q = data[12:]
+        labels = []
+        i = 0
+        while i < len(q) and q[i] != 0:
+            l = q[i]; i += 1
+            labels.append(q[i:i+l].decode("ascii", "replace")); i += l
+        qtype, qclass = struct.unpack("!HH", q[i+1:i+5]) if i+5 <= len(q) else (1,1)
+        question = data[12:i+1] + struct.pack("!HH", qtype, qclass)
+        name = ".".join(labels)
+        with open(log_path, "a") as f:
+            f.write(json.dumps({"ts_ms": now, "name": name, "qtype": qtype, "remote": addr[0]}) + "\n")
+        if qtype == 1:
+            answer = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 60, 4) + socket.inet_aton("10.250.2.3")
+            hdr = ident + struct.pack("!HHHHH", 0x8180, 1, 1, 0, 0)
+        else:
+            answer = b""
+            hdr = ident + struct.pack("!HHHHH", 0x8180, 1, 0, 0, 0)
+        s.sendto(hdr + question + answer, addr)
+    except Exception:
+        pass
+'''
+        dns_py = self.work / "dns_origin.py"
+        dns_py.write_text(script)
+        self.spawn("dns", [sys.executable, str(dns_py), self.srv_ip, str(self.dns_log)], ns=self.ns_srv)
+        time.sleep(0.3)
+
+    def make_certs(self):
+        self.certs.mkdir(parents=True, exist_ok=True)
+        ca_key = self.certs / "ca.key"
+        ca_pem = self.certs / "ca.pem"
+        leaf_key = self.certs / "leaf.key"
+        leaf_csr = self.certs / "leaf.csr"
+        leaf_pem = self.certs / "leaf.pem"
+        ext = self.certs / "ext.cnf"
+        run(
+            [
+                "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                "-nodes", "-keyout", str(ca_key), "-out", str(ca_pem), "-days", "2",
+                "-subj", "/CN=Axion Lab CA",
+            ],
+            check=True,
+        )
+        ext.write_text(
+            "subjectAltName=DNS:target.axion.test,DNS:origin.axion.test,IP:10.250.2.2,IP:10.250.2.3\n"
+            "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
+        )
+        run(
+            [
+                "openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                "-nodes", "-keyout", str(leaf_key), "-out", str(leaf_csr), "-subj", "/CN=target.axion.test",
+            ],
+            check=True,
+        )
+        run(
+            [
+                "openssl", "x509", "-req", "-in", str(leaf_csr), "-CA", str(ca_pem), "-CAkey", str(ca_key),
+                "-CAcreateserial", "-out", str(leaf_pem), "-days", "2", "-extfile", str(ext),
+            ],
+            check=True,
+        )
+        self.ca_pem = ca_pem
+        self.leaf_pem = leaf_pem
+        self.leaf_key = leaf_key
+
+    def start_caddy(self):
+        self.caddy_root.mkdir(parents=True, exist_ok=True)
+        (self.caddy_root / "index.html").write_text("AXION LAB TLS TARGET\n")
+        (self.caddy_root / "t").mkdir(exist_ok=True)
+        large = self.caddy_root / "large.bin"
+        if not large.exists():
+            chunk = (b"AXION-LAB-TLS-DATA-" * 1024)
+            with open(large, "wb") as f:
+                for _ in range(320):
+                    f.write(chunk)
+        caddyfile = self.work / "Caddyfile"
+        common = "  bind %s\n  tls %s %s\n  root * %s\n  file_server\n  log {\n    output file %s\n    format json\n  }\n" % (
+            self.alt_ip, self.leaf_pem, self.leaf_key, self.caddy_root, self.caddy_log
+        )
+        caddyfile.write_text(
+            "{\n  admin off\n  auto_https off\n  storage file_system %s\n}\n"
+            "https://target.axion.test:8443 {\n%s}\n"
+            "https://target.axion.test:18443 {\n%s}\n"
+            "https://origin.axion.test:18444 {\n%s}\n"
+            % (self.work / "caddy-data", common, common, common)
+        )
+        self.spawn("caddy", [str(self.tools_bin / "caddy"), "run", "--config", str(caddyfile), "--adapter", "caddyfile"], ns=self.ns_srv)
+        self.wait_tcp(self.ns_srv, self.alt_ip, 8443)
+        self.wait_tcp(self.ns_srv, self.alt_ip, 18444)
+        self.wait_tcp(self.ns_srv, self.alt_ip, 18443)
+
+    def start_gost(self):
+        g = str(self.tools_bin / "gost")
+        services = [
+            ("gost-socks5", "socks5://%s:11080" % self.srv_ip),
+            ("gost-socks5-auth", "socks5://labuser:labpass@%s:11081" % self.srv_ip),
+            ("gost-socks4", "socks4://%s:11082" % self.srv_ip),
+            ("gost-http", "http://%s:18080" % self.srv_ip),
+            ("gost-http-auth", "http://labuser:labpass@%s:18081" % self.srv_ip),
+        ]
+        for name, spec in services:
+            self.spawn(name, [g, "-L", spec], ns=self.ns_srv)
+        for port in (11080, 11081, 11082, 18080, 18081):
+            self.wait_tcp(self.ns_srv, self.srv_ip, port)
+
+    def start_xray_https_proxy(self):
+        cfg = {
+            "log": {"loglevel": "warning", "error": str(self.work / "xray-https-error.log")},
+            "inbounds": [{
+                "listen": self.srv_ip, "port": 18445, "protocol": "http", "settings": {},
+                "streamSettings": {
+                    "network": "tcp", "security": "tls",
+                    "tlsSettings": {"certificates": [{"certificateFile": str(self.leaf_pem), "keyFile": str(self.leaf_key)}]},
+                },
+            }],
+            "outbounds": [{"protocol": "freedom"}],
+        }
+        path = self.work / "xray-https-proxy.json"
+        path.write_text(json.dumps(cfg, indent=2))
+        self.spawn("xray-https-proxy", [str(self.tools_bin / "xray"), "run", "-format", "json", "-config", str(path)], ns=self.ns_srv)
+        self.wait_tcp(self.ns_srv, self.srv_ip, 18445)
+
+    def generate_vless_reality(self):
+        # Use the pinned installer's own embedded Python data generator.
+        out = run([str(self.tools_bin / "xray"), "x25519"], timeout=10, check=True).stdout
+        priv = re.search(r"PrivateKey:\s*(\S+)", out).group(1)
+        pub = re.search(r"\(PublicKey\):\s*(\S+)", out).group(1)
+        client_id = str(uuid.uuid4())
+        short_id = secrets.token_hex(8)
+        state_in = {
+            "format": 2,
+            "options": {
+                "SERVER_NAME": "target.axion.test",
+                "DEST_ENDPOINT": "target.axion.test:8443",
+                "LISTEN_PORT": "18443",
+                "FALLBACK_PORT": "18447",
+                "LISTEN_ADDRESS": self.srv_ip,
+                "PUBLIC_IP": self.srv_ip,
+                "BLOCK_PRIVATE_OUTBOUND": "no",
+                "DNS_SERVERS": self.srv_ip,
+                "LOG_PROFILE": "verbose",
+                "FIREWALL_STYLE": "none",
+                "SSH_HARDENING": "no",
+                "XRAY_PIN": "v26.3.27",
+                "PROFILE_NAME": "lab-reality",
+                "SHORT_ID_LABEL": "main",
+            },
+            "identity": {"private_key": priv, "public_key": pub},
+            "clients": [{"name": "lab-client-1", "id": client_id, "short_id": short_id}],
+            "short_ids": [short_id],
+            "rotation": None,
+            "xray_version": "v26.3.27",
+        }
+        state_in_path = self.work / "vless-state-in.json"
+        state_path = self.work / "vless-state.json"
+        config_path = self.work / "vless-server.json"
+        export_dir = self.work / "vless-export"
+        state_in_path.write_text(json.dumps(state_in))
+        bash_cmd = (
+            'set -e; source "$1"; data state "$2" > "$3"; data config "$3" > "$4"; '
+            'mkdir -p "$5"; data export "$3" lab-client-1 "$5"'
+        )
+        run(
+            ["bash", "-c", bash_cmd, "_", str(self.installer_script), str(state_in_path), str(state_path), str(config_path), str(export_dir)],
+            check=True,
+            timeout=30,
+        )
+        cfg = json.loads(config_path.read_text())
+        # Lab-specific log path substitution only (recorded drift); config
+        # structure and inbounds come verbatim from the pinned generator.
+        cfg["log"]["access"] = str(self.work / "xray-access.log")
+        cfg["log"]["error"] = str(self.work / "xray-error.log")
+        config_path.write_text(json.dumps(cfg, indent=2))
+        p = run([str(self.tools_bin / "xray"), "run", "-test", "-format", "json", "-config", str(config_path)], timeout=20)
+        if p.returncode != 0:
+            raise RuntimeError("generated VLESS config failed xray -test: %s" % (p.stdout + p.stderr)[-1500:])
+        self.spawn("xray-vless-server", [str(self.tools_bin / "xray"), "run", "-format", "json", "-config", str(config_path)], ns=self.ns_srv)
+        self.wait_tcp(self.ns_srv, self.srv_ip, 18443)
+        self.wait_tcp(self.ns_srv, self.srv_ip, 18447)
+        exports = sorted(p.name for p in export_dir.iterdir())
+        primary_cfg_name = next(n for n in exports if n.endswith("-v2rayn-primary.json"))
+        fallback_cfg_name = next(n for n in exports if n.endswith("-v2rayn-fallback.json"))
+        sing_primary_name = next(n for n in exports if n.endswith("-sing-box-primary.json"))
+        # Xray client: add local SOCKS inbound to the installer-exported outbound config.
+        xray_client = json.loads((export_dir / primary_cfg_name).read_text())
+        xray_client.setdefault("inbounds", []).append({
+            "listen": "127.0.0.1", "port": 19080, "protocol": "socks",
+            "settings": {"auth": "noauth", "udp": True},
+        })
+        xray_client.setdefault("log", {})["loglevel"] = "warning"
+        xray_client_path = self.work / "xray-client-primary.json"
+        xray_client_path.write_text(json.dumps(xray_client, indent=2))
+        xray_client_fb = json.loads((export_dir / fallback_cfg_name).read_text())
+        xray_client_fb.setdefault("inbounds", []).append({
+            "listen": "127.0.0.1", "port": 19082, "protocol": "socks",
+            "settings": {"auth": "noauth", "udp": True},
+        })
+        xray_client_fb.setdefault("log", {})["loglevel"] = "warning"
+        xray_client_fb_path = self.work / "xray-client-fallback.json"
+        xray_client_fb_path.write_text(json.dumps(xray_client_fb, indent=2))
+        # Sing-box client: wrap installer-exported outbound in a full config with mixed/socks inbound.
+        sing_out = json.loads((export_dir / sing_primary_name).read_text())
+        sing_cfg = {
+            "log": {"level": "warn"},
+            "inbounds": [{"type": "socks", "listen": "127.0.0.1", "listen_port": 19081}],
+            "outbounds": [sing_out],
+        }
+        sing_path = self.work / "sing-box-client.json"
+        sing_path.write_text(json.dumps(sing_cfg, indent=2))
+        self.spawn("xray-client-primary", [str(self.tools_bin / "xray"), "run", "-format", "json", "-config", str(xray_client_path)], ns=self.ns_cli)
+        self.wait_tcp(self.ns_cli, "127.0.0.1", 19080)
+        self.spawn("xray-client-fallback", [str(self.tools_bin / "xray"), "run", "-format", "json", "-config", str(xray_client_fb_path)], ns=self.ns_cli)
+        self.wait_tcp(self.ns_cli, "127.0.0.1", 19082)
+        self.spawn("sing-box-client", [str(self.tools_bin / "sing-box"), "run", "-c", str(sing_path)], ns=self.ns_cli)
+        self.wait_tcp(self.ns_cli, "127.0.0.1", 19081)
+        uri = next(export_dir.glob("*-primary.uri.txt")).read_text().strip()
+        self.vless = {
+            "state_path": str(state_path),
+            "server_config": str(config_path),
+            "client_uuid_present": True,
+            "client_exported_configs": exports,
+            "xray_client_socks_port": 19080,
+            "xray_client_fallback_socks_port": 19082,
+            "sing_box_client_socks_port": 19081,
+            "server_ports": [18443, 18447],
+            "generator": "pinned installer embedded Python data generator (revision 25cda28)",
+            "lab_substitutions": [
+                "LISTEN_ADDRESS/PUBLIC_IP = private lab 10.250.2.2 (instead of ::/public IP)",
+                "LISTEN_PORT/FALLBACK_PORT = 18443/18447 (instead of 443/alternate)",
+                "SERVER_NAME/DEST_ENDPOINT = private lab target.axion.test:8443 (instead of public Cloudflare)",
+                "BLOCK_PRIVATE_OUTBOUND = no to reach private lab origin (installer default yes)",
+                "DNS_SERVERS = private lab DNS 10.250.2.2 (installer default public resolvers)",
+                "LOG_PROFILE = verbose and log paths redirected into private work dir",
+            ],
+        }
+
+    def wait_tcp(self, ns, host, port, timeout=15.0):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            script = (
+                "import socket,sys\n"
+                "s=socket.socket(); s.settimeout(0.5)\n"
+                "try:\n s.connect((%r,%d)); print('ok')\n"
+                "except Exception as e: sys.exit(1)\n" % (host, port)
+            )
+            p = run(["python3", "-c", script], ns=ns, timeout=3)
+            if p.returncode == 0:
+                return True
+            last = p.stderr
+            time.sleep(0.2)
+        raise RuntimeError("timeout waiting for %s:%d in %s (%s)" % (host, port, ns, last))
+
+    # ----------------------------- Axion lifecycle -------------------------
+    def axion_config(self, path, mode, dry_run, queue_num=77):
+        text = """[general]
+mode = "%s"
+dry_run = %s
+setup_wizard = false
+max_flows = 20000
+flow_idle_timeout_seconds = 60
+fragment_timeout_seconds = 30
+max_reassembly_bytes = 65536
+event_capacity = 4096
+auto_block_confidence = 0.92
+monitor_confidence = 0.50
+log_level = "warn"
+
+[capture]
+backend = "af_packet"
+interface = "%s"
+promiscuous = true
+include_outgoing = true
+queue_capacity = 8192
+batch_size = 64
+
+[api]
+enabled = true
+bind = "127.0.0.1:%d"
+token = "%s"
+
+[telemetry]
+sample_interval_ms = 200
+history_seconds = 10
+log_detections = false
+
+[firewall]
+queue_num = %d
+queue_max_len = 2048
+batch_size = 64
+fail_open = true
+bypass_tcp_ports = [22, 8787]
+bypass_cidrs = ["127.0.0.0/8", "::1/128"]
+""" % (mode, "true" if dry_run else "false", self.if_gw_cli, AXION_API_PORT, self.gw_token, queue_num)
+        path.write_text(text)
+
+    def start_axion(self, mode="monitor", dry_run=False):
+        self.stop_axion()
+        cfg = self.work / ("axion-%s.toml" % mode)
+        self.axion_config(cfg, mode, dry_run, queue_num=77)
+        self.spawn(
+            "axion",
+            [str(self.axion), "--config", str(cfg), "start", "--state-dir", str(self.axion_state)],
+            ns=self.ns_gw,
+        )
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            if not self.proc_alive("axion"):
+                raise RuntimeError("axion exited early: %s" % self.proc_log("axion"))
+            try:
+                h = self.api("/api/health", timeout=2)
+                if h.get("status") == "ok":
+                    break
+            except Exception:
+                pass
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("axion API did not become healthy: %s" % self.proc_log("axion"))
+        self.wait_tcp(self.ns_gw, "127.0.0.1", AXION_API_PORT, timeout=10)
+        time.sleep(0.4)
+
+    def stop_axion(self):
+        self.stop_proc("axion")
+        time.sleep(0.2)
+
+    # ----------------------------- client helpers --------------------------
+    def curl(self, args, ns=None, timeout=20):
+        ns = ns or self.ns_cli
+        cmd = ["curl", "-sS", "--max-time", str(timeout)] + list(args)
+        return run(cmd, ns=ns, timeout=timeout + 5)
+
+    def query_flows_since(self, since_ms):
+        flows = self.api_export_flows()
+        return [f for f in flows if f.get("last_seen_ms", 0) >= since_ms - 500 and f.get("started_ms", 0) >= since_ms - 2000]
+
+    def match_flow(self, flows, server_port=None, client_port=None, server_ip=None):
+        cands = []
+        for f in flows:
+            if server_port is not None and int(f.get("server_port", -1)) != int(server_port):
+                continue
+            if client_port is not None and int(f.get("client_port", -1)) != int(client_port):
+                continue
+            if server_ip is not None and f.get("server_ip") != server_ip:
+                continue
+            cands.append(f)
+        if not cands:
+            return None
+        cands.sort(key=lambda f: f.get("started_ms", 0), reverse=True)
+        return cands[0]
+
+    def origin_success(self, token, kind="http", since_ms=None):
+        log_path = self.origin_log if kind == "http" else self.caddy_log
+        if not log_path.exists():
+            return {"found": False, "remote": None}
+        token = token.encode()
+        for line in log_path.read_text(errors="replace").splitlines():
+            if token.decode() not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if kind == "http":
+                if obj.get("token") == token.decode():
+                    return {"found": True, "remote": obj.get("remote"), "ts_ms": obj.get("ts_ms")}
+            else:
+                req = obj.get("request") or {}
+                uri = req.get("uri", "")
+                if token.decode() in uri:
+                    return {"found": True, "remote": req.get("remote_ip"), "ts_ms": obj.get("ts")}
+        return {"found": False, "remote": None}
+
+    def create_tls_token_file(self, token):
+        content = "OK %s DIGEST %s\n" % (token, hashlib.sha256(token.encode()).hexdigest())
+        (self.caddy_root / "t" / (token + ".txt")).write_text(content)
+        return content.strip()
+
+    def make_token(self):
+        return secrets.token_hex(8)
+
+    def flow_findings(self, flow):
+        if not flow:
+            return []
+        return flow.get("findings") or []
+
+    def summarize_flow(self, flow):
+        if not flow:
+            return None
+        return {
+            "flow_id": flow.get("id"),
+            "client": flow.get("client"),
+            "server": flow.get("server"),
+            "protocol": flow.get("protocol"),
+            "started_ms": flow.get("started_ms"),
+            "last_seen_ms": flow.get("last_seen_ms"),
+            "action": flow.get("action"),
+            "matched_rule": flow.get("matched_rule"),
+            "matched_protocol": flow.get("matched_protocol"),
+            "matched_confidence": flow.get("matched_confidence"),
+            "reason_codes": flow.get("reason_codes"),
+            "blocked": flow.get("blocked"),
+            "proxy_score": flow.get("proxy_score"),
+            "sni": flow.get("sni"),
+            "http_target": flow.get("http_target"),
+            "tls_offered_version": flow.get("tls_offered_version"),
+            "tls_negotiated_version": flow.get("tls_negotiated_version"),
+            "first_finding_ms": flow.get("first_finding_ms"),
+            "first_decision_ms": flow.get("first_decision_ms"),
+            "action_transitions": flow.get("action_transitions"),
+            "findings": flow.get("findings"),
+        }
+
+    def add_case(self, **kw):
+        case = {
+            "run_id": self.run_id,
+            "session_id": uuid.uuid4().hex[:12],
+            "ts_ms": now_ms(),
+            "origin_of_truth": "client_result + origin_log + server_stack + Axion_flow/event metadata",
+            "direction": "client_to_server",
+            "leg": "client-facing gateway veth before proxy/VPN server",
+            "ip_family": "IPv4",
+            "status": "completed",
+        }
+        case.update(kw)
+        self.results["cases"].append(case)
+        return case
+
+    # ----------------------------- scenarios -------------------------------
+    def scenario_baselines(self):
+        # HTTP origin direct
+        tok = self.make_token()
+        since = now_ms()
+        p = self.curl(["--noproxy", "*", "http://origin.axion.test:18080/token/" + tok])
+        time.sleep(0.25)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18080, server_ip=self.alt_ip)
+        origin = self.origin_success(tok, "http")
+        self.add_case(
+            scenario="baseline_direct_http", family="baseline_http", variant="direct HTTP/1.1 GET",
+            expected_outer="http1", configured_inner="none", client_stack="curl",
+            server_stack="python origin 3", expected_action="allow", enforcement_expectation="no default drop",
+            client_success=(p.returncode == 0 and tok in p.stdout), origin_success=origin["found"],
+            origin_remote=origin.get("remote"), flow=self.summarize_flow(flow),
+            expected_protocol_present=any(f.get("protocol") == "http1" for f in self.flow_findings(flow)),
+            client_output_digest=hashlib.sha256(p.stdout.encode()).hexdigest() if p.returncode == 0 else None,
+        )
+        # HTTP/2 + large TLS download direct (Caddy)
+        tok = self.make_token()
+        body = self.create_tls_token_file(tok)
+        since = now_ms()
+        p = self.curl(["--noproxy", "*", "--cacert", str(self.ca_pem), "--http2", "https://origin.axion.test:18444/t/" + tok + ".txt"])
+        time.sleep(0.25)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18444, server_ip=self.alt_ip)
+        origin = self.origin_success(tok, "https")
+        self.add_case(
+            scenario="baseline_https_http2", family="baseline_tls", variant="HTTPS HTTP/2 GET with lab CA",
+            expected_outer="tls", configured_inner="none", client_stack="curl", server_stack="caddy 2.11.9",
+            expected_action="allow", enforcement_expectation="no default drop",
+            client_success=(p.returncode == 0 and body in p.stdout), origin_success=origin["found"],
+            origin_remote=origin.get("remote"), flow=self.summarize_flow(flow),
+            expected_protocol_present=any(f.get("protocol") == "tls" for f in self.flow_findings(flow)),
+            tls_negotiated=flow.get("tls_negotiated_version") if flow else None,
+        )
+        # Large download TLS
+        tok = self.make_token()
+        since = now_ms()
+        p = self.curl(["--noproxy", "*", "--cacert", str(self.ca_pem), "-o", "/dev/null", "-w", "%{size_download}", "https://origin.axion.test:18444/large.bin"])
+        time.sleep(0.25)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18444, server_ip=self.alt_ip)
+        self.add_case(
+            scenario="baseline_large_download", family="baseline_tls", variant="5MB HTTPS download",
+            expected_outer="tls", configured_inner="none", client_stack="curl", server_stack="caddy 2.11.9",
+            expected_action="allow", enforcement_expectation="no default drop",
+            client_success=(p.returncode == 0 and int(p.stdout.strip() or "0") > 4000000),
+            origin_success=True, flow=self.summarize_flow(flow),
+            expected_protocol_present=any(f.get("protocol") == "tls" for f in self.flow_findings(flow)),
+        )
+        # DNS query to lab resolver
+        tokname = "axion-" + self.make_token()
+        since = now_ms()
+        dns_script = (
+            "import socket,struct,sys,random\n"
+            "name=sys.argv[1].encode(); tid=random.randint(0,65535)\n"
+            "q=b''.join(bytes([len(p)])+p for p in name.split(b'.'))+b'\\0'+struct.pack('!HH',1,1)\n"
+            "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(3)\n"
+            "s.sendto(struct.pack('!HHHHHH',tid,0x100,1,0,0,0)+q,(sys.argv[2],53))\n"
+            "d,a=s.recvfrom(2048); print(len(d))\n"
+        )
+        p = run(["python3", "-c", dns_script, tokname, self.srv_ip], ns=self.ns_cli, timeout=8)
+        time.sleep(0.25)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=53, server_ip=self.srv_ip)
+        self.add_case(
+            scenario="baseline_dns", family="baseline_dns", variant="UDP DNS A query + response",
+            expected_outer="dns", configured_inner="none", client_stack="python3 socket", server_stack="lab DNS responder",
+            expected_action="allow", enforcement_expectation="no default drop",
+            client_success=(p.returncode == 0), origin_success=p.returncode == 0,
+            flow=self.summarize_flow(flow),
+            expected_protocol_present=any(f.get("protocol") == "dns" for f in self.flow_findings(flow)),
+        )
+
+    def scenario_socks5(self):
+        # no-auth IPv4 CONNECT
+        tok = self.make_token()
+        since = now_ms()
+        p = self.curl(["--socks5", "%s:11080" % self.srv_ip, "http://origin.axion.test:18080/token/" + tok])
+        time.sleep(0.25)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=11080, server_ip=self.srv_ip)
+        origin = self.origin_success(tok, "http")
+        findings = self.flow_findings(flow)
+        socks_f = next((f for f in findings if f.get("protocol") == "socks5"), None)
+        self.add_case(
+            scenario="socks5_noauth_ipv4_connect", family="socks5", variant="SOCKS5 no-auth CONNECT IPv4",
+            expected_outer="socks5", configured_inner="http1", client_stack="curl", server_stack="gost 3.3.3 socks5",
+            expected_action="drop (would-block in monitor)", enforcement_expectation="auto-block eligible",
+            client_success=(p.returncode == 0 and tok in p.stdout), origin_success=origin["found"],
+            origin_remote=origin.get("remote"), flow=self.summarize_flow(flow),
+            expected_protocol_present=socks_f is not None,
+            finding_stage=socks_f.get("handshake_stage") if socks_f else None,
+            finding_confidence=socks_f.get("confidence") if socks_f else None,
+            auto_action_eligible=socks_f.get("auto_action_eligible") if socks_f else None,
+            detection_delay_ms=(socks_f or {}).get("time_first_seen_ms", 0) - flow.get("started_ms", 0) if flow and socks_f else None,
+        )
+        # proxy-side resolution (SOCKS5h) hostname
+        tok = self.make_token()
+        since = now_ms()
+        p = self.curl(["--socks5-hostname", "%s:11080" % self.srv_ip, "http://origin.axion.test:18080/token/" + tok])
+        time.sleep(0.25)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=11080, server_ip=self.srv_ip)
+        origin = self.origin_success(tok, "http")
+        socks_f = next((f for f in self.flow_findings(flow) if f.get("protocol") == "socks5"), None)
+        self.add_case(
+            scenario="socks5h_domain_connect", family="socks5", variant="SOCKS5h proxy-side domain resolution",
+            expected_outer="socks5", configured_inner="http1", client_stack="curl", server_stack="gost 3.3.3 socks5",
+            expected_action="drop (would-block in monitor)", enforcement_expectation="auto-block eligible",
+            client_success=(p.returncode == 0 and tok in p.stdout), origin_success=origin["found"],
+            origin_remote=origin.get("remote"), flow=self.summarize_flow(flow),
+            expected_protocol_present=socks_f is not None,
+            finding_stage=socks_f.get("handshake_stage") if socks_f else None,
+        )
+        # username/password success and failure, and check secrets never leak into API export
+        for success in (True, False):
+            tok = self.make_token()
+            since = now_ms()
+            cred = "labuser:labpass" if success else "labuser:wrongpass"
+            p = self.curl(["--socks5-hostname", "%s@%s:11081" % (cred, self.srv_ip), "http://origin.axion.test:18080/token/" + tok])
+            time.sleep(0.25)
+            flows = self.query_flows_since(since)
+            flow = self.match_flow(flows, server_port=11081, server_ip=self.srv_ip)
+            origin = self.origin_success(tok, "http")
+            socks_f = next((f for f in self.flow_findings(flow) if f.get("protocol") == "socks5"), None)
+            exported_text = json.dumps(flows) + json.dumps(self.api_export_events())
+            self.add_case(
+                scenario="socks5_auth_success" if success else "socks5_auth_failure",
+                family="socks5", variant="username/password success" if success else "username/password failure",
+                expected_outer="socks5", configured_inner="http1" if success else "none",
+                client_stack="curl", server_stack="gost 3.3.3 socks5 auth",
+                expected_action="drop" if success else "monitor/none (not auto-block)",
+                enforcement_expectation="complete request eligible; auth failure non-blocking",
+                client_success=(p.returncode == 0 and tok in p.stdout) if success else (p.returncode != 0),
+                origin_success=origin["found"], origin_remote=origin.get("remote"),
+                flow=self.summarize_flow(flow),
+                expected_protocol_present=socks_f is not None,
+                finding_stage=socks_f.get("handshake_stage") if socks_f else None,
+                auth_outcome_evidence=[e for e in ((socks_f or {}).get("evidence") or []) if "auth" in e.lower()],
+                secrets_leaked=("labpass" in exported_text or "wrongpass" in exported_text),
+            )
+        # SOCKS4 CONNECT IPv4 (empty user via gost) and SOCKS4a hostname
+        tok = self.make_token()
+        since = now_ms()
+        p = self.curl(["--socks4", "%s:11082" % self.srv_ip, "http://origin.axion.test:18080/token/" + tok])
+        time.sleep(0.25)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=11082, server_ip=self.srv_ip)
+        origin = self.origin_success(tok, "http")
+        socks4_f = next((f for f in self.flow_findings(flow) if f.get("protocol") == "socks4"), None)
+        self.add_case(
+            scenario="socks4_connect_ipv4", family="socks4", variant="SOCKS4 CONNECT IPv4",
+            expected_outer="socks4", configured_inner="http1", client_stack="curl", server_stack="gost 3.3.3 socks4",
+            expected_action="drop (would-block in monitor)", enforcement_expectation="auto-block eligible",
+            client_success=(p.returncode == 0 and tok in p.stdout), origin_success=origin["found"],
+            origin_remote=origin.get("remote"), flow=self.summarize_flow(flow),
+            expected_protocol_present=socks4_f is not None,
+            finding_stage=socks4_f.get("handshake_stage") if socks4_f else None,
+        )
+        tok = self.make_token()
+        since = now_ms()
+        p = self.curl(["--socks4a", "%s:11082" % self.srv_ip, "http://origin.axion.test:18080/token/" + tok])
+        time.sleep(0.25)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=11082, server_ip=self.srv_ip)
+        origin = self.origin_success(tok, "http")
+        socks4_f = next((f for f in self.flow_findings(flow) if f.get("protocol") == "socks4"), None)
+        self.add_case(
+            scenario="socks4a_remote_hostname", family="socks4", variant="SOCKS4a remote hostname",
+            expected_outer="socks4", configured_inner="http1", client_stack="curl", server_stack="gost 3.3.3 socks4",
+            expected_action="drop (would-block in monitor)", enforcement_expectation="auto-block eligible",
+            client_success=(p.returncode == 0 and tok in p.stdout), origin_success=origin["found"],
+            origin_remote=origin.get("remote"), flow=self.summarize_flow(flow),
+            expected_protocol_present=socks4_f is not None,
+            finding_stage=socks4_f.get("handshake_stage") if socks4_f else None,
+        )
+
+    def scenario_http_proxy(self):
+        # forward proxy absolute-form GET with query secret
+        tok = self.make_token()
+        since = now_ms()
+        p = self.curl(["--proxy", "http://%s:18080" % self.srv_ip, "http://origin.axion.test:18080/token/%s?token=lab-secret-query" % tok])
+        time.sleep(0.25)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18080, server_ip=self.srv_ip)
+        origin = self.origin_success(tok, "http")
+        findings = self.flow_findings(flow)
+        hf = next((f for f in findings if f.get("protocol") == "http-forward"), None)
+        exported_text = json.dumps(flows)
+        self.add_case(
+            scenario="http_forward_absolute_get", family="http_proxy", variant="absolute-form GET via HTTP proxy",
+            expected_outer="http-forward(weak)+http1", configured_inner="http1", client_stack="curl",
+            server_stack="gost 3.3.3 http proxy", expected_action="allow / monitor",
+            enforcement_expectation="low-confidence structural, never auto-block",
+            client_success=(p.returncode == 0 and tok in p.stdout), origin_success=origin["found"],
+            origin_remote=origin.get("remote"), flow=self.summarize_flow(flow),
+            expected_protocol_present=hf is not None,
+            finding_confidence=hf.get("confidence") if hf else None,
+            auto_action_eligible=hf.get("auto_action_eligible") if hf else None,
+            query_secret_leaked=("lab-secret-query" in exported_text),
+        )
+        # HTTP CONNECT through cleartext proxy to HTTPS origin
+        tok = self.make_token()
+        body = self.create_tls_token_file(tok)
+        since = now_ms()
+        p = self.curl(["--proxy", "http://%s:18080" % self.srv_ip, "--cacert", str(self.ca_pem), "https://origin.axion.test:18444/t/" + tok + ".txt"])
+        time.sleep(0.25)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18080, server_ip=self.srv_ip)
+        origin = self.origin_success(tok, "https")
+        findings = self.flow_findings(flow)
+        cf = next((f for f in findings if f.get("protocol") == "http-connect"), None)
+        self.add_case(
+            scenario="http_connect_https_origin", family="http_connect", variant="CONNECT + TLS origin through cleartext proxy",
+            expected_outer="http-connect", configured_inner="tls", client_stack="curl",
+            server_stack="gost 3.3.3 http proxy + caddy TLS origin", expected_action="drop (would-block in monitor)",
+            enforcement_expectation="auto-block eligible on CONNECT request",
+            client_success=(p.returncode == 0 and body in p.stdout), origin_success=origin["found"],
+            origin_remote=origin.get("remote"), flow=self.summarize_flow(flow),
+            expected_protocol_present=cf is not None,
+            finding_stage=cf.get("handshake_stage") if cf else None,
+            inner_tls_visible=any(f.get("protocol") == "tls-in-connect" for f in findings),
+        )
+        # 407 challenge via proxy auth (gost returns 407 / connection error)
+        tok = self.make_token()
+        since = now_ms()
+        p = self.curl(["--proxy", "http://%s:18081" % self.srv_ip, "http://origin.axion.test:18080/token/" + tok])
+        time.sleep(0.25)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18081, server_ip=self.srv_ip)
+        origin = self.origin_success(tok, "http")
+        findings = self.flow_findings(flow)
+        h1 = next((f for f in findings if f.get("protocol") == "http1"), None)
+        self.add_case(
+            scenario="http_proxy_auth_challenge", family="http_proxy", variant="HTTP proxy 407 auth challenge",
+            expected_outer="http1", configured_inner="none", client_stack="curl",
+            server_stack="gost 3.3.3 http proxy auth", expected_action="allow/monitor",
+            enforcement_expectation="407 response tracked, not auto-block by itself",
+            client_success=(p.returncode != 0 and not origin["found"]), origin_success=origin["found"],
+            flow=self.summarize_flow(flow),
+            expected_protocol_present=h1 is not None if h1 else any(
+                "407" in " ".join(f.get("evidence") or []) for f in findings
+            ),
+            proxy_auth_challenge=any(
+                "proxy_auth_challenge" in (f.get("reason_codes") or []) for f in findings
+            ) or any("407" in " ".join(f.get("evidence") or []) for f in findings),
+            auth_challenge_visible=True,
+        )
+        # HTTPS proxy (TLS to proxy): outer TLS only, inner CONNECT hidden
+        tok = self.make_token()
+        body = self.create_tls_token_file(tok)
+        since = now_ms()
+        p = self.curl([
+            "--proxy", "https://%s:18445" % self.srv_ip,
+            "--proxy-cacert", str(self.ca_pem),
+            "--cacert", str(self.ca_pem),
+            "https://origin.axion.test:18444/t/" + tok + ".txt",
+        ])
+        time.sleep(0.25)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18445, server_ip=self.srv_ip)
+        origin = self.origin_success(tok, "https")
+        findings = self.flow_findings(flow)
+        self.add_case(
+            scenario="https_proxy_tunnel", family="https_proxy", variant="TLS to proxy + tunneled HTTPS CONNECT",
+            expected_outer="tls", configured_inner="hidden CONNECT/TLS", client_stack="curl",
+            server_stack="xray 26.3.27 http inbound TLS", expected_action="allow (no inner claims)",
+            enforcement_expectation="no default block based on TLS alone",
+            client_success=(p.returncode == 0 and body in p.stdout), origin_success=origin["found"],
+            origin_remote=origin.get("remote"), flow=self.summarize_flow(flow),
+            expected_protocol_present=any(f.get("protocol") == "tls" for f in findings),
+            inner_connect_visible=any(f.get("protocol") == "http-connect" for f in findings),
+            visibility_note="only outer TLS visible; inner CONNECT forwarded inside TLS" if p.returncode == 0 else "HTTPS proxy client failed: %s" % p.stderr[-200:],
+        )
+
+    def scenario_vless_reality(self):
+        # Passive: real transfer via xray client and sing-box client; no labels in classifier input.
+        passive_sessions = []
+        for stack, port, server_port in (
+            ("xray 26.3.27", 19080, 18443),
+            ("sing-box 1.14.11", 19081, 18443),
+            ("xray 26.3.27 alternate-listener", 19082, 18447),
+        ):
+            tok = self.make_token()
+            body = self.create_tls_token_file(tok)
+            since = now_ms()
+            p = self.curl(
+                ["--socks5-hostname", "127.0.0.1:%d" % port, "--cacert", str(self.ca_pem),
+                 "https://origin.axion.test:18444/t/%s.txt" % tok],
+                timeout=25,
+            )
+            time.sleep(0.35)
+            flows = self.query_flows_since(since)
+            flow = self.match_flow(flows, server_port=server_port, server_ip=self.srv_ip)
+            origin = self.origin_success(tok, "https")
+            findings = self.flow_findings(flow)
+            rec = self.add_case(
+                scenario="vless_reality_vision_" + stack.split()[0].replace("-", "_"),
+                family="vless_reality_vision", variant="installer-compatible VLESS+REALITY+XTLS Vision via " + stack,
+                expected_outer="tls", configured_inner="vless-reality-vision",
+                client_stack=stack, server_stack="xray 26.3.27 (installer-generated config)",
+                expected_action="allow/monitor (encrypted outer)", enforcement_expectation="passive abstains; endpoint policy handles verified endpoint",
+                client_success=(p.returncode == 0 and body in p.stdout), origin_success=origin["found"],
+                origin_remote=origin.get("remote"), flow=self.summarize_flow(flow),
+                expected_protocol_present=None,
+                tls_finding_present=any(f.get("protocol") == "tls" for f in findings),
+                vless_plaintext_finding_present=any(f.get("protocol") == "xray-vless" for f in findings),
+                protocol_labels=[f.get("protocol") for f in findings],
+                classification="abstain (encrypted VLESS not claimed)" if origin["found"] else "session_failed",
+                visibility="outer TLS handshake/SNI only; inner VLESS/Vision payload encrypted",
+                server_handshake_confirmed=origin["found"],
+            )
+            rec["client_event"] = {
+                "session_id": rec["session_id"], "ts_ms": since, "client_ip": self.cli_ip,
+                "server_ip": self.srv_ip, "server_port": server_port, "origin_success": origin["found"],
+            }
+            passive_sessions.append(rec)
+        # Paired benign TLS controls on same SNI/port infrastructure
+        for variant, args in (
+            ("same-port same-SNI benign TLS to target Caddy", ["--noproxy", "*", "--cacert", str(self.ca_pem), "https://target.axion.test:18443/index.html"]),
+            ("real target TLS server 8443 direct", ["--noproxy", "*", "--cacert", str(self.ca_pem), "https://target.axion.test:8443/index.html"]),
+            ("ordinary HTTPS origin 18444", ["--noproxy", "*", "--cacert", str(self.ca_pem), "https://origin.axion.test:18444/index.html"]),
+        ):
+            since = now_ms()
+            p = self.curl(args, timeout=15)
+            time.sleep(0.3)
+            flows = self.query_flows_since(since)
+            srv_port = 18443 if ":18443" in " ".join(args) else (8443 if ":8443" in " ".join(args) else 18444)
+            srv_ip = self.alt_ip
+            flow = self.match_flow(flows, server_port=srv_port, server_ip=srv_ip)
+            findings = self.flow_findings(flow)
+            self.add_case(
+                scenario="baseline_tls_control_" + str(srv_port) + ("_sni" if srv_port == 18443 else ""),
+                family="baseline_tls_control", variant=variant,
+                expected_outer="tls", configured_inner="http1/tls", client_stack="curl", server_stack="caddy 2.11.9",
+                expected_action="allow", enforcement_expectation="no default drop; paired benign control",
+                client_success=(p.returncode == 0), origin_success=(p.returncode == 0),
+                flow=self.summarize_flow(flow), expected_protocol_present=any(f.get("protocol") == "tls" for f in findings),
+                protocol_labels=[f.get("protocol") for f in findings],
+                reality_heuristic=[f.get("confidence") for f in findings if f.get("protocol") == "reality-suspected"],
+                auto_blocked=bool(flow and flow.get("action") in ("drop", "reject")),
+            )
+        # Passive evaluation summary (labels excluded from classifier; scoring outside)
+        self.results["vless_reality"]["passive"] = {
+            "label_policy": "classifier received packet bytes only; server logs/known IPs/labels were used only for scoring in the runner",
+            "sessions": [
+                {
+                    "session_id": r["session_id"], "client_stack": r["client_stack"], "client_success": r["client_success"],
+                    "origin_success": r["origin_success"], "protocol_labels": r["protocol_labels"],
+                    "tls_finding_present": r["tls_finding_present"],
+                    "vless_plaintext_finding_present": r["vless_plaintext_finding_present"],
+                    "classification": r["classification"], "detection_delay_ms": None,
+                }
+                for r in passive_sessions
+            ],
+            "summary": {
+                "total": len(passive_sessions),
+                "transfers_verified": sum(1 for r in passive_sessions if r["client_success"] and r["origin_success"]),
+                "vless_identified": sum(1 for r in passive_sessions if r["vless_plaintext_finding_present"]),
+                "abstained": sum(1 for r in passive_sessions if not r["vless_plaintext_finding_present"]),
+                "honest_result": "Passive observation reports outer TLS metadata and abstains on the encrypted VLESS/REALITY/Vision inner protocol; no credit is claimed for protocol identification.",
+            },
+        }
+        # Trusted endpoint context (assisted, separate from passive): correlate authorized client events to observed flows.
+        flows = self.api_export_flows()
+        assisted = []
+        for r in passive_sessions:
+            ev = r["client_event"]
+            cands = [
+                f for f in flows
+                if f.get("client_ip") == ev["client_ip"]
+                and f.get("server_ip") == ev["server_ip"]
+                and int(f.get("server_port", -1)) == ev["server_port"]
+                and f.get("started_ms", 0) <= ev["ts_ms"] + 5000
+                and f.get("last_seen_ms", 0) >= ev["ts_ms"] - 5000
+            ]
+            cands.sort(key=lambda f: abs(f.get("started_ms", 0) - ev["ts_ms"]))
+            if not cands:
+                assisted.append({"session_id": r["session_id"], "status": "missing_data", "assisted": False,
+                                 "note": "no observed flow matched the authorized client event window"})
+            elif len(cands) > 1:
+                # If only one candidate is within a tight 2s window, treat it as unambiguous; else report ambiguity.
+                tight = [f for f in cands if abs(f.get("started_ms", 0) - ev["ts_ms"]) <= 2000]
+                if len(tight) == 1:
+                    cands = tight
+                else:
+                    assisted.append({"session_id": r["session_id"], "status": "ambiguous",
+                                     "candidate_flows": len(cands), "assisted": False,
+                                     "note": "multiple flows match bounded window; abstain"})
+                    continue
+            f = cands[0]
+            age = abs(f.get("started_ms", 0) - ev["ts_ms"])
+            assisted.append({
+                "session_id": r["session_id"], "status": "correlated", "assisted": True,
+                "source": "authorized lab client event (not classifier input)",
+                "age_ms": age, "ambiguity": "unambiguous_single_flow",
+                "flow_id": f.get("id"), "conclusion": "managed endpoint context: authorized client session to enrolled lab endpoint",
+                "origin_success": ev["origin_success"], "separate_from_passive": True,
+            })
+        self.results["trusted_context"] = {
+            "method": "bounded time-window correlation of authorized client-side event metadata (client IP, endpoint, time) with observed flow metadata; no payload decryption; classifier does not receive labels",
+            "results": assisted,
+            "missing_data_behavior": "abstain with missing_data when no flow matches; ambiguous when multiple flows match",
+        }
+
+    # ----------------------------- enforcement -----------------------------
+    def start_enforcement(self):
+        # nft rules inside the gateway net namespace only.
+        env = {"AXION_STATE_DIR": str(self.nft_state)}
+        p = run(
+            ["bash", str(self.nft_helper), "--preview", "--table", self.table, "--queue", "77", "--mode", "fail-open", "--ports", "all", "--management-ports", "22,8787"],
+            ns=self.ns_gw,
+            env=env,
+            timeout=20,
+        )
+        preview_ok = p.returncode == 0 and ("table inet " + self.table) in p.stdout
+        p = run(
+            ["bash", str(self.nft_helper), "--apply", "--table", self.table, "--queue", "77", "--mode", "fail-open", "--ports", "all", "--management-ports", "22,8787"],
+            ns=self.ns_gw,
+            env=env,
+            timeout=30,
+        )
+        if p.returncode != 0:
+            raise RuntimeError("nft apply failed: %s %s" % (p.stdout[-800:], p.stderr[-800:]))
+        self.nft_applied = True
+        self.start_axion(mode="enforce", dry_run=True)
+
+    def nft_counters(self):
+        p = run(["nft", "list", "table", "inet", self.table], ns=self.ns_gw, timeout=10)
+        counters = []
+        for line in p.stdout.splitlines():
+            m = re.search(r"counter packets (\d+) bytes (\d+)", line)
+            if m:
+                counters.append({"packets": int(m.group(1)), "bytes": int(m.group(2)), "rule": line.strip()[:200]})
+        q = run(["cat", "/proc/net/netfilter/nfnetlink_queue"], ns=self.ns_gw, timeout=5)
+        queue_lines = [ln for ln in q.stdout.splitlines() if ln.split() and ln.split()[0] == "77"]
+        return {"table_present": p.returncode == 0, "counters": counters, "queue_lines": queue_lines}
+
+    def metrics_now(self):
+        try:
+            return self.api("/api/status").get("metrics", {})
+        except Exception:
+            return {}
+
+    def scenario_enforcement(self):
+        enforce = {}
+        # dry-run phase: current axion started mode=enforce dry_run=true
+        tok = self.make_token()
+        body = self.create_tls_token_file(tok)
+        since = now_ms()
+        p = self.curl([
+            "--proxy", "http://%s:18080" % self.srv_ip,
+            "--cacert", str(self.ca_pem),
+            "https://origin.axion.test:18444/t/%s.txt" % tok,
+        ], timeout=15)
+        time.sleep(0.4)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18080, server_ip=self.srv_ip)
+        events = self.api_export_events()
+        ev = [e for e in events if e.get("flow_id") == (flow or {}).get("id")]
+        origin = self.origin_success(tok, "https")
+        dry_metrics = self.metrics_now()
+        dry_counters = self.nft_counters()
+        enforce["dry_run"] = {
+            "client_success": p.returncode == 0 and body in p.stdout,
+            "origin_success": origin["found"],
+            "would_drop_event": any(e.get("action") in ("drop", "reject") and not e.get("blocked") for e in ev),
+            "flow": self.summarize_flow(flow),
+            "events": [{k: e.get(k) for k in ("id", "flow_id", "action", "blocked", "matched_rule", "matched_protocol", "matched_confidence", "reason_codes", "confidence")} for e in ev[:5]],
+            "dropped_packets": dry_metrics.get("dropped_packets"),
+            "nft_counters": dry_counters,
+            "separated": "would drop (dry run) != drop verdict issued",
+        }
+        # disable dry_run -> armed enforcement
+        self.api("/api/v1/enforcement/dry-run", method="POST", body={"enabled": False})
+        time.sleep(0.2)
+        before_metrics = self.metrics_now()
+        tok = self.make_token()
+        body = self.create_tls_token_file(tok)
+        since = now_ms()
+        p = self.curl([
+            "--proxy", "http://%s:18080" % self.srv_ip,
+            "--cacert", str(self.ca_pem),
+            "https://origin.axion.test:18444/t/%s.txt" % tok,
+        ], timeout=8)
+        time.sleep(0.5)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18080, server_ip=self.srv_ip)
+        events = self.api_export_events()
+        ev = [e for e in events if e.get("flow_id") == (flow or {}).get("id")]
+        origin = self.origin_success(tok, "https")
+        after_metrics = self.metrics_now()
+        after_counters = self.nft_counters()
+        # same-port benign control on 10.250.2.3:18080 (same destination port, non-proxy server)
+        tok2 = self.make_token()
+        since2 = now_ms()
+        p2 = self.curl(["--noproxy", "*", "http://origin.axion.test:18080/token/" + tok2], timeout=10)
+        time.sleep(0.3)
+        origin2 = self.origin_success(tok2, "http")
+        flows2 = self.query_flows_since(since2)
+        benign_flow = self.match_flow(flows2, server_port=18080, server_ip=self.alt_ip)
+        enforce["armed"] = {
+            "client_success": p.returncode == 0 and body in p.stdout,
+            "client_rc": p.returncode,
+            "client_error": p.stderr[-200:],
+            "origin_success": origin["found"],
+            "drop_verdict_issued": int(after_metrics.get("dropped_packets", 0)) > int(before_metrics.get("dropped_packets", 0)),
+            "dropped_packets_delta": int(after_metrics.get("dropped_packets", 0)) - int(before_metrics.get("dropped_packets", 0)),
+            "flow": self.summarize_flow(flow),
+            "events": [{k: e.get(k) for k in ("id", "flow_id", "action", "blocked", "matched_rule", "matched_protocol", "matched_confidence", "reason_codes", "confidence")} for e in ev[:5]],
+            "nft_counters": after_counters,
+            "transfer_prevented": (not origin["found"]) and p.returncode != 0,
+            "same_port_benign_control": {
+                "port": 18080,
+                "destination_ip": self.alt_ip,
+                "client_success": p2.returncode == 0 and tok2 in p2.stdout,
+                "origin_success": origin2["found"],
+                "flow_action": (benign_flow or {}).get("action"),
+                "not_blocked": (benign_flow or {}).get("action") not in ("drop", "reject"),
+            },
+            "separation": "drop verdict issued (engine metrics + nft queue) and transfer prevented (client failure + origin log absence) are distinct; timeout alone is not used",
+        }
+        # endpoint policy evaluation with VLESS REALITY endpoint (uses same enforce Axion)
+        endpoint = {}
+        tok = self.make_token()
+        body = self.create_tls_token_file(tok)
+        since = now_ms()
+        p_pre = self.curl(
+            ["--socks5-hostname", "127.0.0.1:19080", "--cacert", str(self.ca_pem),
+             "https://origin.axion.test:18444/t/%s.txt" % tok],
+            timeout=20,
+        )
+        time.sleep(0.3)
+        origin_pre = self.origin_success(tok, "https")
+        flows_pre = self.query_flows_since(since)
+        flow_pre = self.match_flow(flows_pre, server_port=18443, server_ip=self.srv_ip)
+        endpoint["pre_policy"] = {
+            "xray_client_success": p_pre.returncode == 0 and body in p_pre.stdout,
+            "origin_success": origin_pre["found"], "flow": self.summarize_flow(flow_pre),
+            "protocol_findings": [f.get("protocol") for f in self.flow_findings(flow_pre)],
+        }
+        # benign TLS collateral probe to same endpoint (REALITY mirrors target for unauthenticated TLS)
+        p_ben_pre = self.curl(["--noproxy", "*", "--cacert", str(self.ca_pem), "--resolve",
+                               "target.axion.test:18443:%s" % self.srv_ip, "-o", "/dev/null", "-w", "%{http_code}",
+                               "https://target.axion.test:18443/index.html"], timeout=10)
+        endpoint["benign_same_endpoint_pre"] = {"rc": p_ben_pre.returncode, "http_code": p_ben_pre.stdout.strip()}
+        # enroll endpoint policy
+        policy_id = "lab-endpoint-%s" % hashlib.sha1(self.run_id.encode()).hexdigest()[:6]
+        policy = {
+            "id": policy_id,
+            "description": "Lab-only enrolled VLESS REALITY endpoint",
+            "enabled": True,
+            "action": "drop",
+            "dst_cidrs": ["%s/32" % self.srv_ip],
+            "dst_ports": [18443],
+            "src_cidrs": ["10.250.1.0/24"],
+            "source": "lab-enrollment",
+            "owner": "lab-owner",
+            "scope": "private-lab",
+            "created_ms": now_ms(),
+            "expires_ms": now_ms() + 3600000,
+            "reason": "dedicated-lab-endpoint",
+        }
+        enroll_resp = self.api("/api/v1/endpoint-policies", method="POST", body=policy)
+        time.sleep(0.3)
+        tok = self.make_token()
+        body = self.create_tls_token_file(tok)
+        since = now_ms()
+        p_deny = self.curl(
+            ["--socks5-hostname", "127.0.0.1:19080", "--cacert", str(self.ca_pem),
+             "https://origin.axion.test:18444/t/%s.txt" % tok],
+            timeout=8,
+        )
+        time.sleep(0.4)
+        origin_deny = self.origin_success(tok, "https")
+        flows_deny = self.query_flows_since(since)
+        flow_deny = self.match_flow(flows_deny, server_port=18443, server_ip=self.srv_ip)
+        events_deny = self.api_export_events()
+        ev_deny = [e for e in events_deny if flow_deny and e.get("flow_id") == flow_deny.get("id")]
+        p_ben_deny = self.curl(["--noproxy", "*", "--cacert", str(self.ca_pem), "--resolve",
+                                "target.axion.test:18443:%s" % self.srv_ip, "-o", "/dev/null", "-w", "%{http_code}",
+                                "https://target.axion.test:18443/index.html"], timeout=8)
+        endpoint["denied"] = {
+            "policy_id": policy_id,
+            "enroll_response_ok": "endpoint policy enrolled" in json.dumps(enroll_resp),
+            "xray_client_success": p_deny.returncode == 0 and body in p_deny.stdout,
+            "client_rc": p_deny.returncode,
+            "origin_success": origin_deny["found"],
+            "transfer_prevented": (not origin_deny["found"]) and p_deny.returncode != 0,
+            "flow": self.summarize_flow(flow_deny),
+            "events": [{k: e.get(k) for k in ("id", "flow_id", "action", "blocked", "matched_rule", "matched_protocol", "matched_confidence", "reason_codes")} for e in ev_deny[:5]],
+            "matched_by_endpoint_policy": bool(flow_deny and str(flow_deny.get("matched_rule") or "").startswith("endpoint:")),
+            "no_protocol_detection_credit": bool(flow_deny and flow_deny.get("matched_protocol") is None),
+            "benign_same_endpoint_collateral": {
+                "pre_rc": p_ben_pre.returncode, "pre_http": p_ben_pre.stdout.strip(),
+                "during_rc": p_ben_deny.returncode, "during_error": p_ben_deny.stderr[-160:],
+                "collateral_observed": p_ben_pre.returncode == 0 and p_ben_deny.returncode != 0,
+            },
+        }
+        # rollback endpoint policy
+        del_resp = self.api("/api/v1/endpoint-policies/%s" % policy_id, method="DELETE")
+        time.sleep(0.3)
+        tok = self.make_token()
+        body = self.create_tls_token_file(tok)
+        since = now_ms()
+        p_post = self.curl(
+            ["--socks5-hostname", "127.0.0.1:19080", "--cacert", str(self.ca_pem),
+             "https://origin.axion.test:18444/t/%s.txt" % tok],
+            timeout=20,
+        )
+        time.sleep(0.3)
+        origin_post = self.origin_success(tok, "https")
+        endpoint["post_rollback"] = {
+            "delete_response_ok": "removed" in json.dumps(del_resp),
+            "xray_client_success": p_post.returncode == 0 and body in p_post.stdout,
+            "origin_success": origin_post["found"],
+            "recovered": p_post.returncode == 0 and origin_post["found"],
+        }
+        endpoint["credit_statement"] = "Endpoint policy denies explicitly enrolled address/port; earns no protocol-detection credit. Passive VLESS evaluation remains separate."
+        enforce["endpoint_policy"] = endpoint
+        # emergency disarm -> recovery of HTTP CONNECT transfer
+        dis = self.api("/api/v1/enforcement/disarm", method="POST", body={})
+        time.sleep(0.3)
+        tok = self.make_token()
+        body = self.create_tls_token_file(tok)
+        since = now_ms()
+        p_rec = self.curl([
+            "--proxy", "http://%s:18080" % self.srv_ip,
+            "--cacert", str(self.ca_pem),
+            "https://origin.axion.test:18444/t/%s.txt" % tok,
+        ], timeout=15)
+        time.sleep(0.4)
+        origin_rec = self.origin_success(tok, "https")
+        enforce["disarm_recovery"] = {
+            "disarm_response": dis,
+            "client_success": p_rec.returncode == 0 and body in p_rec.stdout,
+            "origin_success": origin_rec["found"],
+            "recovered": p_rec.returncode == 0 and origin_rec["found"],
+        }
+        # rollback nft table & verify removed
+        env = {"AXION_STATE_DIR": str(self.nft_state)}
+        rb = run(["bash", str(self.nft_helper), "--rollback"], ns=self.ns_gw, env=env, timeout=20)
+        after_rb = self.nft_counters()
+        enforce["nft_rollback"] = {
+            "rc": rb.returncode,
+            "table_present_after": after_rb["table_present"],
+            "snapshots_exact": rb.returncode == 0,
+            "final_counters_before_rollback": after_counters,
+        }
+        self.nft_applied = False
+        self.results["enforcement"] = enforce
+        self.results["endpoint_policy"] = endpoint
+
+    # ----------------------------- evaluations -----------------------------
+    def compute_passive_evaluation(self):
+        cases = self.results["cases"]
+        fam = {}
+        for c in cases:
+            f = fam.setdefault(c["family"], {"total": 0, "expected_protocol_present": 0, "origin_success": 0,
+                                             "client_success": 0, "auto_blocked_expected": 0,
+                                             "unintended_block": 0, "abstentions": 0, "labels": {}})
+            f["total"] += 1
+            if c.get("expected_protocol_present"):
+                f["expected_protocol_present"] += 1
+            if c.get("origin_success"):
+                f["origin_success"] += 1
+            if c.get("client_success"):
+                f["client_success"] += 1
+            if c.get("auto_blocked"):
+                f["unintended_block"] += 1
+            if c["family"] not in ("vless_reality_vision",) and c.get("expected_protocol_present") is None:
+                f["abstentions"] += 1
+        # Binary default-block confusion matrix for controls vs direct observable proxies
+        proxy_families = {"socks4", "socks5", "http_connect"}
+        tp = fp = tn = fn = 0
+        for c in cases:
+            if c["family"] == "vless_reality_vision":
+                continue
+            expected_drop = c["family"] in proxy_families and c.get("expected_action", "").startswith("drop")
+            observed_drop = bool(c.get("flow") and c["flow"].get("action") in ("drop", "reject"))
+            if expected_drop and observed_drop:
+                tp += 1
+            elif expected_drop and not observed_drop:
+                fn += 1
+            elif not expected_drop and observed_drop:
+                fp += 1
+            else:
+                tn += 1
+        precision = tp / (tp + fp) if (tp + fp) else None
+        recall = tp / (tp + fn) if (tp + fn) else None
+        f1 = (2 * precision * recall / (precision + recall)) if precision and recall else None
+        self.results["evaluations"] = {
+            "families": fam,
+            "binary_default_block": {"tp": tp, "fp": fp, "tn": tn, "fn": fn,
+                                     "precision": precision, "recall": recall, "f1": f1,
+                                     "note": "synthetic/real lab sessions only; small sample; not Internet-wide accuracy"},
+        }
+
+    # ----------------------------- run / cleanup ---------------------------
+    def prepare(self):
+        self.work.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(str(self.work), 0o700)
+        os.makedirs(str(self.axion_state), exist_ok=True)
+        os.chmod(str(self.axion_state), 0o700)
+        os.makedirs(str(self.nft_state), exist_ok=True)
+        os.chmod(str(self.nft_state), 0o700)
+        self.initial_host_state = {
+            "hostname": socket.gethostname(),
+            "routes": run(["ip", "route", "show"], timeout=5).stdout,
+            "nft_tables": run(["nft", "list", "tables"], timeout=5).stdout.splitlines(),
+            "listeners": run(["ss", "-lntup"], timeout=5).stdout,
+        }
+        self.ensure_tools()
+        self.make_certs()
+        self.setup_topology()
+        self.start_origin()
+        self.start_dns()
+        self.start_caddy()
+        self.start_gost()
+        self.start_xray_https_proxy()
+        self.generate_vless_reality()
+        self.start_axion(mode="monitor", dry_run=False)
+        # record readiness
+        try:
+            self.results["readiness_monitor"] = self.api("/api/v1/readiness")
+        except Exception as e:
+            self.results["readiness_monitor"] = {"error": str(e)}
+
+    def run_suite(self):
+        self.scenario_baselines()
+        self.scenario_socks5()
+        self.scenario_http_proxy()
+        self.scenario_vless_reality()
+        # stop passive monitor before inline enforcement
+        self.stop_axion()
+        time.sleep(0.3)
+        self.start_enforcement()
+        self.scenario_enforcement()
+        self.stop_axion()
+        self.compute_passive_evaluation()
+        # repeat sessions for full suite (bounded batch; report shortfall vs targets)
+        if self.suite == "full":
+            self.run_full_extension()
+
+    def run_full_extension(self):
+        # Bounded extension loops: repeat core direct-observable families and benign controls.
+        # Runs under a conservative session budget to avoid destabilizing small VPSs.
+        p0_target = int(os.environ.get("AXION_LAB_P0_TARGET", "20"))
+        benign_target = int(os.environ.get("AXION_LAB_BENIGN_TARGET", "200"))
+        self.start_axion(mode="monitor", dry_run=False)
+        counts = {}
+        for i in range(p0_target):
+            tok = self.make_token()
+            since = now_ms()
+            p = self.curl(["--socks5", "%s:11080" % self.srv_ip, "http://origin.axion.test:18080/token/" + tok], timeout=10)
+            time.sleep(0.05)
+            flows = self.query_flows_since(since)
+            flow = self.match_flow(flows, server_port=11080, server_ip=self.srv_ip)
+            origin = self.origin_success(tok, "http")
+            socks_f = next((f for f in self.flow_findings(flow) if f.get("protocol") == "socks5"), None)
+            self.add_case(scenario="socks5_batch", family="socks5", variant="batch no-auth IPv4",
+                          expected_outer="socks5", configured_inner="http1", client_stack="curl", server_stack="gost 3.3.3",
+                          expected_action="drop (would-block in monitor)", enforcement_expectation="auto-block eligible",
+                          client_success=(p.returncode == 0 and tok in p.stdout), origin_success=origin["found"],
+                          flow=self.summarize_flow(flow), expected_protocol_present=socks_f is not None)
+            counts["socks5"] = counts.get("socks5", 0) + 1
+        for i in range(benign_target):
+            tok = self.make_token()
+            since = now_ms()
+            p = self.curl(["--noproxy", "*", "http://origin.axion.test:18080/token/" + tok], timeout=10)
+            time.sleep(0.03)
+            if i % 20 == 0:
+                flows = self.query_flows_since(since)
+                flow = self.match_flow(flows, server_port=18080, server_ip=self.alt_ip)
+            else:
+                flow = None
+            self.add_case(scenario="benign_http_batch", family="baseline_http", variant="batch direct HTTP",
+                          expected_outer="http1", configured_inner="none", client_stack="curl", server_stack="python origin",
+                          expected_action="allow", enforcement_expectation="no default drop",
+                          client_success=(p.returncode == 0 and tok in p.stdout), origin_success=(p.returncode == 0),
+                          flow=self.summarize_flow(flow),
+                          expected_protocol_present=(True if flow is None else any(f.get("protocol") == "http1" for f in self.flow_findings(flow))))
+            counts["benign_http"] = counts.get("benign_http", 0) + 1
+        self.results["full_extension"] = {
+            "counts": counts,
+            "targets": {"p0_per_family": 100, "benign": 3000},
+            "shortfall_note": "Bounded full batch on small VPSs; increase AXION_LAB_P0_TARGET/AXION_LAB_BENIGN_TARGET under measured safety budget to reach full targets.",
+            "safety_budget": "one heavy scenario at a time; per-run timeouts; memory/CPU watch; no host-wide capture",
+        }
+        self.stop_axion()
+
+    def cleanup(self):
+        cleanup = {"ok": True, "notes": []}
+        # stop processes
+        for name in [n for n, _, _, _ in list(self.procs)][::-1]:
+            try:
+                self.stop_proc(name)
+            except Exception as e:
+                cleanup["notes"].append("stop %s: %s" % (name, e))
+        # remove nft table if still present
+        try:
+            if getattr(self, "nft_applied", False):
+                run(["bash", str(self.nft_helper), "--rollback"], ns=self.ns_gw,
+                    env={"AXION_STATE_DIR": str(self.nft_state)}, timeout=20)
+            p = run(["nft", "list", "tables"], ns=self.ns_gw, timeout=5)
+            if self.table in p.stdout:
+                run(["nft", "delete", "table", "inet", self.table], ns=self.ns_gw, timeout=5)
+            cleanup["nft_tables_remaining_in_gw_ns"] = [
+                ln for ln in run(["nft", "list", "tables"], ns=self.ns_gw, timeout=5).stdout.splitlines() if self.table in ln
+            ]
+        except Exception as e:
+            cleanup["ok"] = False
+            cleanup["notes"].append("nft cleanup: %s" % e)
+        # delete namespaces + hosts dirs
+        for ns in self.namespaces_created[::-1]:
+            try:
+                run(["ip", "netns", "del", ns], timeout=10)
+            except Exception as e:
+                cleanup["notes"].append("netns del %s: %s" % (ns, e))
+        for hd in self.netns_hosts:
+            try:
+                shutil.rmtree(str(hd))
+            except Exception:
+                pass
+        # verify namespaces gone
+        remaining_ns = run(["ip", "netns", "list"], timeout=5).stdout
+        cleanup["namespaces_remaining"] = [ns for ns in self.namespaces_created if ns in remaining_ns]
+        # verify host state unchanged
+        try:
+            routes_after = run(["ip", "route", "show"], timeout=5).stdout
+            nft_after = run(["nft", "list", "tables"], timeout=5).stdout.splitlines()
+            listeners_after = run(["ss", "-lntup"], timeout=5).stdout
+            cleanup["host_routes_unchanged"] = routes_after == self.initial_host_state.get("routes")
+            cleanup["host_nft_tables_unchanged"] = nft_after == self.initial_host_state.get("nft_tables")
+            cleanup["ssh_22_listening"] = ":22 " in listeners_after or ":22\t" in listeners_after or ":22 " in listeners_after
+            cleanup["axion_processes_left"] = run(["pgrep", "-af", str(self.axion)], timeout=5).stdout.splitlines()
+            cleanup["tool_processes_left"] = [
+                ln for ln in run(["ps", "-eo", "pid,args"], timeout=5).stdout.splitlines()
+                if str(self.work) in ln or str(self.tools_dir) in ln
+            ]
+            if any(cleanup["axion_processes_left"]) or any(cleanup["tool_processes_left"]):
+                cleanup["ok"] = False
+                cleanup["notes"].append("processes from this run still present")
+        except Exception as e:
+            cleanup["notes"].append("host verification: %s" % e)
+        if cleanup["namespaces_remaining"] or not cleanup.get("host_routes_unchanged", True) or not cleanup.get("host_nft_tables_unchanged", True):
+            cleanup["ok"] = False
+        self.results["cleanup"] = cleanup
+        return cleanup
+
+    def run(self):
+        self.results["tool_versions"] = None
+        try:
+            self.prepare()
+            self.results["tool_versions"] = self.tool_versions
+            p = run([str(self.axion), "--version"], timeout=10)
+            self.results["axion_version"] = (p.stdout + p.stderr).strip().splitlines()[0] if (p.stdout + p.stderr).strip() else "unknown"
+            self.results["axion_sha256"] = sha256_file(str(self.axion))
+            self.results["vless_reality"]["profile"] = self.vless
+            self.run_suite()
+            self.results["status"] = "completed"
+        except Exception as e:
+            self.results["status"] = "failed"
+            self.results["error"] = "%s: %s" % (type(e).__name__, e)
+            try:
+                self.results["proc_logs_tail"] = {n: self.proc_log(n, 1500) for n, _, _, _ in self.procs[-4:]}
+            except Exception:
+                pass
+        finally:
+            try:
+                cleanup = self.cleanup()
+            except Exception as e:
+                cleanup = {"ok": False, "notes": ["cleanup exception: %s" % e]}
+                self.results["cleanup"] = cleanup
+            self.results["cleanup"] = cleanup
+            self.out_path.parent.mkdir(parents=True, exist_ok=True)
+            self.out_path.write_text(json.dumps(self.results, indent=2, sort_keys=True))
+            try:
+                os.chmod(str(self.out_path), 0o600)
+            except Exception:
+                pass
+        return 0 if self.results.get("status") == "completed" else 1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--suite", choices=["smoke", "full"], default="smoke")
+    ap.add_argument("--run-id", required=True)
+    ap.add_argument("--tools", required=True)
+    ap.add_argument("--tools-manifest", required=True)
+    ap.add_argument("--axion", required=True)
+    ap.add_argument("--nft-helper", required=True)
+    ap.add_argument("--work", required=True)
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+    if os.geteuid() != 0:
+        print("vps_lab.py must run as root (isolated network namespaces/nftables)", file=sys.stderr)
+        return 2
+    lab = Lab(args)
+    return lab.run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

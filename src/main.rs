@@ -1007,7 +1007,11 @@ async fn run_inspect(
 
     if !report.flows.is_empty() {
         let shown = report.flows.len().min(args.limit.max(1));
-        println!("\nFinalized flows ({} shown of {}):", shown, report.flows.len());
+        println!(
+            "\nFinalized flows ({} shown of {}):",
+            shown,
+            report.flows.len()
+        );
         for flow in report.flows.iter().take(shown) {
             println!(
                 "  {} -> {}  {}  protocols={}  bytes={}  proxy={:.2}  action={}{}",

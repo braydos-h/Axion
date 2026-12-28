@@ -1050,9 +1050,7 @@ fn set_endpoint_policies_in_doc(
     Ok(())
 }
 
-async fn list_endpoint_policies(
-    State(state): State<ApiState>,
-) -> Result<Json<Value>, ApiError> {
+async fn list_endpoint_policies(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
     let config = runtime.engine.config();
     let now = crate::flow::unix_ms();
@@ -1116,7 +1114,7 @@ async fn create_endpoint_policy(
     runtime.audit.record(
         &auth.actor,
         "endpoint_policy.enroll",
-        &config
+        config
             .endpoint_policies
             .last()
             .map(|policy| policy.id.clone())
@@ -1138,10 +1136,7 @@ async fn create_endpoint_policy(
                 .last()
                 .map(|p| p.source.as_str())
                 .unwrap_or(""),
-            config
-                .endpoint_policies
-                .last()
-                .and_then(|p| p.expires_ms)
+            config.endpoint_policies.last().and_then(|p| p.expires_ms)
         ),
         "ok",
         auth.remote.clone(),
@@ -1167,7 +1162,9 @@ async fn update_endpoint_policy(
         .iter()
         .position(|existing| existing.id == id)
     else {
-        return Err(ApiError::not_found(format!("endpoint policy {id:?} not found")));
+        return Err(ApiError::not_found(format!(
+            "endpoint policy {id:?} not found"
+        )));
     };
     if policy.id != id {
         return Err(ApiError::bad_request(
@@ -1206,7 +1203,9 @@ async fn delete_endpoint_policy(
     let before = config.endpoint_policies.len();
     config.endpoint_policies.retain(|policy| policy.id != id);
     if config.endpoint_policies.len() == before {
-        return Err(ApiError::not_found(format!("endpoint policy {id:?} not found")));
+        return Err(ApiError::not_found(format!(
+            "endpoint policy {id:?} not found"
+        )));
     }
     let mut doc = current_document(&runtime)?;
     set_endpoint_policies_in_doc(&mut doc, &config.endpoint_policies)?;

@@ -129,7 +129,10 @@ where
     let finalized_total = engine.flows().finalized_total();
     let finalized_dropped = engine.flows().finalized_dropped();
     let limit = limit.clamp(1, 100_000);
-    engine.telemetry().metrics.set_finalized_flows(finalized_total);
+    engine
+        .telemetry()
+        .metrics
+        .set_finalized_flows(finalized_total);
     let metrics = engine.telemetry().metrics.snapshot(engine.active_flows());
     Ok(Some(InspectReport {
         pcap: label.to_string(),

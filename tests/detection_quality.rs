@@ -54,7 +54,10 @@ fn run_inspect(file: &str) -> (serde_json::Value, String) {
     );
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     let report: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|err| {
-        panic!("inspect {file} did not return JSON: {err}: {}", &text[..text.len().min(400)])
+        panic!(
+            "inspect {file} did not return JSON: {err}: {}",
+            &text[..text.len().min(400)]
+        )
     });
     (report, text)
 }
@@ -84,7 +87,11 @@ fn flow_snapshots(report: &serde_json::Value) -> Vec<serde_json::Value> {
     if let Some(records) = report["flow_records"].as_array() {
         return records
             .iter()
-            .filter_map(|record| record["snapshot"].as_object().map(|_| record["snapshot"].clone()))
+            .filter_map(|record| {
+                record["snapshot"]
+                    .as_object()
+                    .map(|_| record["snapshot"].clone())
+            })
             .collect();
     }
     report["flows"].as_array().cloned().unwrap_or_default()
@@ -93,31 +100,206 @@ fn flow_snapshots(report: &serde_json::Value) -> Vec<serde_json::Value> {
 #[test]
 fn labelled_fixture_exact_protocol_stage_and_disposition() {
     let cases = vec![
-        Case { file: "benign_tls.pcap", family: "tls", protocol: "tls", stage: Some("client_hello"), disposition: Disposition::MustNotBlock, extra: ExtraCheck::None },
-        Case { file: "benign_http.pcap", family: "http", protocol: "http1", stage: Some("request"), disposition: Disposition::MustNotBlock, extra: ExtraCheck::None },
-        Case { file: "benign_dns.pcap", family: "dns", protocol: "dns", stage: Some("query"), disposition: Disposition::MustNotBlock, extra: ExtraCheck::None },
-        Case { file: "ipv4_fragmented_dns.pcap", family: "dns", protocol: "dns", stage: None, disposition: Disposition::MustNotBlock, extra: ExtraCheck::None },
-        Case { file: "benign_http_absolute.pcap", family: "http_proxy_control", protocol: "http-forward", stage: Some("absolute_form_request"), disposition: Disposition::MustNotBlock, extra: ExtraCheck::None },
-        Case { file: "benign_http_incomplete.pcap", family: "http_incomplete", protocol: "http1", stage: Some("request"), disposition: Disposition::MustNotBlock, extra: ExtraCheck::None },
-        Case { file: "benign_tls_pair.pcap", family: "tls", protocol: "tls", stage: None, disposition: Disposition::MustNotBlock, extra: ExtraCheck::TlsPair },
-        Case { file: "benign_ssh.pcap", family: "ssh", protocol: "ssh", stage: Some("identification"), disposition: Disposition::MustNotBlock, extra: ExtraCheck::None },
-        Case { file: "benign_wireguard.pcap", family: "wireguard", protocol: "wireguard", stage: Some("handshake_initiation"), disposition: Disposition::MustNotBlock, extra: ExtraCheck::None },
-        Case { file: "benign_ikev2.pcap", family: "ipsec", protocol: "ikev2", stage: Some("ike_sa_init"), disposition: Disposition::MustNotBlock, extra: ExtraCheck::None },
-        Case { file: "proxy_socks4_ipv4.pcap", family: "socks", protocol: "socks4", stage: Some("request"), disposition: Disposition::MustAutoBlock, extra: ExtraCheck::None },
-        Case { file: "proxy_socks4a_hostname.pcap", family: "socks", protocol: "socks4", stage: Some("request"), disposition: Disposition::MustAutoBlock, extra: ExtraCheck::None },
-        Case { file: "negative_socks4_unterminated_user.pcap", family: "socks_control", protocol: "socks4", stage: Some("userid_incomplete"), disposition: Disposition::MustNotBlock, extra: ExtraCheck::None },
-        Case { file: "proxy_socks5.pcap", family: "socks", protocol: "socks5", stage: Some("request"), disposition: Disposition::MustAutoBlock, extra: ExtraCheck::None },
-        Case { file: "proxy_socks5_split.pcap", family: "socks", protocol: "socks5", stage: Some("connect_established"), disposition: Disposition::MustAutoBlock, extra: ExtraCheck::None },
-        Case { file: "proxy_socks5_auth.pcap", family: "socks", protocol: "socks5", stage: Some("connect_established"), disposition: Disposition::MustAutoBlock, extra: ExtraCheck::NoSecrets },
-        Case { file: "proxy_socks5_udp_only.pcap", family: "socks_udp_control", protocol: "socks5-udp", stage: Some("udp_datagram"), disposition: Disposition::MustNotBlock, extra: ExtraCheck::None },
-        Case { file: "proxy_http_connect.pcap", family: "http_proxy", protocol: "http-connect", stage: Some("connect_request"), disposition: Disposition::MustAutoBlock, extra: ExtraCheck::None },
-        Case { file: "proxy_http_connect_success.pcap", family: "http_proxy", protocol: "http-connect", stage: Some("connect_established"), disposition: Disposition::MustAutoBlock, extra: ExtraCheck::None },
-        Case { file: "proxy_http_connect_refused.pcap", family: "http_proxy", protocol: "http-connect", stage: Some("connect_auth_required"), disposition: Disposition::MustAutoBlock, extra: ExtraCheck::ConnectAuthRequired },
-        Case { file: "proxy_http_forward.pcap", family: "http_proxy", protocol: "http-forward", stage: Some("absolute_form_request"), disposition: Disposition::MustNotBlock, extra: ExtraCheck::QueryStripped },
-        Case { file: "proxy_vless_plaintext.pcap", family: "vless", protocol: "xray-vless", stage: Some("request"), disposition: Disposition::MustAutoBlock, extra: ExtraCheck::None },
-        Case { file: "proxy_trojan_plaintext.pcap", family: "trojan", protocol: "trojan-plaintext", stage: Some("request"), disposition: Disposition::MustAutoBlock, extra: ExtraCheck::None },
-        Case { file: "dns_multi_datagram.pcap", family: "dns", protocol: "dns", stage: None, disposition: Disposition::MustNotBlock, extra: ExtraCheck::MultiDatagram },
-        Case { file: "tcp_tuple_reuse.pcap", family: "flow_lifecycle", protocol: "http-connect", stage: None, disposition: Disposition::MustAutoBlock, extra: ExtraCheck::TupleReuse },
+        Case {
+            file: "benign_tls.pcap",
+            family: "tls",
+            protocol: "tls",
+            stage: Some("client_hello"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "benign_http.pcap",
+            family: "http",
+            protocol: "http1",
+            stage: Some("request"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "benign_dns.pcap",
+            family: "dns",
+            protocol: "dns",
+            stage: Some("query"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "ipv4_fragmented_dns.pcap",
+            family: "dns",
+            protocol: "dns",
+            stage: None,
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "benign_http_absolute.pcap",
+            family: "http_proxy_control",
+            protocol: "http-forward",
+            stage: Some("absolute_form_request"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "benign_http_incomplete.pcap",
+            family: "http_incomplete",
+            protocol: "http1",
+            stage: Some("request"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "benign_tls_pair.pcap",
+            family: "tls",
+            protocol: "tls",
+            stage: None,
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::TlsPair,
+        },
+        Case {
+            file: "benign_ssh.pcap",
+            family: "ssh",
+            protocol: "ssh",
+            stage: Some("identification"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "benign_wireguard.pcap",
+            family: "wireguard",
+            protocol: "wireguard",
+            stage: Some("handshake_initiation"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "benign_ikev2.pcap",
+            family: "ipsec",
+            protocol: "ikev2",
+            stage: Some("ike_sa_init"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_socks4_ipv4.pcap",
+            family: "socks",
+            protocol: "socks4",
+            stage: Some("request"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_socks4a_hostname.pcap",
+            family: "socks",
+            protocol: "socks4",
+            stage: Some("request"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "negative_socks4_unterminated_user.pcap",
+            family: "socks_control",
+            protocol: "socks4",
+            stage: Some("userid_incomplete"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_socks5.pcap",
+            family: "socks",
+            protocol: "socks5",
+            stage: Some("request"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_socks5_split.pcap",
+            family: "socks",
+            protocol: "socks5",
+            stage: Some("connect_established"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_socks5_auth.pcap",
+            family: "socks",
+            protocol: "socks5",
+            stage: Some("connect_established"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::NoSecrets,
+        },
+        Case {
+            file: "proxy_socks5_udp_only.pcap",
+            family: "socks_udp_control",
+            protocol: "socks5-udp",
+            stage: Some("udp_datagram"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_http_connect.pcap",
+            family: "http_proxy",
+            protocol: "http-connect",
+            stage: Some("connect_request"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_http_connect_success.pcap",
+            family: "http_proxy",
+            protocol: "http-connect",
+            stage: Some("connect_established"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_http_connect_refused.pcap",
+            family: "http_proxy",
+            protocol: "http-connect",
+            stage: Some("connect_auth_required"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::ConnectAuthRequired,
+        },
+        Case {
+            file: "proxy_http_forward.pcap",
+            family: "http_proxy",
+            protocol: "http-forward",
+            stage: Some("absolute_form_request"),
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::QueryStripped,
+        },
+        Case {
+            file: "proxy_vless_plaintext.pcap",
+            family: "vless",
+            protocol: "xray-vless",
+            stage: Some("request"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "proxy_trojan_plaintext.pcap",
+            family: "trojan",
+            protocol: "trojan-plaintext",
+            stage: Some("request"),
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::None,
+        },
+        Case {
+            file: "dns_multi_datagram.pcap",
+            family: "dns",
+            protocol: "dns",
+            stage: None,
+            disposition: Disposition::MustNotBlock,
+            extra: ExtraCheck::MultiDatagram,
+        },
+        Case {
+            file: "tcp_tuple_reuse.pcap",
+            family: "flow_lifecycle",
+            protocol: "http-connect",
+            stage: None,
+            disposition: Disposition::MustAutoBlock,
+            extra: ExtraCheck::TupleReuse,
+        },
     ];
 
     let mut failures = Vec::new();
@@ -159,9 +341,9 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
                 ));
             }
         }
-        let blocked_flow = snapshots.iter().any(|s| {
-            matches!(s["action"].as_str().unwrap_or("allow"), "drop" | "reject")
-        });
+        let blocked_flow = snapshots
+            .iter()
+            .any(|s| matches!(s["action"].as_str().unwrap_or("allow"), "drop" | "reject"));
         match case.disposition {
             Disposition::MustAutoBlock => {
                 let ok = blocked_flow
@@ -199,18 +381,27 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             ExtraCheck::NoSecrets => {
                 for secret in ["usr1", "pwd1", "c2VjcmV0OnBhc3N3b3Jk"] {
                     if text.contains(secret) {
-                        failures.push(format!("{}: leaked secret {secret:?} into report", case.file));
+                        failures.push(format!(
+                            "{}: leaked secret {secret:?} into report",
+                            case.file
+                        ));
                     }
                 }
             }
             ExtraCheck::QueryStripped => {
                 if text.contains("fixture-secret-token") || text.contains("c2VjcmV0OnBhc3N3b3Jk") {
-                    failures.push(format!("{}: query/auth material leaked into report", case.file));
+                    failures.push(format!(
+                        "{}: query/auth material leaked into report",
+                        case.file
+                    ));
                 }
                 if expected["confidence"].as_f64().unwrap_or(1.0) >= 0.9
                     || expected["auto_action_eligible"] == true
                 {
-                    failures.push(format!("{}: absolute-form evidence must stay low-confidence", case.file));
+                    failures.push(format!(
+                        "{}: absolute-form evidence must stay low-confidence",
+                        case.file
+                    ));
                 }
             }
             ExtraCheck::TlsPair => {
@@ -223,7 +414,10 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
                         case.file, flow["tls_offered_version"], flow["tls_negotiated_version"]
                     ));
                 }
-                let reasons = expected["reason_codes"].as_array().cloned().unwrap_or_default();
+                let reasons = expected["reason_codes"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
                 if !reasons.iter().any(|r| r == "tls_version_paired") {
                     failures.push(format!("{}: missing tls_version_paired reason", case.file));
                 }
@@ -236,14 +430,18 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
                         .is_some_and(|codes| codes.iter().any(|c| c == "proxy_auth_challenge"))
                 });
                 if !has_challenge {
-                    failures.push(format!("{}: missing proxy_auth_challenge reason", case.file));
+                    failures.push(format!(
+                        "{}: missing proxy_auth_challenge reason",
+                        case.file
+                    ));
                 }
             }
             ExtraCheck::TupleReuse => {
-                let records = report["flow_records"].as_array().cloned().unwrap_or_default();
-                if records.len() < 2
-                    || !records.iter().any(|r| r["reason"] == "tuple_reuse")
-                {
+                let records = report["flow_records"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                if records.len() < 2 || !records.iter().any(|r| r["reason"] == "tuple_reuse") {
                     failures.push(format!(
                         "{}: expected a tuple_reuse finalized record plus the new flow, got {} records",
                         case.file,

@@ -999,11 +999,7 @@ impl Config {
                     "at least one destination CIDR is required",
                 );
             }
-            for cidr in policy
-                .dst_cidrs
-                .iter()
-                .chain(policy.src_cidrs.iter())
-            {
+            for cidr in policy.dst_cidrs.iter().chain(policy.src_cidrs.iter()) {
                 if let Err(err) = cidr.parse::<ipnet::IpNet>() {
                     push(
                         &mut issues,
@@ -1033,7 +1029,7 @@ impl Config {
                     "endpoint policies may only drop or reject",
                 );
             }
-            if policy.dst_ports.iter().any(|p| *p == 0) {
+            if policy.dst_ports.contains(&0) {
                 push(
                     &mut issues,
                     format!("{base}.dst_ports"),

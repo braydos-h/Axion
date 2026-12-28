@@ -24,8 +24,19 @@ test.describe('download page', () => {
     await expect(page.locator('.release-banner h2')).toContainText('Axion v1.0.0');
     await expect(page.locator('.release-meta')).toContainText('Published 18 Dec 2026');
     await expect(page.locator('.snapshot-note')).toContainText('validated offline snapshot');
-    await expect(page.locator('.dev-callout')).toContainText('v1.2.0 is newer than the published release v1.0.0');
-    await expect(page.locator('.dev-callout')).toContainText('no published binary yet');
+    await expect(page.locator('.dev-callout')).toContainText('v2.0.0 is prepared but not yet published');
+    await expect(page.locator('.dev-callout')).toContainText('no published v2.0.0 binary yet');
+
+    // Prepared one-file installer and offline candidate are clearly separated
+    // from the published v1.0.0 archive and never claim v2.0.0 is live.
+    const installer = page.locator('#one-file-installer');
+    await expect(installer).toContainText('prepared, not published');
+    await expect(installer).toContainText('Quick Monitor');
+    await expect(installer).toContainText('/etc/axion/axion.token');
+    await expect(installer).toContainText('sudo bash ./install.sh --offline --binary ./axion');
+    await expect(installer).toContainText('Run only after the release is published');
+    await expect(installer).toContainText('sha256sum --check --ignore-missing SHA256SUMS');
+    await expect(installer).toContainText('openssl pkeyutl -verify');
 
     const radios = page.locator('.arch-option input[type="radio"]');
     await expect(radios).toHaveCount(2);
@@ -153,9 +164,9 @@ test.describe('releases page and 404 recovery', () => {
     await expect(card.locator('.release-foot .link-arrow')).toHaveAttribute('href', appPath('/download/'));
     const aside = page.locator('.releases-aside');
     await expect(aside).toContainText('Development');
-    await expect(aside).toContainText('v1.2.0');
+    await expect(aside).toContainText('v2.0.0');
     await expect(aside).toContainText('validated offline snapshot');
-    await expect(aside.locator('a[href="' + appPath('/docs/release-notes-v1-2-0/') + '"]')).toBeVisible();
+    await expect(aside.locator('a[href="' + appPath('/docs/release-notes-v2-0-0/') + '"]')).toBeVisible();
     await expect(aside.locator('a[href="' + appPath('/docs/upgrading/') + '"]')).toBeVisible();
     await expect(aside.locator('a[href="https://github.com/braydos-h/Axion/releases"]')).toBeVisible();
 

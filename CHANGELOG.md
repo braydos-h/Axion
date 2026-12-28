@@ -4,39 +4,207 @@ All notable changes to Axion are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.0.0] - 2026-12-28
+
+**Prepared, not published.** The source tree, installer defaults, docs and
+prepared release artifacts are version 2.0.0, but no v2.0.0 tag, push or GitHub
+release has been created. The latest published release remains v1.0.0. See
+[docs/RELEASE_NOTES_v2.0.0.md](docs/RELEASE_NOTES_v2.0.0.md).
 
 ### Added
 
-- **Browser-first installation**: `install.sh` now installs a minimal
-  `config/axion.bootstrap.toml` on a fresh deployment, starts the service, and
-  hands off to a full-screen first-boot setup wizard in the console.
-- **Setup wizard** (`src/api/setup.rs`, `web/src/routes/Setup.svelte`):
-  capture interface/backend/promiscuous selection, monitor vs inline mode with
-  dry-run, generated or custom management token, console bind, optional
-  WireGuard ingress (endpoint/NAT) and Pi-hole integration. It writes validated
-  TOML atomically, starts the selected data path and clears
-  `general.setup_wizard`.
-- `general.setup_wizard` configuration flag (default `false`) and
-  `config/axion.bootstrap.toml`.
-- `GET /api/v1/setup` and `POST /api/v1/setup/apply` endpoints.
+- **One-file standalone installer** (`install.sh`): embeds its assets and the
+  Ed25519 release public key, resolves the pinned `v2.0.0` release for
+  `linux-x86_64`/`linux-aarch64`, verifies the signed `manifest.json`/`.sig`
+  (version, architecture, filename, size, SHA-256) and safe archive members +
+  ELF metadata before installing. Flags include `--yes`, `--non-interactive`,
+  `--dry-run`, `--version [VERSION]`, `--offline`, `--interface IFACE`,
+  `--profile monitor|api-only`, `--binary`, `--archive`, `--manifest`,
+  `--release-key`, `--update`, `--repair`, `--rollback`, `--status`,
+  `--diagnostics`, `--uninstall [--purge]`, `--build`/`--no-build`,
+  `--destdir`, `--prefix`, `--config`, `--force-config` and service lifecycle
+  flags.
+- **Quick Monitor default** on fresh installs: preflight (OS/arch/glibc/RAM/
+  disk/init/dependencies/interfaces/port conflicts), one confirmation, a real
+  passive monitor config with `backend = "auto"`, selected interface, loopback
+  console and generated token stored only in `/etc/axion/axion.toml` (`0640`)
+  and root-only `/etc/axion/axion.token` (`0600`), never printed. Prints exact
+  SSH forwarding command and an honest readiness status card. Browser setup
+  remains available through `--profile api-only` (bootstrap).
+- **Lifecycle safety**: install lock, private temp storage, exact ownership/
+  modes, atomic replacement, known-good snapshots under
+  `/var/lib/axion/install-backups`, staged validation, post-restart health/
+  readiness checks, automatic rollback on failure/interruption, `--rollback`,
+  `--repair`, `--update`, `--status`, `--diagnostics`, `--uninstall` (keeps
+  config/state unless `--purge --yes` with a root-only backup first).
+- **Release signing workflow**: `scripts/release-manifest.sh` create/sign/
+  verify/keygen, `packaging/release-key.pub`, signed multi-architecture
+  manifest and `SHA256SUMS` covering archives and `install.sh`;
+  `scripts/test-installer.sh` tests standalone/offline staging, signature/digest
+  rejection, repeat installs, backups, rollback and uninstall.
+- **Readiness and visibility**:
+  - `GET /api/v1/readiness`, `POST /api/v1/readiness/test` and
+    `axion readiness [--json] [--allow-waiting]` (exits 2 until observing
+    traffic with no error/drop/restore-pending condition).
+  - Readiness states: `setup_pending`, `waiting_for_traffic`, `monitoring`,
+    `inline_dry_run`, `enforcing`, `api_only`, `degraded`, `stopped`, `error`;
+    checks for setup/config/observation path/privileges/traffic/visibility
+    budget/management rescue/service context; observed scope, last packet age,
+    gateway/WireGuard warnings, console URL and SSH forwarding command.
+  - Harmless bounded UDP visibility probe (RFC 5737 documentation address or
+    loopback discard port) reporting packets/bytes delta, destination,
+    interface, guided check and recovery hints. It never proves traffic outside
+    the selected path.
+  - Configured/effective/restart-pending mode and dry-run state in status,
+    readiness, overview and the console.
+- **Structured findings and shared protocol registry** (`src/protocols/registry.rs`):
+  stable protocol IDs, families, observed layers, evidence strengths,
+  limitations and default auto-action eligibility shared by engine, API
+  catalog, console, docs and tests. Every finding carries `protocol`, `family`,
+  `category`, `observed_layer`, `direction`, `handshake_stage`,
+  `evidence_strength`, per-finding `confidence`/`score`, `reason_codes`,
+  `limitation`, `time_first_seen_ms`, `auto_action_eligible` and `evidence`.
+  Findings propagate through flows, events, webhooks, Decision Trace,
+  simulation and APIs. Decision Trace includes action transitions and
+  "Why allowed?"/"Why blocked?" presentation.
+- **Finding-scoped rule matching**: when `protocols`/`categories` are present,
+  one finding must satisfy protocol, category and min/max confidence together.
+  Legacy rules without selectors keep documented flow-level-max semantics.
+  Built-in auto-block requires a positive, auto-action-eligible direct proxy
+  finding; threshold `0` with no eligible evidence does not block.
+- **Endpoint policies**: `[[endpoint_policies]]` schema and
+  `GET/POST /api/v1/endpoint-policies`,
+  `PUT/DELETE /api/v1/endpoint-policies/{id}` plus the console Policies panel.
+  Fields `id`, `description`, `enabled`, `action` (`drop`/`reject`),
+  `dst_cidrs`, `dst_ports`, `src_cidrs`, `source`, `owner`, `scope`,
+  `created_ms`, `expires_ms`, `reason`. Validation/backup/atomic apply/audit
+  (`endpoint_policy.enroll`, `endpoint_policy.rollback`), Decision Trace
+  provenance (`endpoint:<id>`, `endpoint_policy`), expiry handling, explicit
+  allow precedence when `allow_overrides = true`, and no protocol-detection
+  credit.
+- **Bounded incremental classification**:
+  - Reanalysis on any new meaningful byte for incomplete/short flows up to a
+    bounded prefix (including final one-byte terminators and short second
+    flights), preserving per-flow CPU/memory budgets.
+  - SOCKS4/4a user-terminator/sentinel/hostname/refusal/truncation validation;
+    SOCKS5 greeting/method/auth outcome (no secrets)/request/reply/established/
+    refused stages; SOCKS5 UDP shape retained but not auto-block eligible.
+  - HTTP/1 framing/authority/IPv6/port/status/redirect/407/absolute-form
+    (structural, low confidence)/CONNECT stages/inner TLS; query and credential
+    redaction.
+  - TLS multi-record/segment ClientHello and ServerHello pairing, offered vs
+    negotiated version, GREASE/ALPN/ECH/PSK/HelloRetryRequest presence;
+    bounded QUIC v1/v2 Initial metadata reassembly over coalesced/split CRYPTO
+    frames.
+  - Bounded 16-datagram UDP window per direction; multi-datagram DNS.
+  - Structural recognizers for WireGuard, OpenVPN, IKEv2/NAT-T, DTLS, SSH and
+    ESP with explicit limitations; none auto-block.
+  - Capture-timestamp replay clock (missing inherits previous; backwards
+    clamped monotonic; identical allowed), finalized flow records on
+    close/timeout/eviction/tuple reuse/EOF, `inspect --jsonl` streaming
+    records.
+  - AF_PACKET `recvmmsg` with `MSG_WAITFORONE` for real-time batching.
+  - New telemetry counters: `parser_truncations`, `reassembly_truncations`,
+    `flow_expirations`, `ambiguities`, `budget_exhaustions`,
+    `finalized_flows`, `flow_reuses` and `last_packet_ms`.
+- **Console**:
+  - Setup: fixed backend `none` inheritance for Quick Monitor; explicit
+    API-only; Quick Monitor with interface explanation, dashboard/SSH access,
+    disk footprint, blocking off, status/readiness card and visibility check.
+  - Overview: visibility check and warnings, configured/effective/restart-
+    pending mode, dropped/truncated pressure counters.
+  - Flows/Decision Trace: structured findings cards, action timeline, "Why
+    allowed?" and "Why blocked?", limitations.
+  - Policies: preview grouping/collateral impact, Endpoint policies panel.
+  - Detections: Detection quality local JSON import (baseline vs candidate,
+    misses/false alarms, source labelling/warnings) and local false-positive
+    feedback review (pending/confirmed/dismissed, browser-local only).
+  - System: small-VPS profile (memory/flow/reassembly utilization, degraded
+    visibility/saturation warnings) alongside config/logs/audit/backups and
+    redacted diagnostics.
+  - Browser-first setup wizard preserved (with `general.setup_wizard`,
+    `GET /api/v1/setup`, loopback-only `POST /api/v1/setup/apply`); backend-
+    none wizard bug fixed.
+- **Developer-only real-traffic lab** (`lab/`): two-VPS isolated network-
+  namespace runner (`lab/run.ps1`, `lab/run.py`, `lab/vps_lab.py`), pinned
+  gost 3.3.3, Xray 26.3.27, sing-box 1.14.11, Caddy 2.11.9 and the pinned
+  installer generator, real curl/Python clients, SOCKS4/4a/5/5h/auth, HTTP
+  forward/CONNECT/HTTPS proxy, plaintext VLESS reference, installer-generator
+  REALITY+Vision with real transfers and alternate listener, passive/endpoint-
+  policy/trusted-context separation, inline NFQUEUE dry-run/armed/same-port
+  benign/disarm/nft rollback, cleanup verification, `lab/scenarios.json`, smoke
+  and bounded full suites, sanitized reports under `lab/reports/`. Not
+  installed by `install.sh`.
+- **Docs and site**: rewritten README first screen and installer docs,
+  `docs/RELEASE_NOTES_v2.0.0.md`, updated API/RULES/ARCHITECTURE/DETECTION/
+  DEPLOYMENT/TESTING/CONSOLE/SECURITY/UPGRADING docs, example configs, man page
+  and public site content/tests for 2.0.0 and honest unpublished status.
 
 ### Changed
 
-- The `api.token` is held in shared API state so the token configured by the
-  setup wizard takes effect immediately; bind changes still require a restart.
-- `packaging/axion.service` includes `ReadWritePaths=/etc/axion` by default so
-  the wizard and console can save configuration. Remove it for read-only
-  deployments.
-- `install.sh` makes `/etc/axion` group-writable for the service user when
-  browser setup is enabled and prints a clearer setup summary.
+- Version metadata updated to 2.0.0 (`Cargo.toml`, `Cargo.lock`,
+  `web/package.json`, `web/package-lock.json`, man page; embedded console
+  rebuilt).
+- Packaged systemd unit `ExecStart` no longer forces `--mode monitor`; the
+  configured `general.mode` is honored on restart. Passive monitor units grant
+  only `CAP_NET_RAW`; `CAP_NET_ADMIN` is added only for enforce/WireGuard
+  needs; `ProtectKernelTunables=false` only for WireGuard NAT.
+- `install.sh` default fresh deployment writes a Quick Monitor config instead
+  of the minimal bootstrap config; `config/axion.bootstrap.toml` is used by
+  `--profile api-only`/bootstrap. Existing configs are preserved.
+- `axion doctor` exits non-zero when checks fail; `axion status`/overview
+  report configured/effective mode and restart-pending reasons; `axion inspect`
+  adds `--jsonl`.
+- `config/axion.example.toml` and `docs/RULES.md` document finding-scoped
+  matching and endpoint policies; `packaging/axion.service` updated for
+  capability/enforcement safety.
+- `docs/RELEASING.md` and `docs/UPGRADING.md` document one-file verification,
+  offline candidate installs, migration/backup/diff/rollback and lifecycle.
+- Public site generated docs/release metadata refreshed for source 2.0.0;
+  release snapshot remains honestly v1.0.0 (latest published) with a prepared
+  v2.0.0 one-file installer/offline candidate callout.
 
 ### Security
 
-- The tokenless setup mutation is restricted to loopback peers, only while
-  setup is required, and still passes Host/Origin validation. Setup responses
+- Installer verifies release identity against an embedded Ed25519 key before
+  extraction/install; rejects bad signature/digest/version/architecture/
+  filename/size, unsafe archive members and wrong ELF binaries. Quick Monitor
+  token is stored in owner/group-restricted config (`0640`) plus a root-only
+  `0600` copy and is never printed or placed in URLs/logs/args. Setup responses
   never include the management token, Pi-hole password or WireGuard private
-  keys.
+  keys. Tokenless setup mutation remains loopback-only and expires once setup is
+  complete.
+- Classification redacts proxy authentication values, SOCKS user IDs, VLESS
+  UUIDs/identifiers, Trojan secrets, cookies, authorization headers, full URLs
+  with queries and raw payloads at collection/serialization boundaries.
+  Structured findings/events/exports/webhooks never carry credential values.
+- Endpoint policy enrollment/rollback is authenticated, validated, atomic and
+  audited; it is explicitly separate from protocol detection and cannot claim
+  protocol-detection credit.
+- Release private key is never committed or placed in the repository; test
+  keys are generated outside the tree; manifest verification instructions
+  distinguish integrity checksums from release identity.
+
+### Fixed
+
+- Setup wizard no longer inherits `backend = "none"` into a monitor config.
+- Automatic blocking cannot borrow another finding's confidence, aggregate
+  weak evidence into a block, or fire at threshold `0` with no eligible
+  evidence.
+- SOCKS4 unterminated user fields no longer reach the request stage; SOCKS5
+  greeting/auth-failure/method-refusal/isolated UDP shapes are not auto-block
+  eligible.
+- Split/short TLS/SOCKS5 flights and 1-byte terminators are re-evaluated under
+  bounded incremental reanalysis; TLS offered vs negotiated versions are
+  paired instead of treating legacy `0x0303` as TLS 1.3.
+- UDP first-datagram-only blind spot replaced with a bounded 16-datagram
+  window per direction; DNS answers across datagrams are retained.
+- Replay decisions use capture timestamps consistently (missing/backwards/
+  identical defined) and finalized flow totals are independent of event ring
+  bounds.
+- Inline verdict loop survives malformed/recoverable NFQUEUE packets with
+  bounded retry; nftables helper rolls back exactly and detects concurrent/
+  modified tables.
 
 ## [1.2.0] - 2026-12-18
 
@@ -276,6 +444,7 @@ Initial pre-release: packet parsing, flows/TCP reassembly, DPI/protocol parsers,
 detection scoring, rules, AF_PACKET/libpcap capture, NFQUEUE enforcement, API,
 legacy dashboard, offline inspect, Live Demo fixtures and CI/release workflows.
 
+[2.0.0]: https://github.com/braydos-h/Axion/releases/tag/v2.0.0
 [1.2.0]: https://github.com/braydos-h/Axion/releases/tag/v1.2.0
 [1.1.0]: https://github.com/braydos-h/Axion/releases/tag/v1.1.0
 [1.0.0]: https://github.com/braydos-h/Axion/releases/tag/v1.0.0

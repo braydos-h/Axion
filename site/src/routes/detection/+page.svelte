@@ -172,6 +172,46 @@
     </div>
   </section>
 
+  <section class="section model-section" aria-labelledby="model-heading">
+    <div class="container">
+      <div class="section-head">
+        <h2 id="model-heading">Structured evidence, scoped rules and operator policy</h2>
+        <p>
+          The engine does not collapse findings into one opaque flow score. Each observation keeps its own
+          provenance, and operator policy stays separate from detection.
+        </p>
+      </div>
+      <div class="model-grid">
+        <article class="panel model-card">
+          <h3>Per-finding fields</h3>
+          <p>
+            Protocol ID, family, category, observed layer, direction, handshake stage, evidence strength,
+            per-finding confidence/score, reason codes, limitation, first seen, auto-action eligibility and
+            bounded evidence flow through flows, events, webhooks, Decision Trace, simulation and APIs.
+          </p>
+        </article>
+        <article class="panel model-card">
+          <h3>Finding-scoped matching</h3>
+          <p>
+            Protocol, category and min/max confidence selectors must be satisfied by the <em>same</em> finding.
+            A REALITY hypothesis at 0.20 cannot borrow a TLS 0.99 confidence to pass a 0.90 rule; a threshold of
+            0 with no eligible evidence never triggers a built-in block. Rules without selectors keep legacy
+            flow-level semantics.
+          </p>
+        </article>
+        <article class="panel model-card">
+          <h3>Endpoint policies and readiness</h3>
+          <p>
+            Enrolled endpoint denies (<code>endpoint:&lt;id&gt;</code>) are explicit operator policy, not protocol
+            detection: they deny a verified destination, appear in Decision Trace and audit/rollback, and earn no
+            protocol-detection credit. Readiness and visibility checks separately report whether packets actually
+            reach the engine instead of treating a live HTTP API as proof.
+          </p>
+        </article>
+      </div>
+    </div>
+  </section>
+
   <section class="section matrix-section" aria-labelledby="matrix-heading">
     <div class="container">
       <h2 id="matrix-heading" class="sr-only">Detection matrix</h2>
@@ -436,7 +476,7 @@
           regression test covers a small synthetic fixture set — see
           <a class="link-subtle" href={href('/docs/testing/#fixtures')}>Testing: fixtures</a>
           for scope, and
-          <a class="link-subtle" href={href('/docs/detection/#false-positives-and-anti-evasion')}>False positives and anti-evasion</a>
+          <a class="link-subtle" href={href('/docs/detection/#detection-quality-and-false-positives')}>Detection quality and false positives</a>
           for how overlaps and truncated captures are handled.
         </p>
       </div>
@@ -510,6 +550,46 @@
 
   .hero-links .link-arrow {
     font-size: 14px;
+  }
+
+  .model-section {
+    padding-block: clamp(36px, 4.4vw, 60px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .model-section .section-head p {
+    max-width: 720px;
+    color: var(--secondary);
+    font-size: 14.5px;
+    line-height: 1.62;
+  }
+
+  .model-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    margin-top: 18px;
+  }
+
+  .model-card {
+    padding: 18px;
+  }
+
+  .model-card h3 {
+    font-size: 15.5px;
+    letter-spacing: -0.01em;
+  }
+
+  .model-card p {
+    margin-top: 8px;
+    color: var(--body);
+    font-size: 13.5px;
+    line-height: 1.62;
+  }
+
+  .model-card code {
+    font-family: var(--mono);
+    font-size: 0.92em;
   }
 
   .matrix-section {
@@ -1097,6 +1177,9 @@
   }
 
   @media (max-width: 900px) {
+    .model-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
     .hero-notes {
       grid-template-columns: minmax(0, 1fr);
       gap: 14px;

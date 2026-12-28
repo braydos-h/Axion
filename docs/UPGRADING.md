@@ -2,11 +2,17 @@
 
 ## Upgrading to Axion 2.0
 
+> **Publication status:** Axion 2.0.0 is prepared but not yet published in this
+> repository snapshot; the latest published release remains v1.0.0. Use the
+> offline candidate commands below before publication and only run the v2.0.0
+> download URLs after the release page shows v2.0.0.
+
 Axion 2.0 makes `install.sh` the entire user-facing installer. Download one
 file and run it; no Git clone, Rust toolchain, Node.js, TOML editing or
 interface name is required.
 
 ```bash
+# Prepared for v2.0.0. Only run after the v2.0.0 release is published.
 curl -fsSL -o install.sh \
   https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh
 sudo bash ./install.sh
@@ -197,9 +203,32 @@ unit, failed service) choose repair.
 - Existing CLI flags (`start`, `status`, `rules`, `inspect`, `demo`, `config`,
   `doctor`) and configs parse unchanged; `axion readiness` and the
   `/api/v1/readiness` + `/api/v1/readiness/test` endpoints are new.
+  `axion doctor` now exits non-zero on failed checks; `axion inspect --jsonl`
+  streams finalized flow-instance records.
+- Engine/console additions are backward compatible: findings gain structured
+  fields (`protocol`, `family`, `category`, `observed_layer`, `direction`,
+  `handshake_stage`, `evidence_strength`, per-finding `confidence`/`score`,
+  `reason_codes`, `limitation`, `time_first_seen_ms`, `auto_action_eligible`,
+  `evidence`); rule matching with `protocols`/`categories` is finding-scoped
+  while rules without selectors keep legacy flow-level max-confidence
+  semantics; new telemetry counters are additive. `[[endpoint_policies]]` and
+  `/api/v1/endpoint-policies` are optional; endpoint policies never create
+  protocol findings or earn protocol-detection credit.
+- Existing configs with `capture.backend = "none"` remain API-only unless you
+  change them; Quick Monitor only generates `backend = "auto"` for new configs.
+  The setup wizard bug that inherited `backend = "none"` is fixed. Existing
+  `setup_wizard = true` configs still use the browser wizard until applied.
 - The installer regenerates `/etc/systemd/system/axion.service`; previous unit
   contents (including any manual edits) are saved in the backup snapshot.
-  Prefer `systemctl edit axion` drop-ins for persistent local overrides.
+  Prefer `systemctl edit axion` drop-ins for persistent local overrides. The
+  generated unit omits any `--mode monitor` override so `general.mode` survives
+  restart; if you manually configured a different `ExecStart`, review the unit
+  diff in the backup before restarting.
+- The bundled nftables helper changed defaults (all forwarded TCP/UDP by
+  default, both directions, management bypasses, conflict checks, snapshots and
+  optional timed arming). Before applying, run `--preview`, compare with your
+  existing rules and keep a verified out-of-band rescue session; `--rollback`
+  restores the exact prior snapshot.
 - `--no-start` installs files without starting/restarting; the status card
   reports restart-pending/not-started honestly instead of claiming readiness.
 - Systemd, service-user permission checks, live API readiness/traffic probes

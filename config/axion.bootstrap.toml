@@ -1,7 +1,10 @@
-# Axion first-boot configuration.
+# Axion bootstrap configuration for the browser setup path.
 #
-# This minimal file is installed on a fresh deployment so the service can start
-# safely without capture privileges and the browser console can finish setup.
+# install.sh --profile api-only (alias: --profile bootstrap) installs this
+# minimal file so the service can start safely without capture privileges and
+# the browser console can finish setup. The default Quick Monitor profile
+# writes a complete passive monitor configuration instead (backend = "auto",
+# setup_wizard = false, generated token in /etc/axion/axion.toml).
 # Open http://127.0.0.1:8787/ after installation; the setup wizard writes the
 # real capture, API, WireGuard and Pi-hole settings and turns this flag off.
 #

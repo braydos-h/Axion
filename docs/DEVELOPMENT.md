@@ -13,15 +13,17 @@
 ## Repository layout
 
 ```text
-install.sh      build and system install (binary, config, systemd unit, man page)
+install.sh      standalone verified installer + system install (also builds from source with --build)
 src/            Rust library + binary (see docs/ARCHITECTURE.md)
 web/            Svelte 5 + TypeScript + Vite console source
 src/api/web/    committed production console bundle (rust-embed)
 tests/          integration tests, fixtures and static console checks
 config/         example TOML configs (embedded via include_str!)
 docs/           operator, API, architecture, deployment and release docs
-scripts/        fixture generator, smoke test, nftables installer
-packaging/      systemd unit
+scripts/        fixture generator, smoke test, nftables helper, release manifest tests
+packaging/      systemd unit, man page, release public key
+lab/            developer-only two-VPS isolated real-traffic lab (not installed)
+site/           independent SvelteKit public website source/tests/data
 .github/        CI, release workflow, templates, Dependabot
 ```
 
@@ -35,7 +37,34 @@ node tests/web-ui.cjs
 cargo bench --no-run --locked
 cargo build --release --locked
 bash scripts/smoke-test.sh target/release/axion
+bash -n install.sh
+bash scripts/test-installer.sh
 ```
+
+Installer development: `install.sh` is standalone with embedded config/unit/man/
+public key. Test local changes offline without touching the host with
+`bash ./install.sh --offline --binary target/release/axion --destdir /tmp/axion-stage --yes`
+and the negative/staging cases in `scripts/test-installer.sh`. Never commit a
+release private key; test keys are generated outside the repository by
+`scripts/release-manifest.sh keygen --out-dir /tmp/...`. The prepared x86_64
+artifact is cross-built with `cargo-zigbuild` targeting glibc 2.28.
+
+### Public site
+
+```bash
+cd site
+npm ci
+npm run check
+npm test
+npm run build
+npm run check:links
+npm run test:e2e   # requires Playwright Chromium; skip/report if unavailable
+npm run prepare:content   # regenerates guide HTML/search/repo metadata from ../docs
+```
+
+`site/data/release.snapshot.json` stays the last published release (currently
+v1.0.0) while source docs/metadata report 2.0.0 prepared/unpublished. Do not
+claim a release is published in generated data or tests without a real release.
 
 ### Frontend
 
@@ -140,16 +169,27 @@ packets) before deploying changes to `src/wireguard/`.
 ## Debugging
 
 - `axion doctor [--json]` checks capabilities, interfaces, nftables and queue
-  bindings without changing anything.
+  bindings without changing anything (exits non-zero on failures).
+  `axion readiness [--json]` checks actual readiness/traffic/restart-pending.
+- `axion inspect --pcap FILE --jsonl` streams finalized flow-instance records;
+  `--json` prints the full report.
 - The console **System** screen exposes the bounded log ring, audit trail,
-  backups and a redacted diagnostics bundle.
+  backups, small-VPS profile and a redacted diagnostics bundle.
 - Run with `-v`/`-vv` or `RUST_LOG=debug` for verbose tracing.
-- `axion status --json`, `curl /api/v1/overview`, and
-  `curl -N /api/v1/stream` are useful for inspecting live state.
-- For enforcement, verify `nft list table inet axion_dpi`,
-  `cat /proc/net/netfilter/nfnetlink_queue`, and `metrics.enforcement_errors`.
-  Note that `firewall.fail_open` (kernel queue-full flag) and nftables `bypass`
-  (no listener) are distinct mechanisms.
+- `axion status --json`, `curl /api/v1/overview`, `GET /api/v1/readiness`,
+  `POST /api/v1/readiness/test`, and `curl -N /api/v1/stream` are useful for
+  inspecting live state.
+- For enforcement, preview/test the Axion-owned helper
+  (`scripts/install-nfqueue.sh --preview`, `--status`, `--rollback`), verify
+  `nft list table inet axion_dpi`, `cat /proc/net/netfilter/nfnetlink_queue`,
+  and `metrics.enforcement_errors`. Note that `firewall.fail_open` (kernel
+  queue-full flag) and nftables `bypass` (no listener) are distinct mechanisms.
+  Use timed arming (`--arm-timeout`/`--confirm`) on hosts you cannot reach
+  out-of-band.
+- Real-traffic lab (developer-only, two VPSs): see
+  `docs/TESTING.md#developer-only-real-traffic-lab` and
+  `lab/run.ps1`/`lab/run.py`; reports under `lab/reports/`. Never run it as
+  part of a normal install or expose its temporary listeners publicly.
 
 ## Contribution workflow
 

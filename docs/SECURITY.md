@@ -10,7 +10,37 @@ fetch external data unless an operator explicitly configures an alert webhook or
 the optional Pi-hole integration.
 The main risks are parser memory safety/DoS, accidental traffic black-holing,
 unauthorized policy changes, credential disclosure through config/log
-responses, and browser-based localhost attacks (DNS rebinding/CSRF).
+responses, installer supply-chain spoofing, and browser-based localhost attacks
+(DNS rebinding/CSRF).
+
+## Installer and release verification
+
+- `install.sh` is a standalone release asset that embeds the release public key
+  (matching `packaging/release-key.pub`) and resolves a pinned version. It
+  verifies a signed Ed25519 manifest covering version, architecture, filename,
+  size and SHA-256 before extracting, then validates safe archive members (no
+  absolute paths, `..`, symlinks/hardlinks/devices) and ELF machine metadata.
+  Bad signature/digest/version/architecture/filename/size fails non-zero before
+  any system change. `SHA256SUMS` alone is integrity/transport only, not release
+  identity; `--release-key` overrides trust only when supplied explicitly by the
+  operator. The private signing key is never committed or placed in the
+  repository; test keys are generated outside the tree.
+- Quick Monitor writes the generated management token only to
+  `/etc/axion/axion.toml` (`0640 root:axion`) and a root-only operator copy
+  `/etc/axion/axion.token` (`0600 root:root`), uses a lock/private temporary
+  storage/atomic replacement with exact ownership, and never prints, logs,
+  puts tokens in URLs/arguments/history/screenshots/diagnostics, or starts
+  legacy enforce configs by surprise. Reinstall/update preserves existing
+  config; known-good snapshots under `/var/lib/axion/install-backups` support
+  explicit rollback and automatic rollback on failed health checks.
+- `--uninstall --purge` removes config/state/user only with explicit
+  confirmation/`--yes` and first writes a root-only `0600` backup archive under
+  `/root/`. Uninstall without purge keeps config/state.
+- The packaged unit starts with `ExecStart=/usr/local/bin/axion --config
+  /etc/axion/axion.toml start` (no forced `--mode`), grants only `CAP_NET_RAW`
+  for passive monitor, and adds `CAP_NET_ADMIN` (+
+  `ProtectKernelTunables=false` for WireGuard NAT) only for configurations that
+  need them. The installer never installs nftables/NFQUEUE rules or packages.
 
 ## Parser and memory safety
 
@@ -60,15 +90,24 @@ responses, and browser-based localhost attacks (DNS rebinding/CSRF).
   `/api/v1/rules/lint`, `/api/v1/rules/simulate`) work; every state-changing
   request (except isolated `/api/demo/*` on demo-enabled servers) returns
   `403 read_only`.
-- **First-boot setup:** while `general.setup_wizard` is true, `POST
-  /api/v1/setup/apply` is additionally accepted without a token, but only from
-  a loopback peer and after the normal Host/Origin checks. It validates all
-  input, writes the config atomically, starts the chosen data path and clears
-  the flag; afterwards the exception disappears. A management token chosen in
-  the wizard is installed in the running server immediately, but it is shown
-  only in the wizard and never returned by the API. Setup responses exclude
-  tokens, passwords and WireGuard private keys. See
+- **First-boot setup:** while `general.setup_wizard` is true (the explicit
+  `--profile api-only` bootstrap path), `POST /api/v1/setup/apply` is
+  additionally accepted without a token, but only from a loopback peer and
+  after the normal Host/Origin checks. It validates all input (including
+  capture backend/interface so Quick Monitor cannot inherit `backend = "none"`),
+  writes the config atomically, starts the chosen data path and clears the
+  flag; afterwards the exception disappears. A management token chosen in the
+  wizard is installed in the running server immediately, but it is shown only
+  in the wizard and never returned by the API. Setup responses exclude tokens,
+  passwords and WireGuard private keys. Quick Monitor installs a complete
+  monitor config (`setup_wizard = false`) with its token in restricted files
+  and never exposes tokenless setup mutation. See
   [CONSOLE.md](CONSOLE.md#first-boot-setup).
+- **Readiness visibility probe:** `POST /api/v1/readiness/test` sends a
+  bounded harmless UDP probe (<=3 small datagrams to RFC 5737 documentation
+  address or loopback discard port), requires management auth when a token is
+  configured, and only reports whether engine packet counters changed; it never
+  scans third-party hosts or proves paths outside the selected interface.
 - **Token mode:** every other `/api/*` request needs `X-Axion-Token`,
   `Authorization: Bearer`, or a valid `axion_session` cookie. Token comparison
   is constant-time over SHA-256 digests.
@@ -202,11 +241,32 @@ surface; treat it accordingly:
 - `SIGHUP`/legacy reload validates and swaps policy/rules/thresholds/mode/dry-run
   through the runtime and audits the operation.
 
+## Endpoint policies
+
+`[[endpoint_policies]]`/`/api/v1/endpoint-policies` require authenticated
+management access for mutations, validate ids/CIDRs/ports/actions/provenance/
+expiry, write atomically with backup, and audit enrollment and rollback
+(`endpoint_policy.enroll`, `endpoint_policy.rollback`). They explicitly deny
+enrolled endpoints and are kept separate from protocol detection (reason code
+`no_protocol_detection_credit`); they never infer or claim what protocol ran
+inside an encrypted connection. Disabled/expired entries are inert. Explicit
+ALLOW rules/global allowlist precedence is preserved when `allow_overrides` is
+on.
+
 ## Enforcement safety
 
-- Passive capture cannot enforce; status/console make this explicit.
+- Passive capture cannot enforce; status/console make this explicit. The
+  installed unit does not force mode; configured vs effective vs restart-pending
+  mode is visible in status/readiness/console.
 - `mode = "enforce"` requires an NFQUEUE backend; Axion refuses to start if it
   cannot bind the queue.
+- `scripts/install-nfqueue.sh` owns only a named `inet axion*` table, validates
+  atomic nft changes, snapshots the prior table, refuses unrelated or externally
+  modified tables (structural hash), bypasses loopback/management ports and
+  supports explicit rollback plus timed arming (`--arm-timeout` detached
+  watchdog, `--confirm TOKEN`) so a bad SSH/queue transition self-restores.
+  It never edits unrelated tables. `--hook all` is opt-in for host-local
+  input/output traffic.
 - Opening/binding NFQUEUE happens before stopping passive capture, so a missing
   `CAP_NET_ADMIN`/queue error does not leave a running service with no data
   path.
@@ -273,15 +333,27 @@ Do not treat heuristic labels as cryptographic identification:
 
 ## Logging and privacy
 
-- Detection events include endpoints, ports, SNI/DNS names, evidence and rule
-  decision. Event history is in memory unless exported/exported or persisted in
-  alert state.
+- Detection events include endpoints, ports, SNI/DNS names, structured
+  findings, evidence and rule decision. Event history is in memory unless
+  exported or persisted in alert state.
 - Axion does not ship captured payloads to the API/console; flows store
   metadata, evidence and bounded handshake prefixes for classification, not a
-  replayable packet store.
+  replayable packet store. Redaction happens at collection/serialization
+  boundaries: proxy authentication values, SOCKS user IDs, VLESS identifiers,
+  Trojan secrets, cookies, authorization headers, full URLs with queries and
+  raw payloads are never persisted in ordinary logs, findings, events, exports,
+  reports or webhooks. HTTP absolute-form targets and SNI/DNS names remain
+  sensitive metadata; treat diagnostics/exports accordingly.
+- Confidence scores are ranking aids until calibrated, not proof of malicious
+  intent. Structured finding limitations and "what this does not prove" notes
+  are preserved in Decision Trace/API so heuristic findings cannot be
+  misrepresented as decrypted payload.
 - Alert inbox/state and backups persist in the owner-only state directory
   (`0700`). The sample systemd unit creates `/var/lib/axion` via
-  `StateDirectory=axion`.
+  `StateDirectory=axion`; installer snapshots are root-only under
+  `/var/lib/axion/install-backups`. Detection-quality summary imports and
+  false-positive feedback stay in the browser; they are never uploaded or used
+  as ground truth.
 
 ## Reporting vulnerabilities
 
@@ -304,5 +376,9 @@ possible, the exact commit, configuration (redacted), kernel and privileges.
   before reassembly/classification completes. Strict fragment handling needs
   kernel-side defragmentation and explicit policy.
 - Console config editing requires `/etc/axion` writable by the service user;
-  the packaged unit leaves it read-only by default and documents the opt-in
-  `ReadWritePaths=/etc/axion` line.
+  the packaged unit includes `ReadWritePaths=/etc/axion` by default. Remove it
+  (and keep `/etc/axion` root-owned `0750`) for read-only deployments where
+  configuration is managed externally; browser setup/console saves then fail.
+- Public site/docs generation (offline snapshot) must not be confused with a
+  published release; source version 2.0.0 stays labelled prepared/unpublished
+  until the signed release is actually published.

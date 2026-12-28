@@ -1,6 +1,7 @@
 # Integrations
 
-Axion v1.2 introduces an optional, modular integrations framework. External
+Axion 2.0 carries forward the optional, modular integrations framework
+introduced in v1.2. External
 integrations add visibility without becoming part of the packet-processing or
 enforcement path. The first integration is a strictly read-only Pi-hole v6
 connector with DNS-to-flow correlation.

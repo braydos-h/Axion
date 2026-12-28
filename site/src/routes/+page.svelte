@@ -84,7 +84,7 @@
   const faqs = [
     {
       q: 'Does Axion run on Linux only?',
-      a: 'Yes. Published archives target Linux on x86_64 and aarch64. Live capture uses AF_PACKET or libpcap, and inline enforcement uses NFQUEUE with nftables queue rules. Offline inspection, the local demo and the embedded console are ordinary userspace tools.'
+      a: 'Yes. The prepared Axion 2.0.0 one-file installer targets Linux x86_64 and aarch64 and defaults to Quick Monitor (passive capture, loopback console, generated token, blocking off); the latest published v1.0.0 archives target the same platforms. Live capture uses AF_PACKET or libpcap, and inline enforcement uses NFQUEUE with nftables queue rules. Offline inspection, the local demo and the embedded console are ordinary userspace tools.'
     },
     {
       q: 'Do I need root to inspect traffic?',
@@ -93,7 +93,7 @@
     },
     {
       q: 'Can Axion read encrypted traffic?',
-      a: 'No application payload inside TLS, QUIC or encrypted proxy tunnels. Axion can use visible handshake metadata such as TLS SNI and ALPN, QUIC Initial packets (decrypted with public initial keys), and cleartext HTTP or DNS. ECH, DoH/DoT and TLS-wrapped VLESS, Trojan, VMess or REALITY stay opaque. Weak heuristics for VMess, REALITY and XTLS never auto-block.',
+      a: 'No application payload inside TLS, QUIC or encrypted proxy tunnels. Axion can use visible handshake metadata such as TLS SNI and ALPN, QUIC Initial packets (decrypted with public initial keys), and cleartext HTTP or DNS. ECH, DoH/DoT and TLS-wrapped VLESS, Trojan, VMess or REALITY stay opaque. Structured findings carry per-finding confidence/stage/limitations; weak heuristics for VMess, REALITY and XTLS never auto-block. An explicit endpoint policy can deny a dedicated enrolled endpoint, but it earns no protocol-detection credit.',
       links: [{ label: 'Detection methodology and limits', path: '/docs/detection/' }]
     },
     {

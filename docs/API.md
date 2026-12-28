@@ -11,6 +11,7 @@ alert webhooks remain separately configured).
 - [Conventions](#conventions)
 - [First-boot setup](#first-boot-setup)
 - [Session endpoints](#session-endpoints)
+- [Readiness and visibility](#readiness-and-visibility)
 - [Status and query endpoints](#status-and-query-endpoints)
 - [Streaming and export](#streaming-and-export)
 - [Policy, rules and configuration](#policy-rules-and-configuration)
@@ -73,8 +74,17 @@ accepted.
 ### Read-only, demo-only and exposure guards
 
 - Static console assets and `/api/health` are public; they contain no live data.
-- `api.token` and `integrations.pihole.password` are never returned by an
-  endpoint; config responses redact them with `__AXION_REDACTED__`.
+- `api.token`, `integrations.pihole.password`, webhook secrets and WireGuard
+  private keys are never returned by an endpoint; config responses redact
+  token/password with `__AXION_REDACTED__`.
+- Classification findings and exports never persist proxy authentication
+  values, SOCKS user IDs, VLESS identifiers, Trojan secrets, cookies,
+  authorization headers, full URLs with queries or raw payload bytes. HTTP
+  absolute-form targets are stored without query/auth material.
+- Installer-managed Quick Monitor deployments store the generated token only
+  in `/etc/axion/axion.toml` (`0640 root:axion`) and a root-only operator copy
+  `/etc/axion/axion.token` (`0600 root:root`). It is never printed, logged or
+  placed in URLs.
 - If `api.bind` is not loopback, configuration validation requires a token
   unless `api.allow_insecure_remote = true` is set explicitly.
 - Security headers on every response: CSP (`default-src 'self'`, no inline
@@ -114,9 +124,15 @@ internal_error`.
 
 ## First-boot setup
 
-A fresh installation starts with `general.setup_wizard = true` in a minimal
-bootstrap config. The console gates the normal UI on these endpoints until setup
-is applied. See [CONSOLE.md](CONSOLE.md#first-boot-setup).
+Fresh `install.sh` runs default to **Quick Monitor**, which writes a complete
+passive monitor configuration (`capture.backend = "auto"`,
+`general.setup_wizard = false`) and a generated token into
+`/etc/axion/axion.toml` (`0640`) plus `/etc/axion/axion.token` (`0600`). The
+browser setup path is used with `install.sh --profile api-only` (alias
+`bootstrap`), which installs a minimal bootstrap config with
+`general.setup_wizard = true` and `capture.backend = "none"`. The console gates
+the normal UI on these endpoints until setup is applied. See
+[CONSOLE.md](CONSOLE.md#first-boot-setup).
 
 | Method | Path | Notes |
 |---|---|---|
@@ -140,11 +156,89 @@ path that fails to start leaves the wizard open for correction.
 | `POST` | `/api/v1/session` | `{"token":"..."}` — creates a browser session cookie and returns CSRF token. Login failures are rate limited. |
 | `DELETE` | `/api/v1/session` | Removes the current session and expires the cookie. |
 
+## Readiness and visibility
+
+Readiness is authenticated like other `/api/*` routes when a token is configured
+(and read-only GET works without a token for loopback inspection). A healthy
+`/api/health` response only proves the HTTP listener is up; it is not readiness.
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/v1/readiness` | Full readiness snapshot. |
+| `POST` | `/api/v1/readiness/test` | Run the bounded harmless visibility probe. Mutating endpoint (requires management auth when a token is configured). |
+
+`GET /api/v1/readiness` returns:
+
+- `version`, `ready`, `state`, `next_action`
+- `configured_mode`, `effective_mode`, `mode_configured`, `mode_effective`,
+  `dry_run_configured`, `dry_run_effective`, `restart_pending`
+- `backend` (effective capture backend), `configured_backend`, `interface`,
+  `capture_source`, `capture`, `enforcement`
+- `console_url`, `ssh_forward_command` (when bound to loopback),
+  `traffic_check_available`
+- `last_packet_ms`, `last_packet_age_ms`, `packets_total`, `bytes_total`
+- `capture_drops`, `queue_drops`, `enforcement_errors`, `parser_truncations`,
+  `reassembly_truncations`, `budget_exhaustions`, `flow_expirations`,
+  `ambiguities`, `finalized_flows`
+- `observed_scope`: `interface`, `backend`, `capture_source`, `gateway`
+  (`net.ipv4.ip_forward`), `include_outgoing`, `promiscuous`, `directions`,
+  `wireguard_tunnel`
+- `warnings` (non-gateway host, non-loopback interface scope, WireGuard capture
+  mismatch, per-packet inline caveat)
+- `checks`: `[{id, status: "pass"|"warn"|"fail"|"info", detail}]` for `setup`,
+  `config`, `observation_path`, `privileges`, `traffic_observed`,
+  `visibility_budget`, `management_rescue` and `service_context`
+- `limitations` (encrypted payloads stay opaque; readiness verifies this host's
+  observation path only)
+
+`state` is one of:
+
+| State | Meaning |
+|---|---|
+| `setup_pending` | `general.setup_wizard` is still true. |
+| `waiting_for_traffic` | Observation path active but no packets have reached the engine yet. |
+| `monitoring` | Passive capture active, traffic observed, no loss/error counters raised; `ready: true`. |
+| `inline_dry_run` | NFQUEUE attached in enforce-mode dry-run; packets are evaluated and accepted. |
+| `enforcing` | Enforcement is armed and active; drop/reject verdicts are applied. |
+| `api_only` | No capture backend/enforcement/WireGuard path configured; explicitly unready. |
+| `degraded` | Traffic observed but capture/queue drops or enforcement errors raised; not `ready`. |
+| `stopped` | No observation path active and not configured API-only. |
+| `error` | Capture reported a last error. |
+
+`ready` is true only when setup is complete, an observation path is active,
+traffic has been observed, there is no capture error or loss/degradation and the
+state is not `waiting_for_traffic`, `api_only`, `stopped` or `error`.
+
+`POST /api/v1/readiness/test` returns:
+
+```json
+{
+  "traversed": true,
+  "packets_delta": 2,
+  "bytes_delta": 190,
+  "datagrams_sent": 3,
+  "interface": "eth0",
+  "destination": "192.0.2.1:53",
+  "loopback_capture": false,
+  "socket_bound_to_interface": true,
+  "method": "harmless UDP probe to a documentation/RFC5737 or loopback discard port",
+  "guided_check": "Generate ordinary traffic on the selected path ...",
+  "note": "Packets reached the engine. This confirms the capture path, not that every path through this host is visible."
+}
+```
+
+When no observation path is active it returns `{traversed: false, error, hint}`
+without sending packets. On socket failure it returns `traversed: false`,
+`error`, and the observed deltas. The probe sends at most three small UDP
+datagrams to the RFC 5737 documentation address `192.0.2.1:53` (or
+`127.0.0.1:9` when capturing `lo`), waits briefly, and compares engine counters;
+it is not a general connectivity or path-visibility guarantee.
+
 ## Status and query endpoints
 
 | Method | Path | Notes |
 |---|---|---|
-| `GET` | `/api/v1/overview` | Dashboard payload: status, metrics, rate history, top destinations, flow action counts, recent flows and recent events. |
+| `GET` | `/api/v1/overview` | Dashboard payload: status (including configured/effective mode and restart-pending), metrics, rate history, top destinations, flow action counts, recent flows and recent events. |
 | `GET` | `/api/v1/stream` | Server-Sent Events (`event: status`, JSON payload every second) with polling fallback in the console. |
 | `GET` | `/api/v1/flows` | Filterable, sortable, paginated flow list with facets. |
 | `GET` | `/api/v1/flows/{id}` | Flow detail plus re-evaluated Decision Trace, provenance, thresholds and explicit limits. |
@@ -174,9 +268,54 @@ curl -s http://127.0.0.1:8787/api/v1/flows/1 | jq '{flow: .flow.client, trace: .
 ```
 
 The trace shows every evaluated step in precedence order (global allowlist,
-global blocklist, rules, built-in auto policy, default action) with the
-matched decision and reason. The response explicitly states what this evidence
-does not prove.
+global blocklist, ALLOW rules when allow-overrides is on, enabled endpoint
+policies in config order, remaining rules, built-in auto policy, default
+action) with the matched decision and reason. Endpoint-policy steps use rule
+`endpoint:<id>` and `source: "endpoint_policy"`; matched decisions include
+reason code `no_protocol_detection_credit`. The response includes structured
+findings and action transitions and explicitly states what this evidence does
+not prove.
+
+### Structured findings
+
+Flow snapshots, flow detail, events, Decision Trace, simulation results,
+exports and alert/webhook payloads carry findings from the shared protocol
+registry with these fields:
+
+```json
+{
+  "protocol": "socks5",
+  "family": "socks",
+  "category": "proxy",
+  "observed_layer": "proxy",
+  "direction": "client_to_server",
+  "handshake_stage": "request",
+  "evidence_strength": "deterministic_parser",
+  "confidence": 0.97,
+  "score": 0.97,
+  "reason_codes": ["complete_socks5_request"],
+  "limitation": "A greeting or isolated failure is weaker; complete request stage is required for auto action.",
+  "time_first_seen_ms": 1798416000000,
+  "auto_action_eligible": true,
+  "evidence": ["SOCKS5 request ..."]
+}
+```
+
+`confidence` and `score` belong to that finding only; they are never borrowed
+from another finding on the flow. `GET /api/v1/catalog` exposes
+`protocol_registry`, `finding_fields` and `match_semantics` (finding-scoped
+matching plus legacy flow-level semantics for rules without protocol/category
+selectors).
+
+`GET /api/status` (and `/api/v1/overview`) includes `mode_configured`,
+`mode_effective`, `dry_run_configured`, `dry_run_effective`, `restart_pending`,
+`restart_pending_reasons`, `enforcement_active`, `can_enforce`,
+`capture_source`, `capture_workers`, `metrics.last_packet_ms`,
+`metrics.parser_truncations`, `metrics.reassembly_truncations`,
+`metrics.flow_expirations`, `metrics.ambiguities`,
+`metrics.budget_exhaustions`, `metrics.finalized_flows`,
+`metrics.flow_reuses`, `metrics.fragment_drops`, `metrics.parse_errors` and
+`capture`/`enforcement` states.
 
 ## Streaming and export
 
@@ -184,7 +323,7 @@ does not prove.
 
 ```text
 event: status
-data: {"version":"1.2.0","mode":"monitor", ... }
+data: {"version":"2.0.0","mode":"monitor", ... }
 ```
 
 `curl -N http://127.0.0.1:8787/api/v1/stream` is useful for debugging. The
@@ -226,13 +365,25 @@ concurrency uses the policy version (`expected_version`); stale writes return
 | `POST` | `/api/v1/rules/lint` | `{rules, allow_overrides?}` — returns duplicate/unguarded/disabled warnings without writing. Allowed in read-only mode. |
 | `POST` | `/api/v1/rules/simulate` | `{rules?, policy?, auto_block_confidence?, monitor_confidence?, detection_enabled?, source: "recent_flows", "fixture" or "pcap_job", sample_id?, job_id?, limit?}` — evaluates a draft in isolation and returns per-flow current vs candidate decisions, traces, lint and explicit limits. Allowed in read-only mode; unknown sources return 400. |
 | `PUT` | `/api/v1/policy` | Update policy settings and thresholds without replacing rules. |
-| `GET` | `/api/v1/catalog` | Allowed actions, transports, directions, protocol labels, categories and match field metadata. |
+| `GET` | `/api/v1/catalog` | Allowed actions, transports, directions, protocol registry entries, categories, finding fields, match fields and match semantics. |
 | `GET` | `/api/v1/samples` | Embedded sample capture list for simulation and PCAP Lab. |
+| `GET` | `/api/v1/endpoint-policies` | List enrolled endpoint policies with computed `state` (`active`/`expired`/`disabled`), `now_ms` and semantics note. |
+| `POST` | `/api/v1/endpoint-policies` | Create/enroll one `EndpointPolicyConfig`. Body fields: `id` (required, 1-64 `[A-Za-z0-9._-]`, unique), `description`, `enabled`, `action` (`drop` or `reject`), `dst_cidrs` (at least one valid CIDR), `dst_ports` (empty = all, ports 1-65535), `src_cidrs` (empty = any client), `source`, `owner`, `scope` (each 1-128 non-empty chars), `created_ms` (0 = now), `expires_ms` (optional absolute Unix ms), `reason`. Writes validated TOML atomically with backup and audit `endpoint_policy.enroll`; duplicate id returns 409. |
+| `PUT` | `/api/v1/endpoint-policies/{id}` | Replace an existing policy; body `id` must match path. Preserves `created_ms` when 0; audited through config apply. Returns `{message, outcome, policies}`. |
+| `DELETE` | `/api/v1/endpoint-policies/{id}` | Remove/roll back a policy; audited as `endpoint_policy.rollback`. Returns `{message, outcome, policies}`. |
 
-Config changes that only affect policy, rules, thresholds, allow/block lists and
-detection toggles hot-apply immediately. Capture, firewall/queue, API, telemetry
-sampling and engine limit changes are reported in `restart_required` rather than
-silently half-applied. `SIGHUP` still reloads policy/rules from disk.
+Endpoint policies never create protocol findings and earn no protocol-detection
+credit. In evaluation they run after global allow/block lists and ALLOW rules
+(when `allow_overrides = true`) and before the remaining rules; disabled or
+expired entries appear in Decision Trace but do not match. All mutations
+require management auth (or return `403 read_only`/`demo_read_only`) and use
+the same atomic config write/backup mechanism.
+
+Config changes that only affect policy, rules, thresholds, endpoint policies,
+allow/block lists and detection toggles hot-apply immediately. Capture,
+firewall/queue, API, WireGuard runtime settings, telemetry sampling and engine
+limit changes are reported in `restart_required` rather than silently
+half-applied. `SIGHUP` still reloads policy/rules/endpoint policies from disk.
 
 ## Capture and enforcement
 
@@ -431,7 +582,17 @@ curl -s -H "X-Axion-Token: $AXION_API_TOKEN" -H 'content-type: application/json'
 
 # CLI helpers
 axion status --json
+axion readiness --json
 axion rules list
 axion rules reload
-axion doctor --json
+axion doctor --json           # exits non-zero when any check fails
+```
+
+Readiness requires the token only when configured; on the host the installer's
+root-only copy can be supplied via `--token` or `AXION_API_TOKEN`:
+
+```bash
+sudo axion --config /etc/axion/axion.toml readiness
+curl -s http://127.0.0.1:8787/api/v1/readiness \
+  -H "X-Axion-Token: $(sudo cat /etc/axion/axion.token)"
 ```

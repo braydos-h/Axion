@@ -196,26 +196,26 @@ describe('release data normalization', () => {
 
   it('rejects untrusted tags, names, URLs and asset names', () => {
     const malicious = {
-      tag_name: 'v2.0.0',
+      tag_name: 'v7.7.7',
       name: '<script>alert(1)</script>',
       published_at: 'not-a-date',
-      html_url: 'https://evil.example/releases/tag/v2.0.0',
+      html_url: 'https://evil.example/releases/tag/v7.7.7',
       prerelease: false,
       draft: false,
       body: '<script>alert(1)</script> **Notes** [link](https://evil.example) ' + 'x'.repeat(400),
       assets: [
-        asset('v2.0.0', 'axion-v2.0.0-linux-x86_64.tar.gz'),
-        { name: 'axion-v2.0.0-linux-aarch64.tar.gz', size: 10, browser_download_url: 'https://github.com/evil/Axion/releases/download/v2.0.0/axion-v2.0.0-linux-aarch64.tar.gz' },
-        { name: 'axion-v1.9.0-linux-x86_64.tar.gz', size: 10, browser_download_url: 'https://github.com/braydos-h/Axion/releases/download/v2.0.0/axion-v1.9.0-linux-x86_64.tar.gz' },
-        { name: '../evil.tar.gz', size: 10, browser_download_url: 'https://github.com/braydos-h/Axion/releases/download/v2.0.0/../evil.tar.gz' },
-        { name: 'SHA256SUMS', size: 'huge', browser_download_url: 'http://github.com/braydos-h/Axion/releases/download/v2.0.0/SHA256SUMS' }
+        asset('v7.7.7', 'axion-v7.7.7-linux-x86_64.tar.gz'),
+        { name: 'axion-v7.7.7-linux-aarch64.tar.gz', size: 10, browser_download_url: 'https://github.com/evil/Axion/releases/download/v7.7.7/axion-v7.7.7-linux-aarch64.tar.gz' },
+        { name: 'axion-v1.9.0-linux-x86_64.tar.gz', size: 10, browser_download_url: 'https://github.com/braydos-h/Axion/releases/download/v7.7.7/axion-v1.9.0-linux-x86_64.tar.gz' },
+        { name: '../evil.tar.gz', size: 10, browser_download_url: 'https://github.com/braydos-h/Axion/releases/download/v7.7.7/../evil.tar.gz' },
+        { name: 'SHA256SUMS', size: 'huge', browser_download_url: 'http://github.com/braydos-h/Axion/releases/download/v7.7.7/SHA256SUMS' }
       ]
     };
     const normalized = normalizeRelease(malicious)!;
-    expect(normalized.name).toBe('Axion v2.0.0');
-    expect(normalized.htmlUrl).toBe('https://github.com/braydos-h/Axion/releases/tag/v2.0.0');
+    expect(normalized.name).toBe('Axion v7.7.7');
+    expect(normalized.htmlUrl).toBe('https://github.com/braydos-h/Axion/releases/tag/v7.7.7');
     expect(normalized.publishedAt).toBe('');
-    expect(normalized.assets.map((item) => item.name)).toEqual(['axion-v2.0.0-linux-x86_64.tar.gz']);
+    expect(normalized.assets.map((item) => item.name)).toEqual(['axion-v7.7.7-linux-x86_64.tar.gz']);
     expect(normalized.checksums).toBeNull();
     expect(normalized.summary).not.toContain('<script>');
     expect(normalized.summary).not.toContain('**');
@@ -268,8 +268,9 @@ describe('release data normalization', () => {
     expect(isDevelopmentAhead('v1.0.0', 'v1.0.0')).toBe(false);
     expect(isDevelopmentAhead('1.0.0', 'v1.2.0')).toBe(false);
     expect(isDevelopmentAhead('1.2.0', null)).toBe(true);
-    expect(repoMeta.sourceVersion).toBe('1.2.0');
+    expect(repoMeta.sourceVersion).toBe('2.0.0');
     expect(repoMeta.latestStableTag).toBe('v1.0.0');
     expect(repoMeta.versionsDiffer).toBe(true);
+    expect(releaseSummary('v2.0.0', null)).toContain('one-file verified installer');
   });
 });

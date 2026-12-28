@@ -24,13 +24,23 @@ src/
 │   ├── fragment.rs         bounded IPv4/IPv6 fragment reassembly
 │   └── pcap.rs             streaming classic pcap and pcapng reader
 ├── flow/
-│   ├── mod.rs              five-tuple flows, direction, metadata, GC
+│   ├── mod.rs              five-tuple flows, direction, metadata, UDP window, GC,
+│   │                       finalized flow-instance records and tuple reuse
 │   └── reassembly.rs       TCP stream reconstruction
-├── protocols/              pure bounded parsers (TLS, HTTP, DNS, ...)
-├── dpi/                    classifier, findings, scores, detector trait
+├── protocols/              pure bounded parsers and shared registry
+│   ├── registry.rs         stable protocol IDs, families, layers, evidence
+│   │                       strength, limitations, auto-action eligibility
+│   ├── socks.rs            SOCKS4/4a/5 negotiation/request/reply/refusal stages
+│   ├── http.rs             HTTP/1 framing, absolute-form, CONNECT stages, redaction
+│   ├── tls.rs              multi-record ClientHello/ServerHello pairing
+│   ├── quic.rs             QUIC v1/v2 Initial metadata reassembly
+│   ├── vpn.rs              WireGuard/OpenVPN/IKEv2/NAT-T/DTLS/SSH/ESP structures
+│   └── ...                 DNS, HTTP/2, plaintext VLESS/Trojan
+├── dpi/                    classifier, structured findings, scores, detector trait
 ├── detection/              event gating and fingerprints
-├── rules/                  rule compilation, precedence, ArcSwap hot reload, traces
-├── engine/                 end-to-end packet pipeline and verdicts
+├── rules/                  rule compilation, finding-scoped matching, endpoint
+│                           policies, precedence, ArcSwap hot reload, traces
+├── engine/                 end-to-end packet pipeline, replay clock, verdicts
 ├── firewall/
 │   ├── mod.rs              inline NFQUEUE verdict loop and shutdown
 │   └── nfqueue.rs          netlink NFQUEUE client (no C dependency)
@@ -57,9 +67,11 @@ src/
     ├── mod.rs              router, session/auth, security headers, demo routes
     ├── auth.rs             token compare, sessions, host/origin validation
     ├── query.rs            overview, flows/events, detail, stream, exports
-    ├── policy.rs           config, rule CRUD, lint, simulation, catalog
+    ├── policy.rs           config, rule CRUD, endpoint-policy CRUD, lint,
+    │                       simulation, catalog/registry
     ├── pcap.rs             PCAP Lab upload/sample/job lifecycle
-    ├── system.rs           doctor, logs, audit, diagnostics, capture/queue ctl
+    ├── system.rs           doctor, readiness/readiness-test, logs, audit,
+    │                       diagnostics, capture/queue ctl
     ├── setup.rs            first-boot setup status/apply (loopback-only)
     ├── alerts.rs           alert config, inbox, ack, test delivery
     ├── integrations.rs     integrations/Pi-hole health, stats, queries,
@@ -107,16 +119,32 @@ needs Node.js.
 - **State directory:** owner-only `0700` directory (default
   `$XDG_STATE_HOME/axion`, `~/.local/state/axion` or `/var/lib/axion`) stores
   `audit.jsonl`, `alerts-state.json`, `backups/`, `pcap-jobs/` temporary
-  uploads and, when WireGuard is used, the owner-only `wireguard.json` key/peer
-  state. If unavailable, the runtime degrades to memory-only and reports it
-  (WireGuard refuses to start because it cannot persist keys).
-- **First boot:** the installer writes a minimal bootstrap config with
-  `general.setup_wizard = true`. The console gates its normal shell on
-  `/api/v1/setup` and the loopback-only `POST /api/v1/setup/apply`, which writes
-  the real TOML through `Runtime::apply_config_text`, starts capture/NFQUEUE/
-  WireGuard as selected, and clears the flag. `ApiToken` is shared by cloned
-  API states so a token created by the wizard takes effect without a restart;
-  bind changes still require one.
+  uploads, the nftables helper's owner/snapshot state under `nft/` and, when
+  WireGuard is used, the owner-only `wireguard.json` key/peer state. The
+  installer keeps its known-good binary/config/unit snapshots under
+  `/var/lib/axion/install-backups`. If the runtime state directory is
+  unavailable, the runtime degrades to memory-only and reports it (WireGuard
+  refuses to start because it cannot persist keys).
+- **First boot:** `install.sh` defaults to **Quick Monitor**, which writes a
+  complete passive monitor config (`capture.backend = "auto"`, selected
+  interface, generated token, `general.setup_wizard = false`) and a root-only
+  `/etc/axion/axion.token` copy. The browser wizard path is installed with
+  `--profile api-only`/`bootstrap`: a minimal config with
+  `general.setup_wizard = true` and `capture.backend = "none"`. The console
+  gates its normal shell on `/api/v1/setup` and the loopback-only
+  `POST /api/v1/setup/apply`, which writes validated TOML through
+  `Runtime::apply_config_text`, starts capture/NFQUEUE/WireGuard as selected,
+  and clears the flag. Quick Monitor explicitly validates the selected capture
+  backend/interface so the wizard's `backend = "none"` cannot leak into a
+  monitor config. `ApiToken` is shared by cloned API states so a token created
+  by the wizard takes effect without a restart; bind changes still require one.
+- **Readiness:** `readiness_value` derives state (`setup_pending`,
+  `waiting_for_traffic`, `monitoring`, `inline_dry_run`, `enforcing`,
+  `api_only`, `degraded`, `stopped`, `error`), checks, warnings, observed scope,
+  last packet and configured/effective/restart-pending mode from live runtime
+  and engine state. `POST /api/v1/readiness/test` sends a bounded harmless UDP
+  probe bound to the selected interface and compares engine counters; it is
+  intentionally separate from `/api/health` liveness.
 
 ## Integrations framework
 
@@ -191,33 +219,60 @@ concentrator whose decrypted traffic feeds the ordinary DPI pipeline.
 
 ## Packet flow
 
-1. A `FrameSource` (AF_PACKET, libpcap, pcap replay, or NFQUEUE L3) yields a
-   buffer. Live capture uses a bounded pool and channel.
+1. A `FrameSource` (AF_PACKET with `recvmmsg`/`MSG_WAITFORONE` batching,
+   libpcap, pcap/pcapng replay, or NFQUEUE L3) yields a buffer. Live capture uses
+   a bounded pool and channel.
 2. Workers call `Engine::process_link_frame` or `process_l3_frame`. Parsing is
    zero-copy: `PacketView` borrows the capture buffer.
 3. IP fragments go through a global bounded `FragmentCache`; a completed payload
    is parsed as transport data. Conflicting overlaps drop the set.
 4. `FlowTable::get_or_create` canonicalises the word pair (lower endpoint first),
-   stores the first-seen source as the client, and returns a per-flow lock.
+   stores the first-seen source as the client, and returns a per-flow lock. A
+   new SYN on a reused 5-tuple finalizes the previous flow instance with reason
+   `tuple_reuse`, increments `flow_reuses`, and starts a fresh flow record.
 5. `FlowState::observe` counts bytes/packets, records a packet-size histogram,
    tracks TCP flags, and feeds TCP payload bytes into the direction's
-   `TcpReassembler`. UDP datagrams are bounded first-datagram samples.
-6. Analysis runs only when there is new contiguous payload and the previous
-   classification is incomplete or enough new bytes arrived. Handshake parsers
-   therefore see a complete first flight without re-running for every packet.
+   `TcpReassembler`. UDP retains a bounded window of up to 16 datagrams per
+   direction (and a bounded prefix per direction) so multi-datagram negotiation
+   and DNS messages can be parsed without unbounded memory.
+6. `should_analyze` triggers bounded incremental reanalysis on any new
+   meaningful byte while classification is incomplete or the flow is short
+   (including 1-byte terminators and split second flights); beyond that,
+   growth/confidence/time gates bound CPU. Once classification is stable it
+   stops re-running for each packet.
 7. `Classifier::analyze` runs built-in parsers and optional `ProtocolDetector`
-   implementations, producing `Finding`s with categories/confidence/evidence.
-8. The rule engine is evaluated with flow metadata, SNI/DNS, categories and
-   scores; `evaluate_with_trace` records each precedence step for the console's
-   Decision Trace. The decision is stored on the flow.
+   implementations. Each `Finding` is built from the shared protocol registry
+   and carries `protocol`, `family`, `category`, `observed_layer`, `direction`,
+   `handshake_stage`, `evidence_strength`, per-finding `confidence`/`score`,
+   `reason_codes`, `limitation`, `time_first_seen_ms`, `auto_action_eligible`
+   and `evidence`. Findings preserve first-seen time across reanalysis and are
+   deduplicated per protocol/category for display.
+8. The rule engine is evaluated with flow metadata, SNI/DNS, structured
+   findings, categories and scores. Protocol/category/confidence selectors are
+   finding-scoped; legacy rules without selectors use flow-level max
+   confidence. Endpoint policies are evaluated independently and never create
+   findings. `evaluate_with_trace` records every precedence step, matched
+   finding, endpoint-policy provenance and reason codes for Decision Trace; the
+   decision and action transitions are stored on the flow.
 9. In monitor mode the verdict is recorded and every packet is accepted. In
    enforce mode with NFQUEUE, the verdict maps to `ACCEPT`/`DROP`; subsequent
    packets in a blocked flow are dropped too.
+10. On close/timeout/eviction/tuple reuse/EOF, the engine finalizes a flow
+    instance record (bounded retained deque plus a monotonic finalized total).
+    `axion inspect --jsonl` streams these records directly; corpus/evaluation
+    totals do not depend on the bounded event ring or active-flow snapshots.
+11. Offline replay enables the capture-timestamp clock. Missing timestamps
+    inherit the previous capture time, backwards timestamps are clamped
+    monotonic, identical timestamps are allowed, and reassembly expiry, flow
+    duration, time-based rules, garbage collection and event ordering all use
+    this clock so replay results are independent of replay speed.
 
 ## Policy, config and reload
 
 - `RuleStore` holds an `ArcSwap<PolicySnapshot>` containing the effective config,
-  compiled rules, thresholds, allow/block lists and bypass sets. A policy
+  compiled rules, compiled endpoint policies (with expiry clock), thresholds,
+  allow/block lists and bypass sets. The shared protocol registry is exposed
+  through the classifier catalog and API. A policy
   generation increments on every successful swap; flows re-evaluate on the next
   packet instead of inheriting a stale verdict.
 - `SIGHUP`, `POST /api/rules/reload`, and `Runtime::reload_policy_from_disk`
@@ -296,8 +351,10 @@ and the `/api/v1/*` control plane) are rejected. See [DEMOS.md](DEMOS.md).
 
 | Budget | Config / limit |
 |---|---|
-| Flow entries | `general.max_flows` (oldest-idle eviction) |
+| Flow entries | `general.max_flows` (oldest-idle eviction; tuple reuse finalizes old instance) |
 | TCP stream prefix per direction | `general.max_reassembly_bytes` |
+| UDP datagrams per direction | 16-datagram bounded window; prefix capped by parser input cap |
+| Finalized flow records | retained deque bounded at 65,536; finalized total monotonic |
 | Pending out-of-order bytes per direction | same as reassembly cap |
 | Fragment sets | `general.max_fragment_sets` |
 | Fragment payload memory | `general.max_fragment_bytes` |
@@ -317,7 +374,10 @@ A capture queue overflow drops frames and increments `capture_drops`; it never
 grows unbounded. Flow eviction and fragment expiry run on the telemetry
 maintenance tick. Idle flows use `general.flow_idle_timeout_seconds`; flows with
 a TCP reset or FINs from both directions are collected after a short 2-second
-grace period.
+grace period. Telemetry exposes `parser_truncations`, `reassembly_truncations`,
+`flow_expirations`, `ambiguities`, `budget_exhaustions`, `finalized_flows`,
+`flow_reuses` and `last_packet_ms` so truncation, budget pressure and
+visibility loss are visible rather than silent.
 
 ## Safety and hostile input
 
@@ -332,6 +392,10 @@ grace period.
   fragments discard the set.
 - TCP reassembly normalises sequence numbers against the first payload/SYN,
   trims retransmissions, queues gaps, and stops at the byte cap.
+- SOCKS/HTTP/TLS/QUIC/VPN parsers are bounded and validate terminators,
+  lengths, authority/port syntax, record sequences and opcode/length ranges;
+  query strings, credentials and proxy authentication values are dropped at
+  classification time and never serialized into findings/logs/exports.
 - Config/API paths validate rule names, CIDRs, ports, file names (backup names,
   PCAP uploads), symlink targets, body sizes and interfaces. File writes use
   owner-only temporary files + atomic rename and reject symlinks.
@@ -367,8 +431,10 @@ and policy remain centralised.
   Shadowsocks, or post-Initial QUIC. The built-in WireGuard ingress only
   exposes traffic from clients that terminate on Axion's own configured
   server; WireGuard observed on a physical link stays opaque.
-- No predefined “block all proxies” magic rule: direct plaintext proxy evidence
-  can auto-block, while mimicry categories require explicit operator policy.
+- No predefined “block all proxies” magic rule: positive, eligible direct
+  plaintext proxy evidence from a single finding can auto-block, while mimicry
+  categories require explicit operator policy. `[[endpoint_policies]]` can deny
+  an enrolled endpoint explicitly but earns no protocol-detection credit.
 - No built-in TLS termination or multi-user RBAC; Axion is a single-operator
   local console/API behind your own TLS reverse proxy.
 - No payload-byte retention: flows store metadata, evidence and bounded

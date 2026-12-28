@@ -28,7 +28,7 @@
       <ul class="console-facts" aria-label="Console facts">
         <li>Embedded with rust-embed</li>
         <li>Read-only until a management token is configured</li>
-        <li>Same-origin API · no CORS · no external assets</li>
+        <li>Same-origin API, no CORS, no external assets</li>
       </ul>
     </div>
   </section>
@@ -56,17 +56,18 @@
 
       <div class="support-grid">
         <article class="support-block">
-          <h3><span class="block-icon" aria-hidden="true"><LockKeyhole size={17} strokeWidth={1.8} /></span>Read-only by default</h3>
+          <h3><span class="block-icon" aria-hidden="true"><LockKeyhole size={17} strokeWidth={1.8} /></span>Quick Monitor and Read-only by default</h3>
           <p>
-            Without <code>api.token</code>, the console and API are read-only: status, flows, detections,
-            diagnostics, exports, config validation, lint and draft simulation work, while every mutation is
-            rejected by the server. To unlock management, a token is exchanged once for an
+            The one-file installer's Quick Monitor writes a private loopback monitor config with a generated
+            token and blocking off. Without <code>api.token</code>, the console and API are read-only: status,
+            flows, detections, diagnostics, exports, config validation, lint and draft simulation work, while
+            every mutation is rejected by the server. To unlock management, a token is exchanged once for an
             <code>HttpOnly; SameSite=Strict</code> session cookie plus a per-session CSRF token; the token is
             never stored in browser storage. <code>axion demo</code> is demo-only and keeps a default-deny router
             for production controls.
           </p>
           <a class="link-arrow" href={href('/docs/console/#opening-the-console')}>
-            Read the auth and read-only guide
+            Read the auth, Quick Monitor and read-only guide
             <ArrowRight size={15} strokeWidth={1.9} aria-hidden="true" />
           </a>
         </article>
@@ -74,6 +75,18 @@
         <article class="support-block">
           <h3><span class="block-icon" aria-hidden="true"><BookOpen size={17} strokeWidth={1.8} /></span>Investigate, triage, enforce</h3>
           <ul class="support-list">
+            <li>
+              <strong>Readiness and Visibility check</strong> separate a live API from real capture: state,
+              observed scope, last packet, drops/truncations, gateway/WireGuard warnings, SSH forwarding command
+              and a harmless UDP probe with recovery advice.
+            </li>
+            <li>
+              <strong>Decision Trace and structured findings</strong> show per-finding protocol, family, layer,
+              direction, handshake stage, evidence strength, score, reason codes and limitations, with why
+              allowed/blocked and action transitions. <strong>Policies</strong> adds preview grouping/collateral and
+              explicit <strong>Endpoint policies</strong> that deny enrolled destinations with no
+              protocol-detection credit.
+            </li>
             <li>
               <strong>PCAP Lab</strong> accepts a capture up to 64 MiB or an embedded sample, replays it through
               an isolated monitor-only engine, and bounds/uploads/jobs expire after one hour.
@@ -84,13 +97,13 @@
             </li>
             <li>
               <strong>Capture &amp; Enforcement</strong> runs the capability and interface preflight, shows
-              NFQUEUE state and the monitor → dry run → enforce ladder, and offers an emergency disarm back to
-              monitor + dry run. Axion never edits nftables for you.
+              NFQUEUE state and the monitor -&gt; dry run -&gt; enforce ladder, and offers an emergency disarm back
+              to monitor + dry run. Axion never edits nftables for you.
             </li>
             <li>
-              <strong>System</strong> holds the raw TOML editor with validation and redaction, the bounded log
-              ring, the audit trail of management mutations, configuration backups with restore, and a redacted
-              diagnostics bundle.
+              <strong>Detections</strong> includes Detection quality local summary JSON import and local
+              false-positive feedback review; <strong>System</strong> holds the raw TOML editor, logs, audit trail,
+              backups, small-VPS profile and redacted diagnostics bundle.
             </li>
           </ul>
           <div class="support-links">
@@ -113,11 +126,11 @@
           <h3><span class="block-icon" aria-hidden="true"><Plug size={17} strokeWidth={1.8} /></span>Optional integrations and Demo Lab</h3>
           <p>
             The source tree includes an optional, read-only Pi-hole v6 integration for DNS analytics and
-            DNS-to-flow correlation. It is disabled by default, runs on a bounded background worker, never sits
-            in the packet path and never triggers automatic blocking. The console also has its own Demo Lab
-            screen for replaying embedded fixtures inside a real local instance; the standalone Demo Lab on
-            this website is a separate browser walkthrough built from the same synthetic fixtures and never
-            contacts your host.
+            DNS-to-flow correlation, plus an optional built-in WireGuard ingress. Both are disabled by default;
+            Pi-hole runs on a bounded background worker, never sits in the packet path and never triggers
+            automatic blocking. The console also has its own Demo Lab screen for replaying embedded fixtures
+            inside a real local instance; the standalone Demo Lab on this website is a separate browser
+            walkthrough built from the same synthetic fixtures and never contacts your host.
           </p>
           <div class="support-links">
             <a class="link-arrow" href={href('/docs/integrations/')}>

@@ -7,8 +7,11 @@ axion \- Rust-native deep packet inspection and network enforcement
 .SH DESCRIPTION
 .B axion
 parses packets, tracks bidirectional flows, reassembles TCP streams, classifies
-observable protocol metadata, records structured findings, evaluates policy
-rules and, on Linux, can enforce verdicts inline through NFQUEUE. It can also
+observable protocol metadata through a shared protocol registry, records
+structured findings (protocol, family, layer, direction, stage, evidence
+strength, confidence, reason codes, limitation, first seen, auto-action
+eligibility), evaluates finding-scoped rules plus explicit operator endpoint
+policies, and, on Linux, can enforce verdicts inline through NFQUEUE. It can also
 terminate an optional WireGuard ingress (kernel WireGuard) and inspect the
 decrypted client traffic. An embedded operator console and HTTP API are served
 on loopback by default. Encrypted payloads are not decrypted; only observable
@@ -79,7 +82,7 @@ Print the documented example TOML or validate a config file.
 .TP
 .B doctor
 Run environment/capability/interface/queue preflight checks. Option:
-\fB--json\fR.
+\fB--json\fR. Exits non-zero when any check fails.
 .SH ENVIRONMENT
 .TP
 .B AXION_CONFIG
@@ -142,10 +145,26 @@ warnings and next action.
 Run a bounded, harmless visibility probe (RFC 5737 documentation address or
 loopback discard port) and report whether packets reached the engine. It does
 not prove traffic outside the selected path is visible.
+.TP
+.B GET/POST /api/v1/endpoint-policies, PUT/DELETE /api/v1/endpoint-policies/{id}
+Manage explicit operator-supplied endpoint denies (scope/source/owner/expiry/
+reason). Endpoint policies are validated, backed up, applied atomically and
+audited; they earn no protocol-detection credit and never create findings.
+.TP
+.B GET /api/v1/overview, GET /api/v1/flows, GET /api/v1/events, GET /api/v1/catalog
+Authenticated when a token is configured. Flow/event payloads carry structured
+findings; status/overview report configured/effective/restart-pending mode and
+visibility/truncation counters; the catalog exposes the protocol registry and
+finding-scoped match semantics.
 .SH SECURITY
 The management API is loopback-only by default and plaintext; use SSH
 tunneling or a TLS reverse proxy with \fBapi.allowed_hosts\fR and
-\fBapi.cookie_secure\fR for remote access. For example:
+\fBapi.cookie_secure\fR for remote access. Quick Monitor stores the generated
+token only in \fB/etc/axion/axion.toml\fR (0640 root:axion) and
+\fB/etc/axion/axion.token\fR (0600 root:root); never place it in URLs or logs.
+Classification logs/exports omit proxy credentials, SOCKS user IDs, VLESS
+identifiers, Trojan secrets, cookies, auth headers, full query URLs and raw
+payloads. For example:
 .B ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 host
 then open http://127.0.0.1:8787/. If local port 8787 is busy, pick another
 local port such as 18787. NFQUEUE requires \fBCAP_NET_ADMIN\fR; passive capture

@@ -1,64 +1,134 @@
 # Detection methodology and limitations
 
-Axion emits `Finding`s with a protocol name, category, confidence in `[0,1]`,
-and human-readable evidence. Findings are deduplicated per protocol and category
-scores combine with noisy-OR:
+Axion classifies only bytes and metadata that are observable on the wire. It
+never decrypts TLS/QUIC application data, VPN payloads or encrypted proxy
+tunnels. Every classification result is a structured `Finding` drawn from the
+shared protocol registry (`src/protocols/registry.rs`, `/api/v1/catalog`), not a
+single opaque flow score.
+
+## Findings, scores, stages and evidence strength
+
+Each `Finding` carries:
+
+| Field | Meaning |
+|---|---|
+| `protocol` | Stable protocol ID from the shared registry (for example `socks5`, `http-connect`, `tls`, `reality-suspected`, `wireguard`). |
+| `family` | Broad family used in evaluation/confusion matrices (`socks`, `http_proxy`, `vless`, `tls`, `ipsec`, ...). |
+| `category` | `proxy`, `proxy_transport`, `obfuscation`, `encrypted`, `http` or `dns`. |
+| `observed_layer` | Layer actually observed (`proxy`, `tls`, `http`, `dns`, `transport`, `application`, `vpn`, `heuristic`). |
+| `direction` | `client_to_server`, `server_to_client` or `either`. |
+| `handshake_stage` | What was actually decoded (greeting, request, auth outcome, reply, established, refused, client_hello, connect_request, connect_established, connect_auth_required, connect_refused, absolute_form_request, identification, ike_sa_init, ...). |
+| `evidence_strength` | `deterministic_parser`, `structural_heuristic` or `weak_heuristic`. |
+| `confidence` / `score` | Strength of **this finding only**, in `[0,1]`. Never borrowed from an unrelated finding on the same flow. |
+| `reason_codes` | Machine-readable reasons such as `tls_version_paired`, `proxy_auth_challenge`, `socks_udp_shape_only`, `auto_action_eligible`, `no_protocol_detection_credit`. |
+| `limitation` | What remains unknown even when the protocol is observed. |
+| `time_first_seen_ms` | First observation time on the flow clock (capture timestamps during replay). |
+| `auto_action_eligible` | True only for complete, positive, deterministic direct proxy handshakes that may trigger the built-in automatic block. |
+| `evidence` | Bounded human-readable supporting observations; no credentials/payloads. |
+
+Findings are preserved through flows, events, webhooks, Decision Trace,
+simulation and APIs. For display, findings are deduplicated per protocol and
+category and category scores combine with noisy-OR for ranking/monitoring:
 
 ```text
-score = 1 - Π(1 - confidence_i)
+category_score = 1 - product(1 - confidence_i)
 ```
 
-The rule engine matches individual protocol names, categories, and the maximum
-finding confidence. Automatic blocking applies only to the `proxy` category and
-only above `general.auto_block_confidence` (default 0.92). Weak categories
-(`proxy_transport`, `obfuscation`) require explicit rules.
+The rule engine matches selectors against **one finding**: when `protocols` or
+`categories` are set, the same finding must satisfy protocol, category and
+min/max confidence together. Rules without selectors compare confidence to the
+flow-level maximum (legacy semantics). Automatic blocking applies only to a
+single finding with `auto_action_eligible = true` and `category = "proxy"`
+whose own confidence is positive and `>= general.auto_block_confidence`
+(default `0.92`). Noisy-OR aggregation, unrelated high-confidence findings,
+weak heuristics and VPN metadata can never trigger the built-in block. A
+threshold of `0` with no eligible positive finding does not block. Weak
+categories (`proxy_transport`, `obfuscation`) and all non-proxy categories
+require explicit rules.
+
+## Incremental reanalysis and bounds
+
+Flows are analyzed on new contiguous data rather than at a fixed large byte
+gate. While classification is incomplete or the flow is short, any meaningful
+new byte in either direction triggers bounded reanalysis (up to a 4 KiB prefix);
+this catches short second flights, split greetings/headers, TLS records split
+across segments and a final one-byte string/header terminator. Beyond that,
+reanalysis is gated by confidence/growth/time (32 bytes when max confidence is
+below 0.90, 1024 bytes, or 2 seconds with new data) and stops when
+classification is stable. TCP reassembly is capped by
+`general.max_reassembly_bytes`; parser input is capped; per-flow CPU/memory
+state and event volume stay bounded. Truncation/budget pressure is exposed via
+`parser_truncations`, `reassembly_truncations`, `ambiguities`,
+`budget_exhaustions` and `flow_expirations`.
+
+UDP retains a bounded window of up to 16 datagrams per direction (within the
+parser input cap) instead of only the first datagram. This lets multi-datagram
+negotiations and DNS answers be parsed while keeping memory bounded; dropped
+and truncated datagrams are counted.
 
 ## TLS
 
 **What is parsed**
 
-- TLS record header and ClientHello/ServerHello handshake framing.
-- Legacy version, random/session ID length, cipher suites, extensions.
-- SNI with ASCII hostname validation.
-- ALPN protocols.
-- Supported groups, EC point formats, signature algorithms, supported versions.
-- Key-share group IDs, ECH presence, GREASE count.
-- JA3-style canonical string and its MD5 (this is the classic JA3 construction;
-  GREASE values are included and the string is stored for transparency).
+- TLS record headers and handshake framing across multiple records and TCP
+  segments, pairing ClientHello and ServerHello.
+- Legacy record/hello version, offered supported-versions, and negotiated
+  ServerHello version (including downgrade/HelloRetryRequest handling); legacy
+  `0x0303` alone is not treated as proof of TLS 1.3.
+- SNI with ASCII hostname validation, ALPN protocols, cipher suites, extensions,
+  supported groups, EC point formats, signature algorithms, key-share groups,
+  GREASE values, ECH presence, PSK/resumption hints.
+- JA3-style canonical string and its MD5 (classic JA3 construction; GREASE
+  values are included and the string is stored for transparency).
 
-**Evidence:** handshake type, version, number of ciphers/extensions, SNI/ALPN.
+**Evidence:** handshake type, record/version pairing, number of ciphers/
+extensions, SNI/ALPN, offered vs negotiated versions.
 
-**Limitations:** application data is encrypted. No plaintext protocol is inferred
-inside TLS. ECH can hide SNI. A TLS ClientHello is normal traffic and is not a
-proxy detection.
+**Limitations:** application data is encrypted; no plaintext protocol is
+inferred inside TLS. ECH hides SNI, resumption can omit SNI/certificate
+details, and missing ServerHello leaves negotiation unknown. A TLS
+ClientHello/ServerHello is normal traffic and is not a proxy finding.
 
 ## QUIC Initial
 
 Axion parses the QUIC long header and, for v1/v2 Initial packets, derives the
 publicly specified Initial keys from the DCID (HKDF-SHA256), removes header
 protection (AES-128), and decrypts the payload (AES-128-GCM). CRYPTO frames are
-assembled and the TLS ClientHello is parsed for SNI/ALPN.
+reassembled across coalesced/split frames and datagrams within a bounded window,
+including duplicate/gap handling, and the TLS ClientHello is parsed for
+SNI/ALPN metadata. Retry/version-negotiation/unknown-version packets yield only
+header metadata.
 
 **Limitations:** only Initial keys are public. Handshake/0-RTT/1-RTT packets,
-and any payload after the handshake, remain encrypted. Fragmented QUIC across
-multiple datagrams is not reassembled. Version negotiation/unknown versions only
-yield header metadata.
+and any payload after the handshake, remain encrypted. Reassembly is bounded
+across datagrams; gaps/timeouts or excessive frames are reported as visibility
+limits rather than guessed.
 
 ## HTTP/1.1, CONNECT, WebSocket
 
-The parser recognises request/response lines, a bounded set of headers, Host,
-User-Agent, content type, `Upgrade: websocket` + `Connection: upgrade`, and
-`CONNECT target:port`. CONNECT is direct proxy evidence (0.97). WebSocket is an
-application protocol and a common proxy transport; its handshake alone is not
-evidence of a proxy, so it adds a 0.32 `proxy_transport` finding.
+The parser validates HTTP/1 framing and a bounded header set (up to 64 headers,
+8 KiB per value, 64 KiB header block, 4 KiB request target): request/response
+lines, status codes, Host/authority and port (including bracketed IPv6),
+User-Agent, Content-Type, redirects and 407 proxy-authentication challenges.
+Query strings and credentials are stripped at collection time and never stored
+in findings, logs or exports.
 
-When a CONNECT tunnel contains a TLS ClientHello in the same direction, Axion
-also extracts its SNI (`tls-in-connect`). The tunnel payload itself is not
-decrypted.
+- Complete `CONNECT target:port` requests are direct proxy evidence (0.97,
+  `http-connect`) with staged reporting: attempt/`connect_request`,
+  `connect_established` on 2xx, `connect_auth_required` on 407,
+  `connect_refused` on refusal, and `tls-in-connect` SNI where inner TLS is
+  visible. A CONNECT attempt does not prove tunnel success or the inner
+  protocol; a refused/challenged CONNECT is still a proxy attempt.
+- Absolute-form forwarding requests (`GET http://host/path`) are structural
+  `http-forward` evidence at low confidence (0.42, not auto-action eligible):
+  origin servers can legally receive absolute-form requests.
+- WebSocket upgrade (`Upgrade: websocket` + `Connection: upgrade`) adds
+  `websocket` HTTP metadata and a 0.32 `proxy_transport` hint; the handshake
+  alone is not proof of a proxy.
+- Ordinary HTTP/1 requests/responses remain `http1` metadata.
 
-**Limitations:** HTTP/2+ WebSocket extended CONNECT is not HPACK-decoded. Header
-values may be truncated in capture; missing headers weaken but do not crash the
-parser.
+**Limitations:** HTTP/2+ HPACK/WebSocket extended CONNECT is not fully decoded;
+header values may be truncated in capture; inner tunnel payload stays opaque.
 
 ## HTTP/2 and gRPC
 
@@ -66,49 +136,73 @@ Axion recognises the HTTP/2 client preface and valid frame sequences, beginning
 with SETTINGS for server-side captures. Frame types/counts are metadata.
 gRPC is a bounded literal `application/grpc` hint in the header block; HPACK is
 not fully decoded and Huffman-encoded values may not be visible. A gRPC finding
-is application evidence plus a 0.30 `proxy_transport` hint, never a block on its
+is application metadata plus a 0.30 `proxy_transport` hint, never a block on its
 own.
 
 ## DNS
 
-Parses UDP and DNS-over-TCP framed messages: header flags, questions, A/AAAA/
-CNAME/NS/PTR answers. Compression pointers are loop- and jump-limited. On port
-53/5353 the finding is 0.97; off-port structural matches are 0.62 and never
-auto-block. DNS names are available to rule matching.
+Parses UDP and DNS-over-TCP framed messages across the bounded datagram window:
+header flags, questions, A/AAAA/CNAME/NS/PTR answers. Compression pointers are
+loop- and jump-limited. On port 53/5353 the finding is 0.97; off-port
+structural matches are 0.62 and never auto-block. DNS names and answer IPs are
+available to rule matching and optional Pi-hole correlation; reverse-direction
+responses trigger reanalysis so answers are retained.
 
-**Limitations:** DoH/DoT are TLS/HTTPS and hide names; DNS answers are only used
-as metadata (no poisoning/cache logic).
+**Limitations:** DoH/DoT are TLS/HTTPS and hide names; DNS answers are metadata
+only (no poisoning/cache logic) and DNS-to-flow correlation never triggers
+blocking.
 
 ## SOCKS4/4a and SOCKS5
 
-Parses client greeting, method list, connect/bind/UDP-associate request, IPv4/
-domain/IPv6 address, SOCKS4a hostnames, and SOCKS5 UDP headers. A complete SOCKS5
-request is 0.97 `proxy`; a greeting alone is 0.72. SOCKS5 can be legitimate
-management software, but it is an explicit proxy protocol; operators can
-allowlist it.
+SOCKS4/4a validation covers version/command, destination port/IPv4, a bounded
+NUL-terminated user ID (unterminated user fields remain incomplete and never
+reach the request stage), SOCKS4a sentinel/remote hostname validation, bounded
+hostnames, reply/refusal structure and truncation controls. A complete valid
+request is `socks4` at 0.95 (auto-action eligible only at the complete request
+stage).
+
+SOCKS5 tracks the negotiation stages in either direction and across split
+flights: greeting + method list (`greeting`), method selection, username/
+password authentication outcome (success/failure only; **no credential values
+are stored or serialized**), request (CONNECT/BIND/UDP ASSOCIATE, IPv4/IPv6/
+domain and port), reply and `connect_established`/refused outcomes. A complete
+request is `socks5` at 0.97; greeting/negotiation alone is weaker (for example
+0.72 at greeting) and an auth failure/method refusal remains observable without
+being auto-block eligible unless a complete request was observed. SOCKS5 UDP
+datagram headers (`socks5-udp`) are structural evidence only:
+`auto_action_eligible = false`, reason `socks_udp_shape_only`; correlating UDP
+data to a control association is bounded and an isolated UDP shape is
+insufficient for default blocking.
+
+**Limitations:** only plaintext SOCKS handshakes are parsed; SOCKS can be
+legitimate management software and operators can allowlist it. Tunnel payload
+inside a successful SOCKS CONNECT stays opaque.
 
 ## Plaintext VLESS
 
-VLESS request layout: version (currently 0), 16-byte UUID, addons length, command
-(1/2/3), port, address type, address. Axion validates every field, hostnames, and
-address lengths. A structurally complete request with a v4-style UUID scores
-0.95; other valid UUIDs 0.84. The request is a direct proxy finding.
+VLESS request layout: version (currently 0), 16-byte UUID, addons length,
+command (1/2/3), port, address type, address. Axion validates every field,
+hostnames and address lengths. A structurally complete request with a v4-style
+UUID scores 0.95; other valid UUIDs 0.84. The request is a direct proxy finding
+(auto-action eligible only at the complete request stage); UUID/identifier
+values are not persisted into logs/exports.
 
 This only fires when a VLESS header is **visible** (plaintext, misconfigured
-fallback, or capture after a terminating proxy). VLESS inside TLS is not visible.
-Axion does not claim to extract the UUID secret from encrypted sessions.
+fallback, or capture after a terminating proxy). VLESS inside TLS/REALITY is not
+visible. Axion does not claim to extract the UUID secret from encrypted
+sessions.
 
 ## Plaintext Trojan
 
 Trojan request layout: 56 hex characters (SHA-224 password hash), CRLF, command,
-address type/address, port, CRLF. Every field is validated; confidence is 0.97.
-Trojan inside TLS is not visible.
+address type/address, port, CRLF. Every field is validated and the hash secret
+is not retained; confidence is 0.97. Trojan inside TLS is not visible.
 
 ## VMess
 
 Modern VMess is AEAD-encrypted and has no reliable passive signature. Axion
 implements a deliberately weak heuristic: a high-entropy opaque TCP stream on a
-common proxy port produces `vmess-suspected` at 0.16–0.20. It is in the
+common proxy port produces `vmess-suspected` at 0.16-0.20. It is in the
 `obfuscation` category and never auto-blocks. Do not treat it as identification.
 
 ## REALITY / XTLS
@@ -116,16 +210,50 @@ common proxy port produces `vmess-suspected` at 0.16–0.20. It is in the
 REALITY is designed to be indistinguishable from a real TLS connection to the
 stealed SNI. Observable TLS traits (TLS 1.3, GREASE, h2+http/1.1 ALPN, 32-byte
 session IDs, ECH) are also used by browsers and uTLS clients. Axion therefore
-exposes `reality-suspected` at 0.15–0.28 and `xtls-suspected` at 0.15 for
+exposes `reality-suspected` at 0.15-0.28 and `xtls-suspected` at 0.15 for
 long-lived TLS 1.3 flows. Both are `obfuscation` and never auto-block. Explicit
-rules can match them with a custom threshold, at the operator's risk. XTLS
-“TLS-in-TLS” traffic is encrypted to a passive observer; Axion does not claim to
-detect it by decrypting.
+rules can match them with a custom threshold at the operator's risk, but a
+generic TLS trait or shared CDN/hostname is not evidence of REALITY.
 
-Our benign TLS fixture (Chrome-like GREASE + h2/http1.1) intentionally triggers
-the weak reality hypothesis; a regression test asserts it produces no event and
-no block under default thresholds. This demonstrates why these findings are
-quarantined from automatic enforcement.
+Our benign TLS fixture (Chrome-like GREASE + h2/http/1.1) intentionally triggers
+the weak REALITY hypothesis; regression tests assert it produces no event and no
+block under default thresholds. The real-traffic lab evaluates an
+installer-generator VLESS+REALITY+XTLS Vision profile with real xray/sing-box
+transfers and reports passive abstentions honestly: outer TLS metadata is
+observed, the encrypted inner protocol is unknown, and no protocol-identification
+credit is claimed. XTLS "TLS-in-TLS" traffic is encrypted to a passive observer.
+For an owner-controlled dedicated endpoint, use
+[`[[endpoint_policies]]`](RULES.md#endpoint-policy-semantics) to deny the
+enrolled address explicitly; that is endpoint policy, not protocol detection,
+and earns no protocol-detection credit.
+
+## WireGuard, OpenVPN, IKEv2/NAT-T, DTLS, SSH and ESP
+
+Bounded structural recognisers report observable outer metadata in the
+`encrypted` category with explicit `vpn`/`application`/`tls` layers:
+
+- **WireGuard** (`wireguard`): outer handshake message types 1-4 with length/
+  reserved/mac structure. Only the outer handshake is visible; peer identity and
+  inner traffic are encrypted. Axion's own WireGuard ingress terminates clients
+  locally and inspects the decrypted inner packets through the ordinary capture
+  pipeline; that is separate from recognizing outer WireGuard on a physical link.
+- **OpenVPN** (`openvpn`): bounded control-channel opcode/length/session
+  structure and recognized data-channel shape. Control opcodes may be
+  recognizable only before TLS wrapping; the data channel is opaque. Hard-reset
+  controls are validated structurally.
+- **IKEv2 / NAT-T** (`ikev2`): IKE header version/exchange/length and NAT-T port
+  4500 handling; negotiation metadata only, not proof of an established IPsec
+  session.
+- **DTLS** (`dtls`): DTLS handshake record header version/epoch/sequence/length
+  structure across bounded messages; application data stays encrypted.
+- **SSH** (`ssh`): identification banner exchange (`SSH-...`) only; forwarded
+  traffic inside SSH is opaque.
+- **ESP** (`esp`): IP protocol 50 transport metadata; protocol 50 alone is not
+  proof of an established IPsec session.
+
+A port number, packet length, hosting provider, entropy value or long connection
+alone cannot prove VPN use. All these findings have `auto_action_eligible =
+false` and never trigger the built-in block.
 
 ## Transport and flow heuristics
 
@@ -135,37 +263,61 @@ quarantined from automatic enforcement.
 - VMess/REALITY/XTLS heuristics only see metadata; they are not evidence of
   decryption.
 
+## Replay, timestamps and finalized records
+
+Offline replay (`axion inspect`, PCAP Lab, demo) uses capture timestamps as the
+engine clock for reassembly expiry, flow duration/GC, endpoint-policy expiry,
+time-based rules and event ordering. Missing timestamps inherit the previous
+capture time; backwards timestamps are clamped monotonic; identical timestamps
+are allowed. Replay speed does not change results. Every flow instance is
+finalized on close, idle/eval timeout, eviction, tuple reuse or EOF, with a
+monotonic finalized total and bounded retained records; `axion inspect --jsonl`
+streams these records for evaluation. `flow_reuses` counts tuple reuse.
+
 ## Event gating and deduplication
 
 `detection::fingerprint` hashes sorted protocol names plus SNI/DNS names.
-`detection::assess` selects security-relevant categories and gates events at
-`general.monitor_confidence`. The engine suppresses duplicate events for the same
-flow/fingerprint and emits on:
+Detection events are gated at `general.monitor_confidence` and include the
+structured `findings` list plus legacy display fields. The engine suppresses
+duplicate events for the same flow/fingerprint and emits on:
 1. new security-relevant findings above the monitor threshold,
 2. a new logging/monitor rule match,
 3. the first actual block of a flow.
 
 Events include timestamp, flow ID, endpoints, transport, protocol names,
-categories, confidence, proxy score, evidence (bounded), matched rule, action,
-blocked flag, mode, SNI and DNS names.
+categories, confidence, proxy score, structured findings, evidence (bounded),
+matched rule/protocol/confidence, action, blocked flag, mode, SNI and DNS names.
+Matching confidence values are scoped to the matched finding.
 
-## False positives and anti-evasion
+## Detection quality and false positives
+
+`tests/detection_quality.rs` scores a 25-case labelled synthetic fixture set by
+exact protocol, handshake stage and disposition (must/none auto-block), not just
+"any event exists". It checks no-secret/redaction assertions, TLS offered vs
+negotiated pairing, CONNECT auth challenge reasons, tuple reuse finalization and
+multi-datagram retention. These synthetic fixtures are parser regression guards,
+not Internet-wide accuracy evidence; real controlled lab sessions are reported
+separately in `lab/reports/` and never relabeled as synthetic.
 
 - Direct proxy findings require structurally valid, fully parsed handshakes.
-- Random payloads can theoretically collide with a plaintext parser; the
-  constrained field layouts make this unlikely, and explicit allowlists are
-  available.
-- Ordinary TLS never blocks due to TLS mimicry.
+- Random payloads can theoretically collide with a plaintext parser; constrained
+  field layouts make this unlikely, and explicit allowlists are available.
+- Ordinary TLS never blocks due to TLS mimicry; endpoint policies deny only
+  explicitly enrolled endpoints and are visible/auditable.
 - IP fragment overlap conflicts discard the set; truncated input is not guessed.
-- TCP retransmissions/out-of-order segments are handled; data beyond the
-  reassembly cap is not classified.
+- TCP retransmissions/out-of-order segments and tuple reuse are handled; data
+  beyond the reassembly cap is not classified.
 - Weak findings remain visible in `/api/v1/flows` (and legacy `/api/flows`)
   even below the event threshold, so operators can investigate without
-  auto-blocking.
+  auto-blocking. Confidence is a ranking aid until calibrated, not proof of
+  malicious intent.
+- Offline checks and the demo cannot enforce; passive capture never alters
+  packets. See [SECURITY.md](SECURITY.md) for redaction boundaries.
 
 ## Extending
 
 Implement `axion::dpi::ProtocolDetector` and register it with
 `Classifier::register`; pass the classifier via `Engine::new_with_classifier`.
-Detectors must be bounded and return evidence. No external executable or plugin
-framework is involved.
+Detectors must be bounded and return evidence. Registry metadata should be added
+for stable IDs so engine, UI, docs and tests don't drift. No external executable
+or plugin framework is involved.

@@ -75,7 +75,9 @@ const KNOWN_SUMMARIES: Record<string, string> = {
   'v1.1.0':
     'Maintenance release refreshing the Rust, console and CI toolchain; configuration, CLI and runtime behaviour stay compatible with 1.0.',
   'v1.2.0':
-    'Unified Network Intelligence: optional read-only Pi-hole v6 DNS integration, DNS-to-flow correlation and a new console Integrations screen.'
+    'Unified Network Intelligence: optional read-only Pi-hole v6 DNS integration, DNS-to-flow correlation and a new console Integrations screen.',
+  'v2.0.0':
+    'Prepared 2.0.0 release: one-file verified installer, Quick Monitor and honest readiness, structured findings, finding-scoped rules, endpoint policies and a real-traffic lab.'
 };
 
 export function isValidTag(value: string): boolean {
@@ -226,6 +228,9 @@ function normalizeAsset(raw: RawAsset, tag: string): ReleaseAsset | null {
   if (!name) return null;
   const allowed =
     name === 'SHA256SUMS' ||
+    name === 'install.sh' ||
+    name === 'manifest.json' ||
+    name === 'manifest.json.sig' ||
     name === buildArchiveFilename(tag, 'x86_64') ||
     name === buildArchiveFilename(tag, 'aarch64');
   if (!allowed) return null;
@@ -280,7 +285,14 @@ export function normalizeRelease(raw: RawRelease): Release | null {
     seen.add(asset.name);
     assets.push(asset);
   }
-  const order = ['SHA256SUMS', buildArchiveFilename(tag, 'x86_64'), buildArchiveFilename(tag, 'aarch64')];
+  const order = [
+    'install.sh',
+    'manifest.json',
+    'manifest.json.sig',
+    'SHA256SUMS',
+    buildArchiveFilename(tag, 'x86_64'),
+    buildArchiveFilename(tag, 'aarch64')
+  ];
   assets.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
   const checksums = assets.find((asset) => asset.name === 'SHA256SUMS') ?? null;
   return {

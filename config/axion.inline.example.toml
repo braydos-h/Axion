@@ -1,9 +1,14 @@
-# Inline NFQUEUE example. Install queue rules first:
-#   sudo scripts/install-nfqueue.sh fail-open 0
+# Inline NFQUEUE example. Preview/apply Axion-owned queue rules first (all
+# forwarded TCP/UDP by default, management bypasses, fail-open `bypass`,
+# optional timed arming with --arm-timeout/--confirm and --rollback):
+#   sudo scripts/install-nfqueue.sh --preview
+#   sudo scripts/install-nfqueue.sh --apply --mode fail-open --queue 0
 #   sudo axion --config /etc/axion/axion.inline.toml start
 #
-# This configuration is monitor/fail-safe by default (`dry_run = true`). Set
-# dry_run = false and optionally mode = "enforce" after validating policy.
+# This configuration is fail-safe by default (`dry_run = true`) even though
+# mode = "enforce" requests enforcement. Set dry_run = false only after
+# validating policy and the rescue path. The unit honors general.mode without
+# forcing monitor on restart; inline enforcement needs CAP_NET_ADMIN.
 
 [general]
 mode = "enforce"
@@ -64,6 +69,13 @@ allow_overrides = true
 allowlist_cidrs = []
 blocklist_cidrs = []
 
+# Optional explicit endpoint denies belong in [[endpoint_policies]]; see
+# config/axion.example.toml and docs/RULES.md. They earn no protocol-detection
+# credit and are evaluated after ALLOW rules (when allow_overrides = true) and
+# before other rules.
+
+# Finding-scoped matching: one finding must satisfy protocols, categories and
+# min/max confidence together.
 [[rules]]
 name = "drop-decoded-proxies"
 description = "Decoded plaintext proxy handshakes only; no TLS mimicry."

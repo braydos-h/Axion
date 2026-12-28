@@ -344,11 +344,12 @@ class Lab:
             shutil.rmtree(tmp)
         versions = {}
         for name in ("xray", "sing-box", "caddy", "gost"):
-            p = run([str(tools_bin / name), "--version"], timeout=10)
-            if name == "xray":
-                p = run([str(tools_bin / name), "version"], timeout=10)
             if name == "gost":
                 p = run([str(tools_bin / name), "-V"], timeout=10)
+            elif name in ("xray", "sing-box"):
+                p = run([str(tools_bin / name), "version"], timeout=10)
+            else:
+                p = run([str(tools_bin / name), "version"], timeout=10)
             out = (p.stdout + p.stderr).strip().splitlines()
             versions[name] = out[0] if out else "unknown"
             versions[name + "_sha256"] = sha256_file(str(tools_bin / name))
@@ -2268,13 +2269,13 @@ print("AXION_JSON " + json.dumps(out))
         family_specs = [
             ("vless_tls_xray", "vless_tls", 19084, 18449, "VLESS over TLS (no REALITY)",
              "tls", "vless-tls (encrypted inside outer TLS)", True,
-             "abstain: outer TLS metadata only; inner VLESS not claimed"),
+             "abstain: outer TLS metadata only; inner VLESS not claimed (weak reality-suspected heuristic may appear and is non-blocking)"),
             ("trojan_tls_xray", "trojan_tls", 19085, 18450, "Trojan over TLS",
              "tls", "trojan (encrypted inside outer TLS)", True,
-             "abstain: outer TLS metadata only; inner Trojan not claimed"),
+             "abstain: outer TLS metadata only; inner Trojan not claimed (weak reality-suspected heuristic may appear and is non-blocking)"),
             ("shadowsocks_aead_xray", "shadowsocks", 19086, 18451, "Shadowsocks AEAD TCP",
              "encrypted tcp (no outer TLS)", "shadowsocks-aead", False,
-             "abstain: Shadowsocks AEAD payload is not identifiable from this observation point"),
+             "abstain: opaque encrypted TCP; no inner protocol claim (a weak high-entropy vmess-suspected heuristic may appear and is never auto-block eligible)"),
         ]
         extra_results = {}
         for scenario, family, cli_port, srv_port, variant, outer, inner, expect_tls, classification in family_specs:
@@ -2570,6 +2571,7 @@ print("AXION_JSON " + json.dumps(out))
     # ----------------------------- evaluations -----------------------------
     def compute_passive_evaluation(self):
         cases = self.results["cases"]
+        proxy_families = {"socks4", "socks5", "http_connect", "vless_plaintext"}
         fam = {}
         for c in cases:
             f = fam.setdefault(c["family"], {"total": 0, "expected_protocol_present": 0, "origin_success": 0,
@@ -2582,12 +2584,15 @@ print("AXION_JSON " + json.dumps(out))
                 f["origin_success"] += 1
             if c.get("client_success"):
                 f["client_success"] += 1
+            expected_drop = c["family"] in proxy_families and str(c.get("expected_action", "")).startswith("drop")
             if c.get("auto_blocked"):
-                f["unintended_block"] += 1
+                if expected_drop:
+                    f["auto_blocked_expected"] += 1
+                else:
+                    f["unintended_block"] += 1
             if c["family"] not in ("vless_reality_vision",) and c.get("expected_protocol_present") is None:
                 f["abstentions"] += 1
         # Binary default-block confusion matrix for controls vs direct observable proxies
-        proxy_families = {"socks4", "socks5", "http_connect", "vless_plaintext"}
         tp = fp = tn = fn = 0
         for c in cases:
             if c["family"] == "vless_reality_vision":
@@ -2814,11 +2819,23 @@ print("AXION_JSON " + json.dumps(out))
                           flow=self.summarize_flow(flow),
                           expected_protocol_present=any(f.get("protocol") == "dns" for f in self.flow_findings(flow)))
             counts["baseline_dns"] = counts.get("baseline_dns", 0) + 1
+        p0_families = ("socks5", "socks4", "http_connect", "http_proxy", "https_proxy", "vless_plaintext", "vless_reality")
+        p0_detail = {fam: counts.get(fam, 0) >= p0_target for fam in p0_families}
+        benign_sessions = sum(counts.get(k, 0) for k in ("baseline_http", "baseline_https", "baseline_dns"))
+        benign_met = benign_sessions >= benign_target
+        targets_met = all(p0_detail.values()) and benign_met
+        if targets_met:
+            shortfall_note = "Requested full-extension target counts met on this host (bounded matrix; not exhaustive or Internet-wide coverage)."
+        else:
+            missing_p0 = [fam for fam, ok in p0_detail.items() if not ok]
+            shortfall_note = "Shortfall versus requested targets: p0 missing=%s; benign=%d/%d." % (missing_p0, benign_sessions, benign_target)
         self.results["full_extension"] = {
             "counts": counts,
             "total_cases": sum(counts.values()),
-            "targets": {"p0_per_family": 100, "benign": 3000},
-            "shortfall_note": "Bounded full batch on small VPSs; increase AXION_LAB_P0_TARGET/AXION_LAB_BENIGN_TARGET under measured safety budget to reach full targets.",
+            "targets": {"p0_per_family": p0_target, "benign": benign_target},
+            "targets_met": targets_met,
+            "targets_met_detail": {"p0_per_family": p0_detail, "benign": benign_met, "benign_sessions": benign_sessions},
+            "shortfall_note": shortfall_note,
             "safety_budget": "one heavy scenario at a time; per-run timeouts; memory/CPU watch; no host-wide capture",
         }
         self.stop_axion()

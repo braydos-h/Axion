@@ -31,6 +31,95 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+PROXY_FAMILIES = {"socks4", "socks5", "http_connect", "vless_plaintext"}
+
+
+def expected_default_drop(case):
+    return (case.get("family") in PROXY_FAMILIES
+            and str(case.get("expected_action", "")).startswith("drop"))
+
+
+def evaluate_cases(cases):
+    """Derive passive family counters and the default-block confusion matrix
+    from sanitized case records (same definitions as vps_lab.py)."""
+    fam = {}
+    for c in cases:
+        family = c.get("family") or "unknown"
+        f = fam.setdefault(family, {
+            "total": 0, "expected_protocol_present": 0, "origin_success": 0,
+            "client_success": 0, "auto_blocked_expected": 0,
+            "unintended_block": 0, "abstentions": 0, "labels": {},
+        })
+        f["total"] += 1
+        if c.get("expected_protocol_present"):
+            f["expected_protocol_present"] += 1
+        if c.get("origin_success"):
+            f["origin_success"] += 1
+        if c.get("client_success"):
+            f["client_success"] += 1
+        expected_drop = expected_default_drop(c)
+        if c.get("auto_blocked"):
+            if expected_drop:
+                f["auto_blocked_expected"] += 1
+            else:
+                f["unintended_block"] += 1
+        if family != "vless_reality_vision" and c.get("expected_protocol_present") is None:
+            f["abstentions"] += 1
+    tp = fp = tn = fn = 0
+    for c in cases:
+        if (c.get("family") or "") == "vless_reality_vision":
+            continue
+        expected_drop = expected_default_drop(c)
+        observed_drop = bool((c.get("flow") or {}).get("action") in ("drop", "reject"))
+        if expected_drop and observed_drop:
+            tp += 1
+        elif expected_drop and not observed_drop:
+            fn += 1
+        elif not expected_drop and observed_drop:
+            fp += 1
+        else:
+            tn += 1
+    precision = tp / (tp + fp) if (tp + fp) else None
+    recall = tp / (tp + fn) if (tp + fn) else None
+    f1 = (2 * precision * recall / (precision + recall)) if precision and recall else None
+    return {
+        "families": fam,
+        "binary_default_block": {
+            "tp": tp, "fp": fp, "tn": tn, "fn": fn,
+            "precision": precision, "recall": recall, "f1": f1,
+            "note": "synthetic/real lab sessions only; small sample; not Internet-wide accuracy",
+        },
+    }
+
+
+def normalize_full_extension(fe):
+    if not isinstance(fe, dict):
+        return fe
+    fe = dict(fe)
+    counts = fe.get("counts") or {}
+    targets = fe.get("targets") or {}
+    try:
+        p0_target = int(targets.get("p0_per_family", 100))
+        benign_target = int(targets.get("benign", 3000))
+    except (TypeError, ValueError):
+        p0_target, benign_target = 100, 3000
+    p0_families = ("socks5", "socks4", "http_connect", "http_proxy", "https_proxy", "vless_plaintext", "vless_reality")
+    p0_detail = {fam: int(counts.get(fam, 0) or 0) >= p0_target for fam in p0_families}
+    benign_sessions = sum(int(counts.get(k, 0) or 0) for k in ("baseline_http", "baseline_https", "baseline_dns"))
+    benign_met = benign_sessions >= benign_target
+    targets_met = all(p0_detail.values()) and benign_met
+    fe["targets"] = {"p0_per_family": p0_target, "benign": benign_target}
+    fe["targets_met"] = targets_met
+    fe["targets_met_detail"] = {"p0_per_family": p0_detail, "benign": benign_met, "benign_sessions": benign_sessions}
+    if targets_met:
+        fe["shortfall_note"] = "Requested full-extension target counts met on this host (bounded matrix; not exhaustive or Internet-wide coverage)."
+    else:
+        missing_p0 = [fam for fam, ok in p0_detail.items() if not ok]
+        fe["shortfall_note"] = "Shortfall versus requested targets: p0 missing=%s; benign=%d/%d." % (
+            missing_p0, benign_sessions, benign_target)
+    return fe
+
+
 def run(cmd, timeout=120, check=False, input_text=None):
     p = subprocess.run(cmd, input=input_text, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     if check and p.returncode != 0:
@@ -369,7 +458,8 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
             bh = base_hosts.get(h) or {}
             ch = cand_hosts.get(h) or {}
             if result["baseline_axion_version"] is None and bh.get("axion_version"):
-                result["baseline_axion_version"] = bh.get("axion_version")
+                raw_version = str(bh.get("axion_version"))
+                result["baseline_axion_version"] = raw_version[6:].strip() if raw_version.startswith("axion ") else raw_version
             result["hosts"][h] = {
                 "baseline": {
                     "status": bh.get("status"),
@@ -416,7 +506,7 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                         ent = per.setdefault(scen, {
                             "scenario": scen, "family": fam, "total": 0,
                             "expected_protocol_present": 0, "client_success": 0,
-                            "origin_success": 0, "unintended_block": 0,
+                            "origin_success": 0, "auto_blocked_expected": 0, "unintended_block": 0,
                             "confusion": {"tp": 0, "fp": 0, "tn": 0, "fn": 0},
                         })
                         ent["total"] += 1
@@ -426,11 +516,14 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                             ent["client_success"] += 1
                         if c.get("origin_success"):
                             ent["origin_success"] += 1
+                        expected_drop = expected_default_drop(c)
                         if c.get("auto_blocked"):
-                            ent["unintended_block"] += 1
+                            if expected_drop:
+                                ent["auto_blocked_expected"] += 1
+                            else:
+                                ent["unintended_block"] += 1
                         if fam != "vless_reality_vision":
-                            expected_drop = fam in proxy_families and str(c.get("expected_action", "")).startswith("drop")
-                            observed_drop = bool(c.get("flow") and (c.get("flow") or {}).get("action") in ("drop", "reject"))
+                            observed_drop = bool((c.get("flow") or {}).get("action") in ("drop", "reject"))
                             key = "tp" if expected_drop and observed_drop else "fn" if expected_drop else "fp" if observed_drop else "tn"
                             ent["confusion"][key] += 1
                 return per
@@ -448,9 +541,9 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
             def add_case_stats(bucket, ent):
                 b = bucket.setdefault(ent["family"], {
                     "total": 0, "expected_protocol_present": 0, "client_success": 0,
-                    "origin_success": 0, "unintended_block": 0,
+                    "origin_success": 0, "auto_blocked_expected": 0, "unintended_block": 0,
                 })
-                for key in ("total", "expected_protocol_present", "client_success", "origin_success", "unintended_block"):
+                for key in ("total", "expected_protocol_present", "client_success", "origin_success", "auto_blocked_expected", "unintended_block"):
                     b[key] += ent[key]
 
             for scen in common:
@@ -467,10 +560,10 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                 ent = cper[scen]
                 b = cand_only_fams.setdefault(ent["family"], {
                     "scenarios": 0, "total": 0, "expected_protocol_present": 0,
-                    "client_success": 0, "origin_success": 0, "unintended_block": 0,
+                    "client_success": 0, "origin_success": 0, "auto_blocked_expected": 0, "unintended_block": 0,
                 })
                 b["scenarios"] += 1
-                for key in ("total", "expected_protocol_present", "client_success", "origin_success", "unintended_block"):
+                for key in ("total", "expected_protocol_present", "client_success", "origin_success", "auto_blocked_expected", "unintended_block"):
                     b[key] += ent[key]
             result["candidate_only_families"] = cand_only_fams
             result["notes"].append(
@@ -484,9 +577,9 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                 for fam, stats in (ev.get("families") or {}).items():
                     b = bucket.setdefault(fam, {
                         "total": 0, "expected_protocol_present": 0, "client_success": 0,
-                        "origin_success": 0, "unintended_block": 0,
+                        "origin_success": 0, "auto_blocked_expected": 0, "unintended_block": 0,
                     })
-                    for key in ("total", "expected_protocol_present", "client_success", "origin_success", "unintended_block"):
+                    for key in ("total", "expected_protocol_present", "client_success", "origin_success", "auto_blocked_expected", "unintended_block"):
                         b[key] += int(stats.get(key, 0) or 0)
 
             for h in hosts:
@@ -501,9 +594,10 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                 "Per-host case files were not available for scenario-level intersection; family totals may include differing scenario sets if one run used an expanded harness.")
 
         families = {}
+        empty_family = {"total": 0, "expected_protocol_present": 0, "client_success": 0, "origin_success": 0, "auto_blocked_expected": 0, "unintended_block": 0}
         for fam in sorted(set(agg["baseline"]) | set(agg["candidate"])):
-            b = agg["baseline"].get(fam, {"total": 0, "expected_protocol_present": 0, "client_success": 0, "origin_success": 0, "unintended_block": 0})
-            c = agg["candidate"].get(fam, {"total": 0, "expected_protocol_present": 0, "client_success": 0, "origin_success": 0, "unintended_block": 0})
+            b = agg["baseline"].get(fam, empty_family)
+            c = agg["candidate"].get(fam, empty_family)
             entry = {"baseline": b, "candidate": c,
                      "delta_expected_protocol_present": c["expected_protocol_present"] - b["expected_protocol_present"],
                      "delta_unintended_block": c["unintended_block"] - b["unintended_block"]}
@@ -549,16 +643,21 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
             data = json.loads(path.read_text())
             if summary["candidate_sha256"] is None:
                 summary["candidate_sha256"] = data.get("axion_sha256")
-            ev = data.get("evaluations", {})
+            cases = data.get("cases", [])
+            ev = evaluate_cases(cases) if cases else data.get("evaluations", {})
             summary["hosts"][h] = {
                 "status": data.get("status"),
                 "hostname": data.get("host"),
                 "axion_version": data.get("axion_version"),
                 "axion_sha256": data.get("axion_sha256"),
                 "tool_versions": data.get("tool_versions"),
-                "case_count": len(data.get("cases", [])),
+                "case_count": len(cases),
                 "evaluations": ev,
-                "full_extension": data.get("full_extension"),
+                "full_extension": normalize_full_extension(data.get("full_extension")),
+                "readiness_monitor": data.get("readiness_monitor"),
+                "resources": data.get("resources"),
+                "extra_proxies": data.get("extra_proxies"),
+                "extra_proxies_results": data.get("extra_proxies_results"),
                 "vless_reality_passive": data.get("vless_reality", {}).get("passive", {}),
                 "endpoint_policy": data.get("endpoint_policy", {}),
                 "enforcement": {
@@ -640,15 +739,18 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                     hd.get("cleanup", {}).get("host_routes_unchanged"), hd.get("cleanup", {}).get("host_nft_tables_unchanged")))
                 fe = hd.get("full_extension")
                 if fe:
-                    lines.append("- Bounded full-extension counts: %s (targets: %s; shortfall note: %s)" % (
+                    lines.append("- Full-extension counts: %s (targets: %s; targets_met=%s; note: %s)" % (
                         json.dumps(fe.get("counts", {}), sort_keys=True), json.dumps(fe.get("targets", {}), sort_keys=True),
-                        fe.get("shortfall_note", "")))
+                        fe.get("targets_met"), fe.get("shortfall_note", "")))
                 ev = hd.get("evaluations", {})
                 lines.append("\n### Passive protocol evaluation\n")
-                lines.append("| Family | Sessions | Expected finding present | Client success | Origin success | Unintended block |")
-                lines.append("|---|---:|---:|---:|---:|---:|")
+                lines.append("| Family | Sessions | Expected finding present | Client success | Origin success | Auto-blocked expected | Unintended block |")
+                lines.append("|---|---:|---:|---:|---:|---:|---:|")
                 for fam, stats in sorted((ev.get("families") or {}).items()):
-                    lines.append("| %s | %d | %d | %d | %d | %d |" % (fam, stats.get("total", 0), stats.get("expected_protocol_present", 0), stats.get("client_success", 0), stats.get("origin_success", 0), stats.get("unintended_block", 0)))
+                    lines.append("| %s | %d | %d | %d | %d | %d | %d |" % (
+                        fam, stats.get("total", 0), stats.get("expected_protocol_present", 0),
+                        stats.get("client_success", 0), stats.get("origin_success", 0),
+                        stats.get("auto_blocked_expected", 0), stats.get("unintended_block", 0)))
                 bb = ev.get("binary_default_block", {})
                 lines.append("\nBinary default-block confusion matrix (direct observable proxies vs controls): TP=%s FP=%s TN=%s FN=%s precision=%s recall=%s" % (bb.get("tp"), bb.get("fp"), bb.get("tn"), bb.get("fn"), bb.get("precision"), bb.get("recall")))
                 lines.append("\n### VLESS + REALITY + XTLS Vision — passive\n")
@@ -657,6 +759,31 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                     vp.get("summary", {}).get("total"), vp.get("summary", {}).get("transfers_verified"),
                     vp.get("summary", {}).get("vless_identified"), vp.get("summary", {}).get("abstained")))
                 lines.append("- %s" % vp.get("summary", {}).get("honest_result", ""))
+                ex = hd.get("extra_proxies_results") or {}
+                if ex:
+                    lines.append("\n### Encrypted proxy transports (real transfer; abstain/opaque expectations)\n")
+                    for scen, rec in sorted(ex.items()):
+                        lines.append("- %s: client_success=%s origin_success=%s protocol_findings=%s classification=%s" % (
+                            scen, rec.get("client_success"), rec.get("origin_success"),
+                            ",".join(rec.get("protocol_findings") or []) or "none", rec.get("classification")))
+                res = hd.get("resources") or {}
+                if res:
+                    lines.append("\n### Resource / latency observations\n")
+                    lat = res.get("client_curl_latency_ms") or {}
+                    ext_lat = res.get("full_extension_curl_latency_ms") or {}
+                    lines.append("- curl latency ms (all requests, includes failures/blocks): count=%s mean=%s p50=%s p95=%s p99=%s max=%s" % (
+                        lat.get("count"), lat.get("mean"), lat.get("p50"), lat.get("p95"), lat.get("p99"), lat.get("max")))
+                    if ext_lat:
+                        lines.append("- extension-phase curl latency ms: count=%s mean=%s p50=%s p95=%s p99=%s max=%s" % (
+                            ext_lat.get("count"), ext_lat.get("mean"), ext_lat.get("p50"), ext_lat.get("p95"), ext_lat.get("p99"), ext_lat.get("max")))
+                    samples = res.get("axion_process_samples") or []
+                    if samples:
+                        rss = [s.get("vm_rss_kb") for s in samples if isinstance(s.get("vm_rss_kb"), (int, float))]
+                        hwm = [s.get("vm_hwm_kb") for s in samples if isinstance(s.get("vm_hwm_kb"), (int, float))]
+                        if rss:
+                            lines.append("- Axion process samples: %d; RSS MiB first/last/max=%s/%s/%s; VmHWM max MiB=%s" % (
+                                len(samples), round(rss[0] / 1024, 1), round(rss[-1] / 1024, 1),
+                                round(max(rss) / 1024, 1), round(max(hwm) / 1024, 1) if hwm else "n/a"))
                 lines.append("\n### Known dedicated endpoint policy (separate; no protocol-detection credit)\n")
                 ep = hd.get("endpoint_policy", {})
                 if ep.get("status") == "unsupported_baseline":
@@ -705,6 +832,7 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                     c.get("expected_protocol_present", 0), c.get("total", 0),
                     entry.get("delta_expected_protocol_present", 0),
                     b.get("unintended_block", 0), c.get("unintended_block", 0)))
+            lines.append("\nIntended auto-block decisions on direct-proxy sessions are tracked separately as `auto_blocked_expected` in `summary.json`; `unintended_block` counts only blocks on allow-expected controls/abstentions.")
             bm = (bc.get("confusion") or {}).get("baseline", {})
             cm = (bc.get("confusion") or {}).get("candidate", {})
             lines.append("\nBinary default-block confusion matrix (aggregate both hosts): baseline TP=%s FP=%s TN=%s FN=%s precision=%s recall=%s F1=%s; candidate TP=%s FP=%s TN=%s FN=%s precision=%s recall=%s F1=%s" % (
@@ -735,10 +863,15 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
         if self.suite == "full" and full_hosts:
             for h in full_hosts:
                 fe = summary["hosts"][h]["full_extension"]
-                lines.append("- Host `%s` full-extension counts: %s vs targets %s — bounded shortfall, not full coverage." % (
-                    h, json.dumps(fe.get("counts", {}), sort_keys=True), json.dumps(fe.get("targets", {}), sort_keys=True)))
+                if fe.get("targets_met"):
+                    lines.append("- Host `%s` full-extension targets met: %s (bounded two-VPS matrix; reaching requested counts is not exhaustive or Internet-wide coverage)." % (
+                        h, json.dumps(fe.get("counts", {}), sort_keys=True)))
+                else:
+                    lines.append("- Host `%s` full-extension SHORTFALL: %s vs targets %s - %s" % (
+                        h, json.dumps(fe.get("counts", {}), sort_keys=True),
+                        json.dumps(fe.get("targets", {}), sort_keys=True), fe.get("shortfall_note", "")))
         else:
-            lines.append("- Suite `%s`: no full-extension batch (`full_extension`) was collected; full targets (100 P0/family, 3,000 benign) were not attempted in this suite. Treat as shortfall, not full coverage." % self.suite)
+            lines.append("- Suite `%s`: no full-extension batch (`full_extension`) was collected; requested full targets (100 P0/family, 3,000 benign) were not attempted in this suite. Treat as a coverage gap, not full coverage." % self.suite)
         regs = summary.get("regressions") or []
         lines.append("- Flagged regressions/misses: %d" % len(regs))
         for reg in regs[:25]:

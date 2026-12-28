@@ -2,21 +2,236 @@
   "schema": 1,
   "generated_for": "Axion 2.0 two-VPS isolated lab",
   "observation_point": "Axion passive monitor or inline NFQUEUE gateway on the client-facing veth leg (client -> gateway -> server/proxy -> origin); cross-host peer link status recorded separately.",
+  "topology": {
+    "mode": "isolated on-host network namespaces on each VPS (client -> gateway -> server/origin)",
+    "hosts": ["vps", "oracle"],
+    "cross_host_private_peer_link": {
+      "status": "blocked",
+      "reason": "No pinned WireGuard tools staged and vps->oracle arbitrary UDP was unreachable; oracle has an existing xray service on 443 that must remain untouched.",
+      "next_step": "Stage pinned wireguard-tools/wireguard-go, establish a dedicated peer link, then run cross-host client->gateway->server->origin."
+    }
+  },
   "families": [
-    {"priority": "P0", "family": "SOCKS4", "variants": ["CONNECT IPv4 empty user", "CONNECT IPv4 nonempty user", "SOCKS4a remote hostname", "refusal", "truncated/unterminated control"], "status": "supported", "client_stacks": ["curl 8.x", "gost 3.3.3 client"], "server_stack": "gost 3.3.3 socks4", "observation_point": "gateway client-facing veth", "expected_evidence": "socks4 request finding, stage request, confidence 0.97, auto_action_eligible=true", "disallowed_claim": "no claim that tunnel content was decrypted or hostname resolution succeeded without origin proof", "enforcement": "builtin auto-block in enforce scenario; controls must not block", "address_families": ["IPv4"]},
-    {"priority": "P0", "family": "SOCKS5", "variants": ["no-auth greeting+request", "split flights", "username/password success", "auth failure", "method refusal", "IPv4", "IPv6", "domain proxy-side resolution (SOCKS5h)", "CONNECT", "BIND", "UDP ASSOCIATE datagrams"], "status": "supported", "client_stacks": ["curl 8.x", "sing-box 1.14.11 outbound"], "server_stack": "gost 3.3.3 socks5", "observation_point": "gateway client-facing veth", "expected_evidence": "socks5 greeting/request/reply stages; auto-block only complete request; no credentials retained", "disallowed_claim": "greeting-only or isolated UDP shape is not default-block eligible", "enforcement": "builtin auto-block on complete request; auth failure/method refusal non-blocking", "address_families": ["IPv4", "IPv6", "domain"]},
-    {"priority": "P0", "family": "HTTP forward proxy", "variants": ["absolute-form GET", "POST", "persistent connections", "407 challenge + retry", "refusal", "ordinary origin accepting absolute-form"], "status": "supported", "client_stacks": ["curl 8.x", "sing-box 1.14.11 http outbound"], "server_stack": "gost 3.3.3 http proxy", "observation_point": "gateway client-facing veth", "expected_evidence": "http-forward structural 0.42 low confidence; http1 headers; query stripped", "disallowed_claim": "absolute-form is not proof of proxy; origin can legally receive it", "enforcement": "not auto-blocked", "address_families": ["IPv4"]},
-    {"priority": "P0", "family": "HTTP CONNECT", "variants": ["HTTPS origin through cleartext proxy", "bracketed IPv6 authority", "nonstandard destination port", "2xx success", "407 challenge", "403 refusal", "incomplete headers", "ordinary HTTP comparison"], "status": "supported", "client_stacks": ["curl 8.x"], "server_stack": "gost 3.3.3 http proxy", "observation_point": "gateway client-facing veth", "expected_evidence": "http-connect connect_request/established/auth_required/refused stages; inner TLS where visible", "disallowed_claim": "CONNECT success does not prove inner protocol or transfer", "enforcement": "builtin auto-block on complete CONNECT request; same-port benign HTTP allowed", "address_families": ["IPv4", "IPv6"]},
-    {"priority": "P0", "family": "HTTPS proxy", "variants": ["TLS to proxy + HTTP forwarding", "TLS to proxy + tunneled CONNECT"], "status": "supported", "client_stacks": ["curl 8.x with --proxy https:// --cacert"], "server_stack": "xray 26.3.27 HTTP inbound with TLS", "observation_point": "gateway client-facing veth", "expected_evidence": "outer TLS only; inner CONNECT hidden", "disallowed_claim": "no inner HTTP/CONNECT claims when TLS-to-proxy hides it", "enforcement": "no default block based on TLS alone", "address_families": ["IPv4"]},
-    {"priority": "P0", "family": "VLESS", "variants": ["plaintext reference", "TLS transport", "installer-compatible VLESS+REALITY+XTLS Vision", "paired TLS controls"], "status": "supported", "client_stacks": ["xray 26.3.27", "sing-box 1.14.11"], "server_stack": "xray 26.3.27 with config from pinned installer generator (compatible profile; lab substitutions recorded)", "observation_point": "gateway client-facing veth", "expected_evidence": "plaintext VLESS header deterministic; REALITY outer TLS only with honest abstention/weak reality-suspected heuristic", "disallowed_claim": "encrypted VLESS/REALITY inner protocol is unknown; endpoint policy earns no protocol-detection credit", "enforcement": "known dedicated endpoint policy deny/rollback; passive default never blocks TLS", "address_families": ["IPv4"]},
-    {"priority": "P0", "family": "Baseline controls", "variants": ["direct HTTP/1.1", "HTTPS/TLS 1.2/1.3", "normal TLS to same SNI/port as REALITY target", "DNS", "curl", "large download", "HTTP/2", "streaming/idle"], "status": "supported", "client_stacks": ["curl 8.x", "openssl s_client", "python3"], "server_stack": "caddy 2.11.9 with lab CA + python origin + system DNS responder", "observation_point": "gateway client-facing veth", "expected_evidence": "tls/http1/dns findings; no proxy auto-block; zero default drops", "disallowed_claim": "browser families (Chromium/Firefox) blocked/unavailable on minimal VPS without browser binaries", "enforcement": "zero unintended default drops", "address_families": ["IPv4"]},
-    {"priority": "P1", "family": "WireGuard", "variants": ["stock client/server", "keepalive/reconnect", "Axion managed ingress"], "status": "blocked", "reason": "No wg tool/wireguard-go pinned binary staged in smoke lab; Axion managed-ingress unit tests cover config/rollback but no real peer transfer yet", "next_step": "Stage pinned wireguard-tools/wireguard-go and run isolated UDP handshake/data transfer; verify operator tunnel not blocked"},
-    {"priority": "P1", "family": "OpenVPN", "variants": ["UDP/TCP TLS control", "reconnect", "same-port controls"], "status": "blocked", "reason": "OpenVPN server/client binaries not staged and apt changes avoided on shared hosts", "next_step": "Stage static/lab OpenVPN binaries and certificates in isolated namespaces"},
-    {"priority": "P1", "family": "IPsec/IKEv2", "variants": ["IKE_SA_INIT", "NAT-T", "ESP"], "status": "unsupported", "reason": "Parser/fixture structural recognition exists; no real strongSwan/racoon peer deployed in smoke lab", "next_step": "Stage strongSwan in isolated netns and verify negotiation vs established data path"},
-    {"priority": "P1", "family": "Shadowsocks/Trojan/VMess", "variants": ["SS", "Trojan TLS", "VMess WS/gRPC"], "status": "blocked", "reason": "Xray/sing-box can host these but session matrix not yet expanded in this checkpoint", "next_step": "Add pinned xray/sing-box configs with plaintext references and encrypted variants"},
-    {"priority": "P1", "family": "SSH", "variants": ["interactive shell/file transfer/forwarding"], "status": "supported", "reason": "Uses existing host sshd only via loopback? Not enabled in isolated netns to avoid touching host sshd; fixture/parser tests only in smoke suite", "next_step": "Stage sshd in isolated server namespace for real SSH banner/session tests"},
-    {"priority": "P1", "family": "Modern web", "variants": ["HTTP/2", "WebSocket", "gRPC", "QUIC v1/v2", "DoT/DoH", "ECH"], "status": "blocked", "reason": "HTTP/2/TLS via Caddy/curl exercised; WebSocket/gRPC/QUIC/ECH real peers not all staged in this cycle", "next_step": "Stage pinned HTTP/3, WebSocket, gRPC, DoT/ECH servers and clients"},
-    {"priority": "P2", "family": "QUIC proxies/VPNs", "variants": ["Hysteria2", "TUIC", "MASQUE"], "status": "unsupported", "reason": "Not implemented/staged; would require pinned lab implementations and UDP isolation", "next_step": "Add Hysteria2/TUIC/MASQUE to scenario manifest with real peers"},
-    {"priority": "P2", "family": "Additional VPNs/privacy tools", "variants": ["OpenConnect", "SSTP", "L2TP/IPsec", "SoftEther", "mesh", "Tor"], "status": "unsupported", "reason": "Requires additional binaries/accounts/hardware; no claims made", "next_step": "Stage pins in isolated lab; document credential/hardware gaps"}
+    {
+      "priority": "P0",
+      "family": "SOCKS4",
+      "variants": [
+        "CONNECT IPv4 empty user",
+        "CONNECT IPv4 nonempty user",
+        "SOCKS4a remote hostname",
+        "refusal",
+        "truncated/unterminated userid control"
+      ],
+      "status": "supported",
+      "client_stacks": ["curl 8.x", "gost 3.3.3 client", "python3 raw socket"],
+      "server_stack": "gost 3.3.3 socks4",
+      "observation_point": "gateway client-facing veth",
+      "expected_evidence": "socks4 request finding, stage request/established/refused, confidence 0.97, auto_action_eligible=true only for a complete request; userid is not retained",
+      "disallowed_claim": "no claim that tunnel content was decrypted or hostname resolution succeeded without origin proof",
+      "enforcement": "builtin auto-block in enforce scenario; controls/refusals/incomplete handshakes must not block",
+      "address_families": ["IPv4"]
+    },
+    {
+      "priority": "P0",
+      "family": "SOCKS5",
+      "variants": [
+        "no-auth greeting+request",
+        "split flights",
+        "username/password success",
+        "auth failure",
+        "method refusal",
+        "IPv4",
+        "IPv6 target (::1)",
+        "domain proxy-side resolution (SOCKS5h)",
+        "CONNECT",
+        "BIND refusals (gost and xray; no pinned server implements BIND data path)",
+        "UDP ASSOCIATE control + real datagrams via xray socks inbound and UDP echo origin"
+      ],
+      "status": "supported",
+      "client_stacks": ["curl 8.x", "sing-box 1.14.11 outbound", "python3 raw socket"],
+      "server_stack": "gost 3.3.3 socks5 + xray 26.3.27 socks inbound (udp)",
+      "observation_point": "gateway client-facing veth",
+      "expected_evidence": "socks5 greeting/request/reply stages and socks5-udp datagram shape; auto-block only complete request; no credentials retained; BIND data path is not claimed",
+      "disallowed_claim": "greeting-only, method refusal, truncated frames or isolated UDP shape are not default-block eligible; BIND refusals do not prove BIND data transfer",
+      "enforcement": "builtin auto-block on complete request; auth failure/method refusal/incomplete non-blocking",
+      "address_families": ["IPv4", "IPv6", "domain"]
+    },
+    {
+      "priority": "P0",
+      "family": "HTTP forward proxy",
+      "variants": [
+        "absolute-form GET",
+        "absolute-form POST",
+        "persistent two-request connection",
+        "407 auth challenge + authenticated retry (credentials redacted)",
+        "closed-upstream refusal",
+        "ordinary origin accepting absolute-form"
+      ],
+      "status": "supported",
+      "client_stacks": ["curl 8.x", "sing-box 1.14.11 http outbound"],
+      "server_stack": "gost 3.3.3 http proxy",
+      "observation_point": "gateway client-facing veth",
+      "expected_evidence": "http-forward structural 0.42 low confidence; http1 headers; query and proxy credentials stripped",
+      "disallowed_claim": "absolute-form is not proof of proxy; origin can legally receive it",
+      "enforcement": "not auto-blocked",
+      "address_families": ["IPv4"]
+    },
+    {
+      "priority": "P0",
+      "family": "HTTP CONNECT",
+      "variants": [
+        "HTTPS origin through cleartext proxy",
+        "bracketed IPv6 authority",
+        "nonstandard destination port",
+        "2xx success",
+        "407 auth challenge",
+        "refusal (403/5xx closed port)",
+        "incomplete header block control",
+        "ordinary HTTP comparison"
+      ],
+      "status": "supported",
+      "client_stacks": ["curl 8.x", "python3 raw socket"],
+      "server_stack": "gost 3.3.3 http proxy (+ auth proxy)",
+      "observation_point": "gateway client-facing veth",
+      "expected_evidence": "http-connect connect_request/established/auth_required/refused stages; complete request eligible; incomplete headers never eligible; inner TLS where visible",
+      "disallowed_claim": "CONNECT success does not prove inner protocol or transfer; incomplete/truncated header blocks are not eligible",
+      "enforcement": "builtin auto-block on complete CONNECT request; same-port benign HTTP allowed",
+      "address_families": ["IPv4", "IPv6"]
+    },
+    {
+      "priority": "P0",
+      "family": "HTTPS proxy",
+      "variants": ["TLS to proxy + HTTP forwarding", "TLS to proxy + tunneled CONNECT"],
+      "status": "supported",
+      "client_stacks": ["curl 8.x with --proxy https:// --cacert"],
+      "server_stack": "xray 26.3.27 HTTP inbound with TLS",
+      "observation_point": "gateway client-facing veth",
+      "expected_evidence": "outer TLS only; inner CONNECT hidden",
+      "disallowed_claim": "no inner HTTP/CONNECT claims when TLS-to-proxy hides it",
+      "enforcement": "no default block based on TLS alone",
+      "address_families": ["IPv4"]
+    },
+    {
+      "priority": "P0",
+      "family": "VLESS",
+      "variants": [
+        "plaintext reference",
+        "VLESS over TLS transport (outer TLS only; abstain on inner)",
+        "installer-compatible VLESS+REALITY+XTLS Vision via xray and sing-box",
+        "alternate REALITY lab scenario",
+        "paired TLS controls"
+      ],
+      "status": "supported",
+      "client_stacks": ["xray 26.3.27", "sing-box 1.14.11"],
+      "server_stack": "xray 26.3.27 with config from pinned installer generator (lab substitutions recorded)",
+      "observation_point": "gateway client-facing veth",
+      "expected_evidence": "plaintext VLESS header deterministic; encrypted REALITY/VLESS-TLS outer TLS only with honest abstention/weak reality-suspected heuristic where applicable",
+      "disallowed_claim": "encrypted VLESS/REALITY inner protocol is unknown; endpoint policy earns no protocol-detection credit",
+      "enforcement": "known dedicated endpoint policy deny/rollback; passive default never blocks TLS/encrypted proxies",
+      "address_families": ["IPv4"]
+    },
+    {
+      "priority": "P0",
+      "family": "Baseline controls",
+      "variants": [
+        "direct HTTP/1.1",
+        "HTTPS/TLS 1.3",
+        "HTTPS/TLS 1.2",
+        "normal TLS to same SNI/port as REALITY target",
+        "DNS",
+        "curl",
+        "large download",
+        "HTTP/2",
+        "streaming/idle"
+      ],
+      "status": "supported",
+      "client_stacks": ["curl 8.x", "openssl s_client", "python3"],
+      "server_stack": "caddy 2.11.9 with lab CA + python origin + system DNS responder",
+      "observation_point": "gateway client-facing veth",
+      "expected_evidence": "tls/http1/dns findings; no proxy auto-block; zero default drops",
+      "disallowed_claim": "browser families (Chromium/Firefox) blocked/unavailable on minimal VPS without browser binaries",
+      "enforcement": "zero unintended default drops",
+      "address_families": ["IPv4"]
+    },
+    {
+      "priority": "P1",
+      "family": "Trojan / Shadowsocks (encrypted proxies)",
+      "variants": [
+        "Trojan over TLS (real xray transfer, abstain on inner)",
+        "Shadowsocks AEAD TCP (real xray transfer, opaque encrypted TCP)"
+      ],
+      "status": "supported-encrypted-abstain",
+      "client_stacks": ["xray 26.3.27 local SOCKS client"],
+      "server_stack": "xray 26.3.27 server inbound with lab CA",
+      "observation_point": "gateway client-facing veth",
+      "expected_evidence": "outer TLS metadata for Trojan; no inner Trojan claim behind TLS; Shadowsocks AEAD stays opaque. Weak non-blocking heuristics (reality-suspected on TLS, high-entropy vmess-suspected on opaque TCP) may appear and must never auto-block",
+      "disallowed_claim": "encrypted payloads are not decrypted; no inner Trojan/Shadowsocks claim and no default block",
+      "enforcement": "never auto-block encrypted proxy guesses; transfer verification is client/origin evidence only",
+      "address_families": ["IPv4"]
+    },
+    {
+      "priority": "P1",
+      "family": "WireGuard",
+      "variants": ["stock client/server", "keepalive/reconnect", "Axion managed ingress"],
+      "status": "blocked",
+      "reason": "No wg tool/wireguard-go pinned binary staged in smoke lab; Axion managed-ingress unit tests cover config/rollback but no real peer transfer yet",
+      "next_step": "Stage pinned wireguard-tools/wireguard-go and run isolated UDP handshake/data transfer; verify operator tunnel not blocked"
+    },
+    {
+      "priority": "P1",
+      "family": "OpenVPN",
+      "variants": ["UDP/TCP TLS control", "reconnect", "same-port controls"],
+      "status": "blocked",
+      "reason": "OpenVPN server/client binaries not staged and apt changes avoided on shared hosts",
+      "next_step": "Stage static/lab OpenVPN binaries and certificates in isolated namespaces"
+    },
+    {
+      "priority": "P1",
+      "family": "IPsec/IKEv2",
+      "variants": ["IKE_SA_INIT", "NAT-T", "ESP"],
+      "status": "unsupported",
+      "reason": "Parser/fixture structural recognition exists; no real strongSwan/racoon peer deployed in smoke lab",
+      "next_step": "Stage strongSwan in isolated netns and verify negotiation vs established data path"
+    },
+    {
+      "priority": "P1",
+      "family": "VMess",
+      "variants": ["VMess WS/TCP/gRPC", "AEAD header reference"],
+      "status": "blocked",
+      "reason": "No real VMess peer/config staged in current bench; parser/fixture coverage only",
+      "next_step": "Add pinned xray VMess inbound/outbound in isolated namespaces with plaintext/encrypted transport controls"
+    },
+    {
+      "priority": "P1",
+      "family": "SSH",
+      "variants": ["interactive shell/file transfer/forwarding"],
+      "status": "blocked",
+      "reason": "Uses existing host sshd only via loopback? Not enabled in isolated netns to avoid touching host sshd; fixture/parser tests only in smoke suite",
+      "next_step": "Stage sshd in isolated server namespace for real SSH banner/session tests"
+    },
+    {
+      "priority": "P1",
+      "family": "Modern web",
+      "variants": ["HTTP/2", "WebSocket", "gRPC", "QUIC v1/v2", "DoT/DoH", "ECH"],
+      "status": "partial",
+      "reason": "HTTP/2 and TLS 1.2/1.3 via Caddy/curl exercised; WebSocket/gRPC/QUIC/ECH real peers not all staged in this cycle",
+      "next_step": "Stage pinned HTTP/3, WebSocket, gRPC, DoT/ECH servers and clients"
+    },
+    {
+      "priority": "P2",
+      "family": "QUIC proxies/VPNs",
+      "variants": ["Hysteria2", "TUIC", "MASQUE"],
+      "status": "unsupported",
+      "reason": "Not implemented/staged; would require pinned lab implementations and UDP isolation",
+      "next_step": "Add Hysteria2/TUIC/MASQUE to scenario manifest with real peers"
+    },
+    {
+      "priority": "P2",
+      "family": "Additional VPNs/privacy tools",
+      "variants": ["OpenConnect", "SSTP", "L2TP/IPsec", "SoftEther", "mesh", "Tor"],
+      "status": "unsupported",
+      "reason": "Requires additional binaries/accounts/hardware; no claims made",
+      "next_step": "Stage pins in isolated lab; document credential/hardware gaps"
+    }
   ]
 }

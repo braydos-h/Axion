@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": "2.0.0",
+  "arch": "x86_64",
+  "file": "axion-v2.0.0-linux-x86_64.tar.gz",
+  "size": 5319162,
+  "sha256": "6d9b1272b662b55e11ab2e3f00507c6bfca941b42815342f99fa6e4781ef6171",
+  "git_commit": "7efafc69b97eadc9ff3bba287df37a5b69d25f27",
+  "created_utc": "2026-12-28T15:37:18Z",
+  "artifacts": [
+    {
+      "arch": "aarch64",
+      "file": "axion-v2.0.0-linux-aarch64.tar.gz",
+      "size": 5025180,
+      "sha256": "943fe39d23968793c9b8e0cc850a400f3368a3078861a100eba0e071d2283797"
+    }
+  ]
+}

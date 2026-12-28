@@ -19,15 +19,21 @@ sudo bash ./install.sh
 `install.sh` alone resolves the pinned release `v2.0.0` and
 `linux-x86_64`/`linux-aarch64`, downloads
 `axion-v<version>-linux-<arch>.tar.gz`, `manifest.json`, `manifest.json.sig`
-and `SHA256SUMS`, verifies the Ed25519 signature with the embedded release key
-(also in `packaging/release-key.pub`), checks version, architecture, filename,
-size and SHA-256 before extracting, validates archive members and the ELF
-binary, then installs. The default first run is **Quick Monitor**: a real
-`mode = "monitor"` configuration on loopback `127.0.0.1:8787`, a generated
-management token in `/etc/axion/axion.toml` (0640 root:axion) and a root-only
-copy at `/etc/axion/axion.token` (0600), blocking off, no nftables/NFQUEUE
-rules and no OS package changes. `--profile api-only` keeps the browser setup
-path (`setup_wizard = true`, `backend = "none"`).
+and `SHA256SUMS`, verifies the Ed25519 signature of the manifest over the
+archive records with the embedded release key (also in
+`packaging/release-key.pub`), checks version, architecture, filename, size and
+SHA-256 before extracting, validates archive members and the ELF binary, then
+installs. The manifest covers the release **archives**; the bootstrap
+`install.sh` digest is published in the same co-hosted `SHA256SUMS`, which is
+integrity/transport only and not an independent release identity. Fetch
+`install.sh` over a trusted channel (or independently verify its digest) and
+verify the signed manifest for the archive. The default first run is
+**Quick Monitor**: a real `mode = "monitor"` configuration on loopback
+`127.0.0.1:8787`, a generated management token in `/etc/axion/axion.toml`
+(0640 root:axion) and a root-only copy at `/etc/axion/axion.token` (0600),
+blocking off, no nftables/NFQUEUE rules and no OS package changes.
+`--profile api-only` keeps the browser setup path (`setup_wizard = true`,
+`backend = "none"`).
 
 ### Offline candidate and archive testing
 
@@ -57,9 +63,13 @@ gh release download v2.0.0 --pattern 'install.sh' --pattern 'SHA256SUMS'
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-A checksum hosted beside the archive only checks integrity/transport. The
-signed manifest establishes release identity for archives; verify it with the
-public key in the repository (or embedded in `install.sh`):
+The checksum file is co-hosted beside the assets, so it detects corruption or
+partial downloads but does not establish independent release identity. In
+particular the bootstrap `install.sh` is not covered by the signed manifest
+(which signs the archive records): fetch it over a trusted channel or verify
+its digest against an independently obtained value. The signed manifest
+establishes release identity for archives; verify it with the public key in the
+repository (or embedded in `install.sh`):
 
 ```bash
 openssl pkeyutl -verify -pubin -inkey packaging/release-key.pub -rawin \
@@ -139,6 +149,11 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
   with `openssl pkey -pubout` and requires it to match
   `packaging/release-key.pub` byte-for-byte before signing. The same base64
   public key is embedded in `install.sh`; change all three together.
+- The staged signing key exists only while the workflow signs: the publish
+  script deletes it immediately after signing (with an `EXIT` trap as backup),
+  and a separate `if: always()` workflow step removes the staged signing
+  directory even on failure. Do not document or rely on the key remaining on
+  the runner for later steps.
 - The installer trusts only `--release-key FILE` or its embedded key; it never
   trusts a key file merely sitting beside an untrusted manifest.
 - Rotation: generate a new Ed25519 key pair offline
@@ -162,7 +177,9 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
 3. **Local verification:**
 
    ```bash
-   bash -n install.sh scripts/release-manifest.sh scripts/test-installer.sh
+   bash -n install.sh
+   shellcheck install.sh
+   for file in scripts/*.sh; do bash -n "$file"; shellcheck "$file"; done
    bash scripts/test-installer.sh
    cargo fmt --all -- --check
    cargo clippy --all-targets --locked -- -D warnings
@@ -175,6 +192,12 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
    bash scripts/smoke-test.sh target/release/axion
    target/release/axion --version
    target/release/axion doctor --json
+   # Browser E2E for the embedded console (requires Playwright Chromium):
+   bash scripts/console-e2e.sh target/release/axion
+   # Validate every example config with the candidate binary (Linux/WSL):
+   for cfg in config/*.toml; do
+     target/release/axion --config "$cfg" config check || exit 1
+   done
    ```
 
 4. **Tag and push:**
@@ -186,7 +209,10 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
 
 5. **Watch the Release workflow** (`.github/workflows/release.yml`):
    - `verify-tag` checks `vX.Y.Z` format and that `Cargo.toml` matches.
-   - `checks` runs `.github/workflows/rust.yml`.
+   - `checks` runs `.github/workflows/rust.yml`, including shellcheck over
+     `install.sh` and `scripts/*.sh`, the embedded-console browser E2E
+     (`scripts/console-e2e.sh` after Playwright Chromium install) and the
+     privileged job with `AXION_REQUIRE_PRIVILEGED_TESTS=1`.
    - `binaries` calls `.github/workflows/build.yml`: the `installer` job runs
      `bash -n`, `scripts/test-installer.sh` and the empty-directory standalone
      check and uploads `install.sh` as artifact `axion-install-sh`; the matrix
@@ -197,12 +223,14 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
    - `publish` downloads `axion-*` artifacts, writes `SHA256SUMS` for both
      archives and `install.sh`, smoke-tests the x86_64 archive, checks the
      aarch64 ELF metadata, stages/validates the signing secret, creates and
-     signs `manifest.json`, verifies both archives against key+manifest, runs
-     the standalone installer offline against the release archive in a temp
-     `--destdir` and compares hashes, verifies the log contains no token, checks
-     the staged config/unit, then creates the draft release with assets
-     `install.sh`, both archives, `manifest.json`, `manifest.json.sig` and
-     `SHA256SUMS`; it diffs asset names and only then publishes.
+     signs `manifest.json`, immediately deletes the staged signing key (with
+     trap cleanup and an always-cleanup workflow step), verifies both archives
+     against key+manifest, runs the standalone installer offline against the
+     release archive in a temp `--destdir` and compares hashes, verifies the log
+     contains no token, checks the staged config/unit, then creates the draft
+     release with assets `install.sh`, both archives, `manifest.json`,
+     `manifest.json.sig` and `SHA256SUMS`; it diffs asset names and only then
+     publishes.
 6. **Post-release verification:**
 
    ```bash
@@ -244,7 +272,7 @@ Keep this in sync with `install.sh --help`:
 | `--no-systemd`, `--no-enable`, `--start`, `--no-start` | Unit/service lifecycle controls |
 | `--update`, `--repair`, `--rollback` | Update/reinstall, repair permissions/token/unit, restore known-good snapshot |
 | `--status`, `--diagnostics` | Read-only status card and redacted diagnostics |
-| `--uninstall [--purge]` | Remove binary/unit/man (keeps config/state); purge removes config/state/user with confirmation or `--yes` |
+| `--uninstall [--purge]` | Remove binary/unit/man (keeps config/state/snapshots); purge removes config/state/installer snapshots/user with confirmation or `--yes` |
 
 `AXION_VERSION` pins the target release like `--version VERSION`, `DESTDIR` and
 `PREFIX` mirror the flags, and `NO_COLOR` disables ANSI colors.
@@ -276,9 +304,12 @@ Keep this in sync with `install.sh --help`:
 If a release is defective, prefer publishing a patch release over rewriting
 published tags. On a host, `sudo bash ./install.sh --rollback` restores the
 latest known-good installer snapshot (binary, config, unit, man page, state)
-from `/var/lib/axion/install-backups/` and restarts the service; snapshots taken
-before an upgrade and confirmed-good are marked `KNOWN_GOOD` and referenced by
-`latest-known-good`. Failed upgrade health checks auto-rollback. Because
-installer-managed files are replaced atomically, local unit changes should use
-systemd drop-ins (`systemctl edit axion`); the previous unit is also preserved
-in the backup directory. Document upgrade and rollback notes in `CHANGELOG.md`.
+from root-only `/var/lib/axion-install-backups/` (`0700 root:root`, validated
+non-symlink, outside the service-writable state directory) and restarts the
+service; snapshots taken before an upgrade and confirmed-good are marked
+`KNOWN_GOOD` and referenced by `latest-known-good`. Symlinked backup roots or
+symlink entries inside snapshots are refused, including staged rollback.
+Failed upgrade health checks auto-rollback. Because installer-managed files are
+replaced atomically, local unit changes should use systemd drop-ins
+(`systemctl edit axion`); the previous unit is also preserved in the backup
+directory. Document upgrade and rollback notes in `CHANGELOG.md`.

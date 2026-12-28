@@ -77,7 +77,7 @@ const KNOWN_SUMMARIES: Record<string, string> = {
   'v1.2.0':
     'Unified Network Intelligence: optional read-only Pi-hole v6 DNS integration, DNS-to-flow correlation and a new console Integrations screen.',
   'v2.0.0':
-    'Prepared 2.0.0 release: one-file verified installer, Quick Monitor and honest readiness, structured findings, finding-scoped rules, endpoint policies and a real-traffic lab.'
+    'Prepared 2.0.0 release: hardened one-file verified installer, Quick Monitor, honest readiness with derived small-VPS guidance, structured findings, time-limited rules, endpoint policies, browser console E2E and a real-traffic lab.'
 };
 
 export function isValidTag(value: string): boolean {

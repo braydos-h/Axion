@@ -24,6 +24,7 @@ __pycache__/
 # Lab tooling artifacts and run output (sanitized summaries go to lab/reports/)
 /lab/artifacts/
 /lab/runs/
+/lab/reports/*/cases.jsonl
 /site/node_modules/
 /site/.svelte-kit/
 /site/build/

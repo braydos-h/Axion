@@ -61,10 +61,13 @@ sha256sum --check --ignore-missing SHA256SUMS
 sudo bash ./install.sh
 ```
 
-`SHA256SUMS` covers integrity only. The signed manifest establishes release
-identity; the installer checks it with the embedded key (also in
-`packaging/release-key.pub`), or you can verify it separately before or after
-download:
+`SHA256SUMS` covers integrity/transport only and is co-hosted with the release
+assets. It includes the `install.sh` digest, but a bootstrap fetched beside a
+tampered checksum file cannot authenticate itself: fetch `install.sh` over a
+trusted channel (or independently verify its digest). The signed manifest
+covers the release **archives** and establishes release identity; the installer
+checks it with the embedded key (also in `packaging/release-key.pub`), or you
+can verify it separately before or after download:
 
 ```bash
 openssl pkeyutl -verify -pubin -inkey packaging/release-key.pub -rawin \
@@ -107,7 +110,8 @@ it does not silently inspect traffic before consent.
 - Writes a real passive monitor configuration to `/etc/axion/axion.toml`
   (`0640 root:axion`) with `general.mode = "monitor"`, `dry_run = false`,
   `capture.backend = "auto"`, the selected interface, and a generated 256-bit
-  management token. Blocking is off.
+  management token (configuration validation requires tokens of at least 12
+  characters). Blocking is off.
 - Stores the token only in `/etc/axion/axion.toml` and a root-only operator
   copy at `/etc/axion/axion.token` (`0600 root:root`). It is never printed,
   logged, placed in URLs or passed on command lines. Read it with
@@ -137,7 +141,13 @@ it does not silently inspect traffic before consent.
   `capture.backend = "none"`), starts loopback-only and hands off to the
   console wizard. The Quick Monitor path fixes the earlier
   `backend = "none"` wizard bug; intentional `backend = "none"` configs are
-  never silently replaced.
+  never silently replaced. Tokenless setup apply accepts only a direct loopback
+  connection: loopback TCP peer, explicit loopback `Host` header (`localhost`,
+  `127.0.0.0/8`, `::1`) and no reverse-proxy forwarding headers
+  (`Forwarded`/`X-Forwarded-*`/`X-Real-IP`/etc.); a local reverse proxy with an
+  external Host or forwarding headers is rejected. If starting the selected
+  data path fails, the previous configuration is restored before the error is
+  returned.
 
 Lifecycle and rescue:
 
@@ -148,17 +158,27 @@ sudo bash ./install.sh --update          # update/reinstall pinned release, keep
 sudo bash ./install.sh --repair          # repair permissions, token copy and unit
 sudo bash ./install.sh --rollback        # restore latest known-good snapshot
 sudo bash ./install.sh --uninstall       # remove binary/unit/man, keep config/state
-sudo bash ./install.sh --uninstall --purge --yes   # also remove config/state/user (backup first)
+sudo bash ./install.sh --uninstall --purge --yes   # also remove config/state/installer snapshots/user (backup first)
 ```
 
 Before swapping, the installer backs up the previous binary, config, token
-copy, unit, man page, state and version to
-`/var/lib/axion/install-backups/<timestamp>/` (root-only). Healthy snapshots
-are marked `KNOWN_GOOD`; failed health checks or interrupted upgrades restore
-the snapshot and restart the previous service. `--rollback` restores the latest
-known-good snapshot. `--uninstall` keeps config and state unless `--purge` is
-explicitly confirmed (interactive `purge` or `--yes`); purge first writes a
-root-only `0600` backup archive under `/root/`.
+copy, unit, man page, state and version to root-only
+`/var/lib/axion-install-backups/<timestamp>/` (`0700 root:root`, verified
+non-symlink/root-owned/not group- or world-writable, outside the
+service-writable state directory). Snapshot directories are validated and
+symlinked entries or a symlinked backup root are refused (including staged
+backup/rollback); the installed binary is always mode `0755 root:root` (never
+inherits setuid/setgid/sticky or group/world write bits), and root-owned files
+stage in root-owned parent filesystems. Healthy snapshots are marked
+`KNOWN_GOOD`; failed health checks or interrupted upgrades restore the snapshot
+and restart the previous service (fresh-install failures also remove newly
+created config/state directories and the newly added `axion` user/group).
+`--rollback` restores the latest known-good snapshot. `--uninstall` keeps
+config, state and installer snapshots unless `--purge` is explicitly confirmed
+(interactive `purge` or `--yes`); purge first writes a root-only `0600` backup
+archive under `/root/` containing config/state/installer snapshots and
+aborts/fails if that archive cannot be created, then removes those paths plus
+the user/group.
 
 Full flag reference, verification and release workflow:
 [docs/RELEASING.md](docs/RELEASING.md) and
@@ -200,7 +220,8 @@ sudo axion --config /etc/axion/axion.toml start
 # http://127.0.0.1:8787/ by default. `axion status` and `axion readiness` query it.
 
 # Preview/apply Axion-owned nftables NFQUEUE rules (all forwarded TCP/UDP by default,
-# management ports and loopback bypassed, fail-open with `bypass`, exact rollback):
+# destination management ports and loopback bypassed, fail-open with `bypass`,
+# exact rollback; root-only state defaults to /var/lib/axion-nft):
 sudo ./scripts/install-nfqueue.sh --preview
 sudo ./scripts/install-nfqueue.sh --apply --mode fail-open --queue 0 --arm-timeout 120
 # confirm from a working management session before the timeout to cancel rollback:
@@ -214,9 +235,13 @@ Capture & Enforcement ladder (monitor -> dry run -> enforce behind
 confirmation; emergency disarm returns to monitor + dry-run). Passive capture
 never blocks traffic, even if rules return DROP. Inline enforcement requires
 attached NFQUEUE rules and `CAP_NET_ADMIN`. The helper only owns its named
-`inet axion*` table, validates atomic changes, snapshots the previous state and
-refuses to overwrite unrelated rules; `--arm-timeout` starts a detached
-watchdog that rolls back automatically unless confirmed. Read
+`inet axion*` table, validates atomic changes, snapshots the previous state,
+refuses to overwrite unrelated or modified tables (empty owner hash rejected)
+and checks root-only non-symlink state/snapshots; `--arm-timeout` starts a
+detached watchdog that rolls back automatically unless confirmed, and
+`--status` never prints the confirmation token. Engine management-port bypass
+is flow-direction aware (server/destination TCP port only), and fail-closed
+mode drops parser-malformed/unsupported L3 payloads. Read
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) before enforcing on a remote host.
 
 ### CLI at a glance
@@ -249,15 +274,24 @@ See [.env.example](.env.example).
 ## Highlights
 
 - **One-file, verified installer and Quick Monitor** - pinned release
-  resolution, Ed25519 signed-manifest verification, standalone/offline
-  candidate installs, exact ownership/modes, status/update/repair/rollback/
-  diagnostics/uninstall and automatic rollback after failed health checks.
+  resolution, Ed25519 signed-manifest verification of archives, standalone/
+  offline candidate installs, exact ownership/modes, root-only
+  `/var/lib/axion-install-backups` snapshots with symlink/ownership checks,
+  setuid-stripped binary, status/update/repair/rollback/diagnostics/uninstall
+  and automatic rollback after failed health checks. Bootstrap `install.sh`
+  digests are co-hosted in `SHA256SUMS` (fetch over a trusted channel; signed
+  manifest covers archives).
 - **Honest readiness and visibility** - `GET /api/v1/readiness`,
   `POST /api/v1/readiness/test`, `axion readiness`, configured vs effective vs
   restart-pending mode, observed scope, last packet/counters, gateway and
   WireGuard warnings, and a harmless UDP visibility probe. Quick Monitor and
   the dashboard show whether packets actually reach the engine instead of
-  treating a live HTTP endpoint as proof.
+  treating a live HTTP endpoint as proof. Readiness/diagnostics add
+  `host_memory` and an advisory `small_vps_profile` derived from
+  `/proc/meminfo` (recommended vs configured limits, 64 KiB reassembly, 16 KiB
+  flow working-set estimate, worst-case bound, `memory_budget_exceeded`),
+  warning when configured worst-case exceeds available memory without writing
+  config.
 - **Structured, finding-scoped evidence** - every finding carries a stable
   protocol ID from the shared registry, family, category, observed layer,
   direction, handshake stage, evidence strength, per-finding confidence/score,
@@ -265,31 +299,45 @@ See [.env.example](.env.example).
   evidence. Findings flow through flows, events, webhooks, Decision Trace,
   simulation and APIs. Rule matching requires the same finding to satisfy
   protocol/category/confidence selectors; legacy rules without selectors keep
-  documented flow-level semantics.
-- **Safe automatic policy** - built-in auto-block requires positive,
-  `auto_action_eligible` direct proxy evidence from a single finding; weak,
-  correlated or aggregated findings cannot borrow confidence. A threshold of
-  `0` with no eligible evidence does not trigger a block.
+  documented flow-level semantics. Incomplete/truncated HTTP CONNECT header
+  blocks never become auto-action eligible.
+- **Safe automatic policy and time-limited rules** - built-in auto-block
+  requires positive, `auto_action_eligible` direct proxy evidence from a single
+  finding; weak, correlated or aggregated findings cannot borrow confidence. A
+  threshold of `0` with no eligible evidence does not trigger a block. Rules
+  support optional `expires_ms` (Unix ms): expired rules are skipped and
+  Decision Trace records "rule expired", making temporary ALLOW exceptions
+  possible. Expiry is passive; one-click rollback remains deleting an endpoint
+  policy or restoring a config backup.
 - **Endpoint policies** - explicit, time-bound deny of enrolled destinations
   (`[[endpoint_policies]]`, `/api/v1/endpoint-policies`), with scope/source/
   owner/expiry/reason, Decision Trace provenance (`endpoint:<id>`,
   `endpoint_policy`), audited enrollment/rollback and no protocol-detection
   credit. Explicit allow rules keep precedence when `allow_overrides` is on.
-- **Bounded incremental classification** - short/split second flights,
-  one-byte terminators, SOCKS4/4a/5 validation, HTTP/1 framing and CONNECT
-  stages, TLS record pairing and offered vs negotiated versions, QUIC Initial
-  metadata, bounded 16-datagram UDP windows, structural VPN recognizers
-  (WireGuard, OpenVPN, IKEv2/NAT-T, DTLS, SSH, ESP) and capture-timestamp replay
-  with deterministic handling of missing/backwards/identical timestamps.
+- **Bounded classification and capture** - reanalysis capped at 64 KiB per
+  direction with bounded runs for incomplete/short handshakes; SOCKS4/4a/5
+  validation; HTTP/1 framing and CONNECT stages; TLS record pairing and
+  offered vs negotiated versions; QUIC Initial metadata; bounded 16-datagram
+  UDP length windows without payload duplication; 64 pending out-of-order TCP
+  segments per direction; capture never blocks per frame on a full queue
+  (`try_send`, immediate counted drop, fast shutdown) and folds sampled kernel
+  AF_PACKET/libpcap drops into `capture_drops`; flow capacity eviction batches
+  to a 90% low watermark and tuple reuse is atomic; fragment expiry is
+  throttled and counted; structural VPN recognizers; capture-timestamp replay
+  (including runtime `capture.pcap_file` single ordered worker, reset on stop)
+  and bounded PCAP reports.
 - **Operator console** - self-hosted Svelte 5 UI embedded in the binary:
-  Quick Monitor/Advanced setup, Overview visibility check and warnings,
-  Flows with structured findings, Decision Trace timeline and "Why allowed?"/
-  "Why blocked?", Detections with detection-quality JSON import and local
-  false-positive feedback review, Policy Studio with lint/simulation/diff/
-  grouping/collateral preview and an Endpoint policies panel, Capture &
-  Enforcement, WireGuard, Integrations, PCAP Lab, Alerts, System with
-  config/logs/audit/backups/diagnostics and small-VPS profile, Demo Lab and
-  Reference.
+  Quick Monitor/Advanced setup, Overview first-screen answer cards ("Am I
+  seeing traffic?", "What was detected?", "What would happen if I enabled
+  blocking?") with immediate focused visibility results, Flows with structured
+  findings and Decision Trace/Handshake stage timeline, Detections with
+  detection-quality JSON import (real two-VPS lab summary schema) and local
+  false-positive feedback JSON export, Policy Studio with lint/simulation/diff/
+  grouping/collateral preview, time-limited rule expiry editing and an
+  Endpoint policies panel, Capture & Enforcement, WireGuard, Integrations,
+  PCAP Lab with ARIA tabs, Alerts, System with raw-config confirmation/arming
+  safeguards, config/logs/audit/backups/diagnostics and small-VPS
+  recommended-vs-configured profile, Demo Lab and Reference.
 - **Optional Pi-hole v6 integration** - read-only external DNS visibility
   (totals, blocked percentage, top queried/blocked domains, active clients,
   query history/types, upstream stats, version) with bounded asynchronous
@@ -302,14 +350,17 @@ See [.env.example](.env.example).
   tunnel, and inspect decrypted client traffic with the same DPI pipeline
   (optional nftables NAT for client Internet access). Private keys stay in the
   owner-only state directory. See [docs/WIREGUARD.md](docs/WIREGUARD.md).
-- **Control plane** - atomic validated TOML writes with backups, rule and
-  endpoint-policy CRUD, non-mutating policy simulation, capture/NFQUEUE
-  supervision, bounded PCAP analysis jobs, redacted diagnostics bundle, audit
-  trail, alert inbox and opt-in signed webhooks, SSE status stream.
+- **Control plane** - atomic validated TOML writes with backups, rule
+  (including optional `expires_ms`) and endpoint-policy CRUD, non-mutating
+  policy simulation, capture/NFQUEUE supervision, bounded PCAP analysis jobs,
+  redacted diagnostics bundle, audit trail rotating in-process above 10 MiB,
+  alert inbox and opt-in signed webhooks (URL validation, sanitized hosts/
+  errors), SSE status stream.
 - **Single-operator auth** - token-to-`HttpOnly` session cookie + CSRF header,
-  host/origin checks, rate-limited login, constant-time token comparison,
-  read-only server without a token, loopback-only first-boot setup and a
-  default-deny demo-only router.
+  host/origin checks including `/api/v1/session` (`/api/health` exempt),
+  rate-limited login, constant-time token comparison, read-only server without
+  a token, direct-loopback-only first-boot setup, OS CSPRNG IDs that fail
+  closed, minimum 12-character tokens and a default-deny demo-only router.
 - **Zero-privilege investigation** - `axion inspect --serve --pcap FILE` opens
   a loopback read-only workbench for any capture; `axion demo` replays
   embedded deterministic fixtures through the real engine.
@@ -325,10 +376,14 @@ See [.env.example](.env.example).
   separation, inline NFQUEUE enforcement and sanitized reports; not installed
   by `install.sh`. See [docs/TESTING.md](docs/TESTING.md).
 - **Safe inline enforcement** - NFQUEUE with batched verdicts, fail-open
-  kernel flag, dry-run, runtime monitor/enforce switching, emergency disarm,
-  management bypasses, Axion-owned nftables helper with preview/arm-timeout/
-  confirm/rollback, and no modification of unrelated firewall rules by Axion
-  itself (optional WireGuard NAT manages only its own dedicated table).
+  kernel flag (fail-closed drops parser-malformed/unsupported L3 payloads and
+  records enforcement errors), dry-run, runtime monitor/enforce switching,
+  emergency disarm, flow-direction-aware destination-only management bypasses,
+  Axion-owned nftables helper (root-only `/var/lib/axion-nft` state,
+  preview/arm-timeout/confirm/rollback, status never prints the token), and no
+  modification of unrelated firewall rules by Axion itself (optional WireGuard
+  NAT manages only its own dedicated table). An unexpected verdict-loop exit
+  revokes `can_enforce`, falls back to monitor and surfaces readiness `error`.
 - **Production packaging** - Linux binary, systemd unit with capability
   bounding and persistent state directory, x86_64/aarch64 release archives with
   checksums, signed manifest, smoke tests and CI. The prepared 2.0.0 artifact
@@ -340,7 +395,7 @@ See [.env.example](.env.example).
 |---|---|---:|---|
 | SOCKS5 request / negotiation | Greeting, method/auth outcome (no secrets), request/reply/established/refused stages | 0.97 request; weaker stages lower | Yes, complete request only |
 | SOCKS4/4a request | Validated user terminator, sentinel address, bounded hostname, command fields | 0.95 | Yes (complete request) |
-| HTTP CONNECT | Request line/headers, authority/IPv6/port, 2xx/407/refusal stages, inner TLS SNI | 0.97 | Yes (CONNECT attempt) |
+| HTTP CONNECT | Request line/headers, authority/IPv6/port, 2xx/407/refusal stages, inner TLS SNI | 0.97 | Yes (complete CONNECT header block + valid authority only; incomplete/truncated is never eligible) |
 | HTTP forward proxy | Absolute-form request target, query/credentials redacted | 0.42 structural | No (origin can receive it) |
 | Plaintext VLESS | Version, UUID, command, target | 0.84-0.95 | Yes if complete and eligible |
 | Plaintext Trojan | 56-hex password hash + command + target | 0.97 | Yes |
@@ -389,30 +444,46 @@ Key workflows:
   card shows readiness checks, observed scope, last packet, console URL/SSH
   forwarding and next action; a live HTTP endpoint alone is never shown as
   ready.
-- **What am I seeing?** - Overview shows a visibility check with harmless UDP
-  probe guidance/recovery, dropped/truncated counters, gateway and WireGuard
-  warnings, and configured/effective/restart-pending mode.
+- **What am I seeing?** - Overview starts with three answer cards ("Am I
+  seeing traffic?", "What was detected?" with clickable recent detections, and
+  "What would happen if I enabled blocking?" from
+  `/api/v1/enforcement/impact` with its caveat), followed by a visibility check
+  with immediate focused results, harmless UDP probe guidance/recovery,
+  dropped/truncated counters, gateway and WireGuard warnings, and configured/
+  effective/restart-pending mode.
 - **Why was this allowed or blocked?** - Click a flow to see structured
   findings (protocol, family, layer, direction, stage, evidence strength,
-  per-finding confidence, reason codes, limitation, first seen), action
-  transitions, complete precedence trace, enforcement provenance and explicit
-  "what this does not prove" notes. "Why allowed?" and "Why blocked?" are both
-  first-class.
-- **Change policy safely.** Edit a draft, lint it, simulate it against retained
-  flows, an embedded fixture or a PCAP job, inspect grouping/collateral and the
-  diff, then apply atomically. Preview groups affected services and likely
-  collateral impact; Endpoint policies panel enrolls/updates/removes time-bound
-  denies with explicit audit/rollback. Every successful apply backs up the
-  previous config; stale concurrent edits are rejected.
+  per-finding confidence, reason codes, limitation, first seen), a Handshake
+  stage timeline with direction/stage/confidence/evidence/limitation and the
+  strongest-evidence badge, action transitions, complete precedence trace,
+  enforcement provenance and explicit "what this does not prove" notes. "Why
+  allowed?" and "Why blocked?" are both first-class; expired rules show as
+  "rule expired".
+- **Change policy safely.** Edit a draft (including optional local "Expires at"
+  to create time-limited rules/temporary ALLOW exceptions), lint it, simulate
+  it against retained flows, an embedded fixture or a PCAP job, inspect
+  grouping/collateral and the diff, then apply atomically. Preview marks stale
+  simulation when source/sample/job changes and bounds long lists with a notice;
+  Endpoint policies panel enrolls/updates/removes time-bound denies with
+  explicit audit/rollback. Every successful apply backs up the previous config;
+  stale concurrent edits are rejected. Raw TOML apply opens a confirmation
+  modal listing changed sections/warnings; arming enforcement (`mode =
+  "enforce"`, `dry_run = false`) requires a dedicated danger confirmation
+  button pointing to Capture & Enforcement for preview/timed rollback/disarm.
 - **Check detection quality.** Detections imports a local sanitized summary
-  JSON (baseline vs candidate, misses/false alarms, explicit data-source
-  labels/warnings) and reviews local-only false-positive feedback (pending
-  review, confirm/dismiss, never sent to the server or used as training data).
+  JSON (generic baseline/candidate or the real Axion two-VPS lab summary:
+  per-host `evaluations.binary_default_block`/`families`,
+  `baseline_comparison`, `regressions` mapped to misses/false alarms, with
+  lab/not-Internet-wide warnings) and reviews/exports local-only
+  false-positive feedback JSON (pending review, confirm/dismiss, never sent to
+  the server or used as training data).
 - **Enforce deliberately.** Preflight capabilities/interfaces, observe in
   monitor mode, turn on dry-run, then switch to enforce behind a confirmation
   icon. Emergency disarm returns to monitor + dry-run in one click. The System
-  page shows a small-VPS profile with memory/flow/reassembly utilization,
-  saturation/degraded-visibility warnings and repair advice.
+  page shows a small-VPS profile derived from host `/proc/meminfo`:
+  recommended vs configured limits, host available/total memory and a warning
+  when configured worst-case reassembly exceeds available memory; it is
+  advisory and never auto-written to config.
 - **Investigate captures.** PCAP Lab replays uploads or embedded samples in an
   isolated monitor-only engine; `inspect --serve` gives a zero-privilege local
   workbench.
@@ -472,7 +543,7 @@ See [config/axion.example.toml](config/axion.example.toml),
 [policy]       # default action, allow/block overrides
 [integrations.pihole]  # optional read-only DNS integration (disabled by default)
 [wireguard]    # optional WireGuard ingress feeding the DPI pipeline (disabled by default)
-[[rules]]      # name, priority, action, match, log
+[[rules]]      # name, priority, action, match, log, optional expires_ms
 [[endpoint_policies]] # explicit enrolled destination deny (separate from detection)
 ```
 
@@ -525,12 +596,25 @@ capture_traffic = true      # point passive capture at the tunnel
 Rule actions: `allow`, `drop`, `reject`, `log`, `monitor`. Matching supports
 `src_cidrs`, `dst_cidrs`, `ports`, `src_ports`, `transports`, `protocols`,
 `categories`, `sni`/`dns` globs, `direction`, `min_confidence`,
-`max_confidence`, `min_bytes` and `min_duration_ms`. When `protocols` or
-`categories` are present, one finding must satisfy the protocol selector,
-category selector and min/max confidence together (a weak REALITY finding
-cannot borrow a TLS 0.99 confidence). Rules without protocol/category selectors
-compare confidence to the flow-level maximum, documented as legacy flow-level
-semantics.
+`max_confidence`, `min_bytes`, `min_duration_ms` and optional `expires_ms`
+(absolute Unix ms; expired rules are skipped with a "rule expired" Decision
+Trace step). When `protocols` or `categories` are present, one finding must
+satisfy the protocol selector, category selector and min/max confidence
+together (a weak REALITY finding cannot borrow a TLS 0.99 confidence). Rules
+without protocol/category selectors compare confidence to the flow-level
+maximum, documented as legacy flow-level semantics.
+
+Time-limited ALLOW exception example (expires without rewriting config):
+
+```toml
+[[rules]]
+name = "temporary-allow-partner"
+priority = 1
+action = "allow"
+expires_ms = 1798502400000      # Unix ms; skipped once now_ms > expires_ms
+[rules.match]
+sni = ["*.partner.example"]
+```
 
 Precedence: global allowlist CIDRs -> global blocklist CIDRs -> ALLOW rules
 first when `allow_overrides = true` -> enabled endpoint policies in config order
@@ -555,19 +639,27 @@ Default bind is `127.0.0.1:8787`. The console and API share one listener.
 
 - **Without `api.token`:** console/API are read-only; queries, config
   validation, lint and policy simulation work, while state-changing requests
-  return `403 read_only`. The loopback-only first-boot setup exception applies
-  only while `general.setup_wizard` is true.
+  return `403 read_only`. The first-boot setup exception applies only while
+  `general.setup_wizard` is true and only from a direct loopback connection
+  (loopback TCP peer, explicit loopback `Host`, no reverse-proxy forwarding
+  headers); a data-path start failure restores the previous config.
 - **With `api.token`:** browser login exchanges the token for an `HttpOnly;
   SameSite=Strict` cookie and CSRF token; scripts may use
   `X-Axion-Token`/`Authorization: Bearer`. No token is stored in browser
   storage. Quick Monitor stores the generated token only in
   `/etc/axion/axion.toml` (`0640`) and `/etc/axion/axion.token` (`0600`).
+  Configuration validation rejects tokens shorter than 12 characters (setup
+  enforces the same minimum); random session/CSRF/ID generation uses the OS
+  CSPRNG and fails closed.
 - **Exposure:** non-loopback binds require a token unless
   `api.allow_insecure_remote = true` is explicitly set. Prefer SSH tunneling
   or an authenticated TLS reverse proxy; Axion's HTTP server is plaintext.
+  `/api/v1/session` also validates `Host`; only `/api/health` and static assets
+  are exempt.
 - **Readiness and findings:** `GET /api/v1/readiness` and
   `POST /api/v1/readiness/test` report configured/effective/restart-pending
-  mode, observation path, last packet, scope, warnings, checks and a harmless
+  mode, observation path, last packet, scope, warnings, checks (including
+  `memory_budget`), `host_memory`, advisory `small_vps_profile` and a harmless
   bounded visibility probe. Flow/event/Decision Trace/simulation/webhook
   payloads carry structured findings with
   `protocol`, `family`, `category`, `observed_layer`, `direction`,
@@ -575,22 +667,33 @@ Default bind is `127.0.0.1:8787`. The console and API share one listener.
   `reason_codes`, `limitation`, `time_first_seen_ms`, `auto_action_eligible`
   and `evidence`. Metrics include `parser_truncations`,
   `reassembly_truncations`, `flow_expirations`, `ambiguities`,
-  `budget_exhaustions`, `finalized_flows`, `flow_reuses` and `last_packet_ms`.
+  `budget_exhaustions`, `finalized_flows`, `finalized_dropped`,
+  `events_dropped`, `fragment_drops`, `flow_reuses` and `last_packet_ms`.
 - **Endpoint policies:** `GET/POST /api/v1/endpoint-policies` and
   `PUT/DELETE /api/v1/endpoint-policies/{id}` validate, back up, apply and
   audit enrolled destination denies; list responses include computed
-  `active`/`expired`/`disabled` state.
+  `active`/`expired`/`disabled` state. Rule expiry (`expires_ms`) is separate
+  and passive; endpoint-policy deletion remains one-click rollback.
 - **Headers/limits:** CSP without inline scripts, `X-Frame-Options: DENY`,
   `nosniff`, `no-referrer`, no CORS, request body limit, login rate limit.
+  `/api/v1/session` gets Host validation. Audit trail rotates at 10 MiB at
+  startup and in-process. Raw config apply in the console requires confirmation
+  with a dedicated arming button when setting `mode = "enforce"` +
+  `dry_run = false`.
 - **Redaction:** config responses/diagnostics omit tokens, passwords, webhook
   secrets and WireGuard private keys. Classification/logging never persists
   proxy auth values, SOCKS user IDs, VLESS UUIDs, Trojan secrets, cookies,
-  authorization headers, full URLs with queries or raw payloads.
+  authorization headers, full URLs with queries or raw payloads. Webhook URLs
+  reject embedded userinfo/fragments; host display strips userinfo/path/query/
+  fragment and transport errors are sanitized so URL/query tokens are never
+  persisted or returned.
 - **State:** audit log, config backups, alert inbox and PCAP temp uploads live
   in `$AXION_STATE_DIR` (default `$XDG_STATE_HOME/axion`,
   `~/.local/state/axion` or `/var/lib/axion`). Installer snapshots live under
-  `/var/lib/axion/install-backups`. The sample systemd unit creates
-  `/var/lib/axion` with `StateDirectory=axion`.
+  root-only `/var/lib/axion-install-backups` (`0700 root:root`, validated,
+  symlinks refused) outside the service-writable state directory; nftables
+  helper state defaults to root-only `/var/lib/axion-nft`. The sample systemd
+  unit creates `/var/lib/axion` with `StateDirectory=axion`.
 
 Full endpoint list and schemas: [docs/API.md](docs/API.md). Threat model and
 hardening notes: [docs/SECURITY.md](docs/SECURITY.md).
@@ -634,14 +737,24 @@ runtime control plane <--> axum API + embedded Svelte console
 Hot-path packet processing uses synchronous worker threads, not Tokio. Tokio
 serves the management API, signals, SSE and maintenance timers. Per-flow state
 is behind a per-flow mutex; the flow map is a sharded DashMap. TCP payloads are
-retained only up to `max_reassembly_bytes` (default 256 KiB) per flow; UDP
-retains a bounded 16-datagram window per direction within parser caps. Capture
-queues, flows, fragments, event/rate histories, auth sessions, alerts, PCAP
-jobs and diagnostics are bounded. Conflicting fragment overlaps are discarded
-to avoid IDS/IPS overlap evasion. Offline replay uses capture timestamps
-(clamped monotonic; missing inherits the previous capture time; backwards are
-clamped; identical are allowed) and finalizes a record per flow instance on
-close, timeout, eviction, tuple reuse or EOF. More detail:
+retained only up to `max_reassembly_bytes` (default 256 KiB) per flow, with
+classification reanalysis capped at 64 KiB per direction and bounded runs;
+pending out-of-order TCP segments are capped at 64 per direction as well as
+bytes. UDP retains a bounded 16-datagram length window and flattened prefix per
+direction within the 64 KiB parser cap without duplicating payload bytes.
+Capture queues, flows, fragments, event/rate histories, auth sessions, alerts,
+PCAP jobs and diagnostics are bounded. The capture thread uses non-blocking
+`try_send` and folds sampled kernel capture drops into `capture_drops`; flow
+capacity eviction batches to a 90% low watermark and GC re-checks freshness;
+tuple reuse is atomic; fragment expiry is throttled and counted. Fail-closed
+NFQUEUE drops parser-malformed/unsupported L3 payloads; management bypass is
+destination/server-port only; an unexpected verdict-loop exit revokes
+enforcement capability and falls back to monitor. Conflicting fragment overlaps
+are discarded to avoid IDS/IPS overlap evasion. Offline replay and runtime
+`capture.pcap_file` use capture timestamps (clamped monotonic; missing inherits
+the previous capture time; backwards are clamped; identical are allowed; runtime
+replay uses one ordered worker and resets on stop) and finalize a record per
+flow instance on close, timeout, eviction, tuple reuse or EOF. More detail:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Testing and measurement
@@ -656,7 +769,20 @@ cargo bench --no-run --locked
 cargo build --release --locked
 bash scripts/smoke-test.sh target/release/axion
 bash -n install.sh
+shellcheck install.sh
+for file in scripts/*.sh; do bash -n "$file"; shellcheck "$file"; done
 bash scripts/test-installer.sh
+# Embedded console browser E2E (needs Playwright Chromium in web/node_modules):
+bash scripts/console-e2e.sh target/release/axion
+# Strict privileged tests fail instead of silently skipping (CI sets this):
+sudo -E env AXION_REQUIRE_PRIVILEGED_TESTS=1 \
+  cargo test --test live_capture --locked -- --ignored --nocapture
+sudo -E env AXION_REQUIRE_PRIVILEGED_TESTS=1 \
+  cargo test --test enforcement --locked -- --ignored --nocapture
+# Validate example configs with the Linux candidate binary (e.g. in WSL):
+for cfg in config/*.toml; do
+  lab/artifacts/axion --config "$cfg" config check || exit 1
+done
 
 # Developer-only two-VPS isolated lab (not installed by install.sh):
 pwsh -File .\lab\run.ps1 -Suite smoke
@@ -664,6 +790,7 @@ pwsh -File .\lab\run.ps1 -Suite full -Action run -Resume
 
 # Platform site:
 (cd site && npm ci && npm run check && npm test && npm run build && npm run check:links)
+(cd site && npm run test:e2e)
 ```
 
 The Rust test suite includes 25 labelled synthetic fixture cases with exact
@@ -671,22 +798,33 @@ protocol/stage/disposition checks, no-secret assertions, TLS version pairing,
 tuple reuse, multi-datagram DNS and deterministic finalized-flow replay; these
 are regression guards, not evidence of Internet-wide accuracy. The real-traffic
 lab exercises gost 3.3.3, Xray 26.3.27, sing-box 1.14.11 and Caddy 2.11.9 with
-real curl/Python clients, including SOCKS4/4a/5/5h/auth, HTTP forward/CONNECT/
-HTTPS proxy, plaintext VLESS, installer-generator REALITY+Vision with real
-transfers, passive/known-endpoint/trusted-context separation and isolated
-inline NFQUEUE dry-run/armed/same-port benign/disarm/nft rollback. Sanitized
-reports live under `lab/reports/`; `lab/scenarios.json` records supported,
-blocked and unsupported P1/P2 families honestly. The lab is developer-only and
-is not installed by the installer.
+real curl/Python clients, including SOCKS4/4a/5/5h/auth/refusals, SOCKS5 IPv6/
+BIND refusals/UDP ASSOCIATE datagrams, HTTP forward persistent/407-retry/refusal,
+HTTP CONNECT 407/refusal/IPv6/incomplete control, HTTPS proxy, plaintext VLESS,
+installer-generator REALITY+Vision with real transfers, encrypted P1 Trojan/
+VLESS-TLS/Shadowsocks transfers with honest abstention, passive/known-endpoint/
+trusted-context separation, isolated inline NFQUEUE dry-run/armed/same-port
+benign/disarm/nft rollback and baseline v1.2.0 comparison. The final candidate
+full run reached the requested bounded counts on both VPSs (100 sessions per
+direct-P0 family and 3,000 benign sessions; 3,743 cases/host) with zero flagged
+regressions and cleanup verified. Sanitized reports live under `lab/reports/`;
+`lab/scenarios.json` and `lab/coverage.md` record supported, partial, blocked
+and unsupported P1/P2 families honestly. The lab is developer-only and is not
+installed by the installer.
 
 The existing WSL build used Rust 1.101 and Node 24.24; the prepared Linux
 x86_64 artifact was built with `cargo-zigbuild` for glibc 2.28 for Ubuntu 24.04
 compatibility. See [docs/TESTING.md](docs/TESTING.md) for the full matrix,
 privileged tests, fixtures, lab commands and evidence layout. CI checks
 formatting, clippy, all unit/integration/CLI tests, embedded console
-constraints, frontend typecheck/unit tests + bundle reproducibility, installer
-tests, benchmarks, release build + smoke test, and (in a privileged job with
-nftables) real AF_PACKET/libpcap capture and NFQUEUE allow/drop enforcement.
+constraints, frontend typecheck/unit tests + bundle reproducibility,
+installer tests, benchmarks, release build + smoke test, shellcheck for
+`install.sh` and `scripts/*.sh`, embedded-console browser E2E with Playwright
+Chromium, example-config validation with the candidate, and (in a privileged
+job with nftables/libpcap and `AXION_REQUIRE_PRIVILEGED_TESTS=1`) real
+AF_PACKET/libpcap capture and NFQUEUE allow/drop enforcement where skips fail.
+See [docs/TESTING.md](docs/TESTING.md) for the console browser E2E script,
+WSL commands and strict privileged-test environment.
 
 ### Measured locally
 

@@ -31,17 +31,29 @@ release has been created. The latest published release remains v1.0.0. See
   and root-only `/etc/axion/axion.token` (`0600`), never printed. Prints exact
   SSH forwarding command and an honest readiness status card. Browser setup
   remains available through `--profile api-only` (bootstrap).
-- **Lifecycle safety**: install lock, private temp storage, exact ownership/
-  modes, atomic replacement, known-good snapshots under
-  `/var/lib/axion/install-backups`, staged validation, post-restart health/
-  readiness checks, automatic rollback on failure/interruption, `--rollback`,
-  `--repair`, `--update`, `--status`, `--diagnostics`, `--uninstall` (keeps
-  config/state unless `--purge --yes` with a root-only backup first).
+- **Lifecycle safety**: install lock (`/run/lock`, no predictable `/tmp`
+  fallback, symlink checks), private temp storage, root-owned staging for root
+  files, exact ownership/modes, atomic replacement, installed binary always
+  `0755 root:root` (never inherits setuid/setgid/sticky or group/world write
+  bits), known-good snapshots under root-only `/var/lib/axion-install-backups`
+  (`0700 root:root`, outside the service-writable state directory, validated
+  non-symlink/ownership, snapshot validation/symlink refusal including staged
+  rollback), staged validation, post-restart health/readiness checks, automatic
+  rollback on failure/interruption (fresh-install failure removes newly
+  created config/state dirs and user/group), `--rollback`, `--repair`,
+  `--update`, `--status`, `--diagnostics`, `--uninstall` (keeps config/state/
+  snapshots unless `--purge --yes` with a root-only backup first; purge
+  archives and removes config/state/installer snapshots/user/group and aborts
+  if that backup archive cannot be created).
 - **Release signing workflow**: `scripts/release-manifest.sh` create/sign/
   verify/keygen, `packaging/release-key.pub`, signed multi-architecture
-  manifest and `SHA256SUMS` covering archives and `install.sh`;
+  manifest covering the archives and co-hosted `SHA256SUMS` covering archives
+  and `install.sh` (checksum integrity only, not independent identity). The
+  release workflow deletes the staged signing key immediately after signing
+  (with trap cleanup) and in an `if: always()` cleanup step.
   `scripts/test-installer.sh` tests standalone/offline staging, signature/digest
-  rejection, repeat installs, backups, rollback and uninstall.
+  rejection, repeat installs, backups outside the state dir, rollback/symlink
+  refusal, setuid stripping and uninstall.
 - **Readiness and visibility**:
   - `GET /api/v1/readiness`, `POST /api/v1/readiness/test` and
     `axion readiness [--json] [--allow-waiting]` (exits 2 until observing
@@ -57,6 +69,57 @@ release has been created. The latest published release remains v1.0.0. See
     the selected path.
   - Configured/effective/restart-pending mode and dry-run state in status,
     readiness, overview and the console.
+  - Readiness/diagnostics add `host_memory` (from `/proc/meminfo`) and an
+    advisory `small_vps_profile` (recommended vs configured `max_flows`,
+    `max_reassembly_bytes` = 64 KiB, queue/event/history limits, 16 KiB
+    estimated flow working set, worst-case reassembly bound,
+    `memory_budget_exceeded`, notes); readiness warns when configured
+    worst-case exceeds available memory and adds a `memory_budget` check. The
+    System page shows recommended vs configured and host available/total
+    memory; the profile is never auto-written.
+  - New/exposed counters: `finalized_dropped`, `events_dropped`,
+    `fragment_drops`, `flow_reuses` (alongside existing finalized/truncation
+    counters).
+- **Time-limited rules**: optional `expires_ms` (Unix ms) on rules; expired
+  rules are skipped with a Decision Trace "rule expired" step. The Rule editor
+  exposes an optional local "Expires at" datetime input, Policies badges rules
+  as time-limited/expired, and docs/config comments show temporary ALLOW
+  exception recipes. One-click rollback remains endpoint-policy deletion or
+  config-backup restore.
+- **Console accessibility/UX additions**: Overview first-screen answer cards
+  ("Am I seeing traffic?", "What was detected?", "What would happen if I
+  enabled blocking?" using `/api/v1/enforcement/impact` with caveat) with
+  visibility results placed under the panel header and focused/scrolled;
+  raw TOML apply confirmation modal listing changed sections/sensitive warnings
+  and a danger "Confirm and arm enforcement" path for `mode = "enforce"` +
+  `dry_run = false`; Handshake stage timeline with direction/stage/confidence/
+  evidence/limitation and strongest-evidence badge; Detection quality parser
+  for the real two-VPS lab summary schema (`hosts[*].evaluations.
+  binary_default_block`/`families`, `baseline_comparison.*`, `regressions`
+  mapped to misses/false alarms, lab/not-Internet-wide warnings); local
+  false-positive feedback JSON export; blocked/max-confidence/since/until
+  filters and generation-sequenced list requests; PCAP Lab ARIA tabs/arrow keys
+  and read-only dropzone `aria-disabled`; Detections detail-only drawer with
+  retryable inline error and demo-disabled empty states; Integrations
+  test-connection dirty/stale handling; Policies dirty-refresh/`beforeunload`
+  safeguards, backup refresh after mutations, inline apply error, simulation
+  source staleness and >60-row notice, `reject` default action; status store
+  separates SSE "Live" from HTTP fallback "Polling"; WCAG AA light/dark
+  contrast tokens, accessible setup switches/result heading/sign-in retry,
+  mobile sidebar visibility/focus/Escape handling and command-palette focus
+  trap/restore.
+- **Browser E2E and CI hardening**:
+  - `scripts/console-e2e.sh [binary]` + `tests/console-e2e.mjs` (Playwright
+    Chromium) drive real daemons through setup wizard/API-only, token
+    validation/sign-in error+recovery, command palette, route failure+Retry,
+    flows/Decision Trace focus trap/Escape, policy preview/collateral/read-only,
+    keyboard, light/dark contrast and mobile 390 px nav/drawer; CI runs it after
+    Chromium install.
+  - Privileged tests fail instead of silently skipping when
+    `AXION_REQUIRE_PRIVILEGED_TESTS=1` (CI privileged job sets it); documented
+    local WSL run.
+  - CI runs `bash -n` + `shellcheck` over `install.sh` and `scripts/*.sh`;
+    example configs validate with the candidate binary.
 - **Structured findings and shared protocol registry** (`src/protocols/registry.rs`):
   stable protocol IDs, families, observed layers, evidence strengths,
   limitations and default auto-action eligibility shared by engine, API
@@ -82,49 +145,94 @@ release has been created. The latest published release remains v1.0.0. See
   provenance (`endpoint:<id>`, `endpoint_policy`), expiry handling, explicit
   allow precedence when `allow_overrides = true`, and no protocol-detection
   credit.
-- **Bounded incremental classification**:
-  - Reanalysis on any new meaningful byte for incomplete/short flows up to a
-    bounded prefix (including final one-byte terminators and short second
-    flights), preserving per-flow CPU/memory budgets.
+- **Bounded classification, capture, flow table and replay**:
+  - Reanalysis is capped at `protocols::MAX_INSPECT_BYTES` (64 KiB) per
+    direction; incomplete/short handshakes re-evaluate on new bytes up to a
+    bounded run count (256, with 512-byte growth re-trigger), preserving
+    per-flow CPU/memory budgets. TCP pending out-of-order segments are capped
+    at 64 per direction as well as bytes and overflow marks the stream
+    truncated. Fragment cache expiry scans are throttled to `timeout / 4` with
+    incremental byte accounting and dropped fragments counted in
+    `fragment_drops`.
   - SOCKS4/4a user-terminator/sentinel/hostname/refusal/truncation validation;
     SOCKS5 greeting/method/auth outcome (no secrets)/request/reply/established/
     refused stages; SOCKS5 UDP shape retained but not auto-block eligible.
   - HTTP/1 framing/authority/IPv6/port/status/redirect/407/absolute-form
     (structural, low confidence)/CONNECT stages/inner TLS; query and credential
-    redaction.
+    redaction. Incomplete/truncated HTTP CONNECT header blocks are not
+    auto-action eligible (only complete header block + valid authority;
+    response pairing preserves eligibility only for complete request).
   - TLS multi-record/segment ClientHello and ServerHello pairing, offered vs
     negotiated version, GREASE/ALPN/ECH/PSK/HelloRetryRequest presence;
     bounded QUIC v1/v2 Initial metadata reassembly over coalesced/split CRYPTO
     frames.
-  - Bounded 16-datagram UDP window per direction; multi-datagram DNS.
-  - Structural recognizers for WireGuard, OpenVPN, IKEv2/NAT-T, DTLS, SSH and
-    ESP with explicit limitations; none auto-block.
-  - Capture-timestamp replay clock (missing inherits previous; backwards
+  - UDP retains a bounded window of datagram lengths plus a flattened prefix
+    per direction without duplicating every datagram's bytes; multi-datagram
+    DNS retained.
+  - Capture never blocks per frame on a full queue (`try_send`, immediate
+    bounded drop/count, fast shutdown); AF_PACKET `PACKET_STATISTICS` and
+    libpcap `pcap_stats` kernel drops are sampled about once per second and
+    folded into `capture_drops`.
+  - Flow capacity eviction batches down to a 90% low watermark under an
+    eviction lock and never removes flows touched since the scan; GC re-checks
+    freshness/terminated state; tuple-reuse check/reset is atomic and
+    `flow_reuses`/expiration counters are wired.
+  - Fail-closed NFQUEUE (`firewall.fail_open = false`) drops
+    parser-malformed/unsupported L3 payloads and records enforcement errors;
+    fail-open accepts them. NFQUEUE verdict-loop exit revokes `can_enforce`,
+    falls back to monitor and readiness reports `error` ("NFQUEUE verdict loop
+    stopped unexpectedly"). Engine management-port bypass is flow-direction
+    aware: only the flow's server/destination management TCP port plus
+    configured bypass CIDRs is exempt, so a client-chosen source port 22/8787
+    cannot bypass rules/NFQUEUE.
+  - Runtime `capture.pcap_file` enables the capture-timestamp replay clock and
+    single-worker ordered processing; stopping capture resets the replay clock.
+    Capture-timestamp replay clock (missing inherits previous; backwards
     clamped monotonic; identical allowed), finalized flow records on
     close/timeout/eviction/tuple reuse/EOF, `inspect --jsonl` streaming
     records.
+  - Inspect/PCAP Lab reports cap both `flows` and `flow_records` by requested
+    limit (PCAP jobs 2,000), pcapng interface blocks are capped at 64, PCAP job
+    detail shares `Arc<InspectReport>` (no deep clone per GET), `pcap_job`
+    simulation truncates to `limit`, and reports expose
+    `finalized_total`/`finalized_dropped`.
+  - Structural recognizers for WireGuard, OpenVPN, IKEv2/NAT-T, DTLS, SSH and
+    ESP with explicit limitations; none auto-block.
   - AF_PACKET `recvmmsg` with `MSG_WAITFORONE` for real-time batching.
+  - Capture buffer pool reuses full-length buffers between frames (no
+    per-packet zero-fill under the pool lock); live SSE status streams are
+    capped at 32 concurrent connections (`503 stream_limit` beyond) with
+    console polling fallback; IPv6 CONNECT authority evidence is annotated.
   - New telemetry counters: `parser_truncations`, `reassembly_truncations`,
     `flow_expirations`, `ambiguities`, `budget_exhaustions`,
-    `finalized_flows`, `flow_reuses` and `last_packet_ms`.
+    `finalized_flows`, `finalized_dropped`, `events_dropped`,
+    `fragment_drops`, `flow_reuses` and `last_packet_ms`.
 - **Console**:
   - Setup: fixed backend `none` inheritance for Quick Monitor; explicit
     API-only; Quick Monitor with interface explanation, dashboard/SSH access,
     disk footprint, blocking off, status/readiness card and visibility check.
-  - Overview: visibility check and warnings, configured/effective/restart-
-    pending mode, dropped/truncated pressure counters.
+  - Overview: first-screen answer cards ("Am I seeing traffic?", "What was
+    detected?", "What would happen if I enabled blocking?"), visibility check
+    and warnings with result placed under the panel header and focused,
+    configured/effective/restart-pending mode, dropped/truncated pressure
+    counters.
   - Flows/Decision Trace: structured findings cards, action timeline, "Why
     allowed?" and "Why blocked?", limitations.
   - Policies: preview grouping/collateral impact, Endpoint policies panel.
   - Detections: Detection quality local JSON import (baseline vs candidate,
     misses/false alarms, source labelling/warnings) and local false-positive
     feedback review (pending/confirmed/dismissed, browser-local only).
-  - System: small-VPS profile (memory/flow/reassembly utilization, degraded
-    visibility/saturation warnings) alongside config/logs/audit/backups and
-    redacted diagnostics.
+  - System: backend-derived small-VPS profile (host memory from
+    `/proc/meminfo`, recommended vs configured limits, host available/total,
+    worst-case reassembly warning, degraded visibility/saturation warnings)
+    alongside config/logs/audit/backups and redacted diagnostics; raw
+    configuration apply confirmation and enforcement arming warning.
   - Browser-first setup wizard preserved (with `general.setup_wizard`,
-    `GET /api/v1/setup`, loopback-only `POST /api/v1/setup/apply`); backend-
-    none wizard bug fixed.
+    `GET /api/v1/setup`, direct-loopback `POST /api/v1/setup/apply`); backend-
+    none wizard bug fixed; failed data-path start restores previous config.
+  - Command palette, mobile sidebar, setup, Policies, Flows/Detections,
+    Integrations, PCAP Lab, Decision Trace and status polling accessibility/UX
+    fixes listed above.
 - **Developer-only real-traffic lab** (`lab/`): two-VPS isolated network-
   namespace runner (`lab/run.ps1`, `lab/run.py`, `lab/vps_lab.py`), pinned
   gost 3.3.3, Xray 26.3.27, sing-box 1.14.11, Caddy 2.11.9 and the pinned
@@ -137,8 +245,11 @@ release has been created. The latest published release remains v1.0.0. See
   installed by `install.sh`.
 - **Docs and site**: rewritten README first screen and installer docs,
   `docs/RELEASE_NOTES_v2.0.0.md`, updated API/RULES/ARCHITECTURE/DETECTION/
-  DEPLOYMENT/TESTING/CONSOLE/SECURITY/UPGRADING docs, example configs, man page
-  and public site content/tests for 2.0.0 and honest unpublished status.
+  DEPLOYMENT/TESTING/CONSOLE/SECURITY/UPGRADING/RELEASING docs, example configs,
+  man page and public site content/tests for 2.0.0 and honest unpublished
+  status. Site content covers rule expiry/temporary exceptions, Overview first
+  screen, derived small-VPS profile, two-VPS quality import, backup-path
+  security and installer verification; generated guides/search index refreshed.
 
 ### Changed
 
@@ -156,24 +267,77 @@ release has been created. The latest published release remains v1.0.0. See
   report configured/effective mode and restart-pending reasons; `axion inspect`
   adds `--jsonl`.
 - `config/axion.example.toml` and `docs/RULES.md` document finding-scoped
-  matching and endpoint policies; `packaging/axion.service` updated for
-  capability/enforcement safety.
-- `docs/RELEASING.md` and `docs/UPGRADING.md` document one-file verification,
-  offline candidate installs, migration/backup/diff/rollback and lifecycle.
-- Public site generated docs/release metadata refreshed for source 2.0.0;
-  release snapshot remains honestly v1.0.0 (latest published) with a prepared
-  v2.0.0 one-file installer/offline candidate callout.
+  matching, endpoint policies, rule `expires_ms`/time-limited exceptions,
+  destination-only management bypass and fail-closed malformed-L3 behaviour;
+  `docs/DEPLOYMENT.md` documents destination-only nftables bypass, root-only
+  `/var/lib/axion-nft` helper state and raw-config arming confirmations;
+  `docs/TESTING.md` and `docs/DEVELOPMENT.md` document browser console E2E,
+  shellcheck and strict privileged-test mode.
+- Readiness/diagnostics now expose `host_memory` and advisory
+  `small_vps_profile`; API/docs describe why it is advisory (never auto-written)
+  and when readiness warns about configured worst-case memory.
+- `/api/v1/session` now validates `Host` like other API routes (`/api/health`
+  remains exempt); `api.token` validation requires at least 12 characters
+  (setup enforces the same minimum; example/comments updated). First-boot
+  tokenless setup requires a direct loopback peer, explicit loopback Host and
+  no reverse-proxy forwarding headers; failure restores previous config.
+- Alert webhook URLs reject embedded userinfo/fragments; displayed host is
+  host[:port] only and transport errors are sanitized so URL/query tokens are
+  not persisted/returned (use `webhook_secret` for signing). Audit log rotates
+  in-process above 10 MiB (startup rotation still applies).
+- `scripts/install-nfqueue.sh` defaults state to root-only
+  `/var/lib/axion-nft` (validated `AXION_STATE_DIR` override), enforces
+  state/owner/snapshot/lock symlink and ownership checks, rejects empty owner
+  hashes, never prints the confirmation token from `--status`, and exempts only
+  destination management ports (not `tcp sport 22/8787`). Engines match this
+  direction-aware bypass.
+- Site download/console/docs pages updated for rule expiry/time-limited
+  exceptions, Overview first-screen answer cards, derived small-VPS profile,
+  real two-VPS lab quality import and backup-path/installer hardening; release
+  snapshot remains honestly v1.0.0 (latest published) with a prepared v2.0.0
+  one-file installer/offline candidate callout.
 
 ### Security
 
 - Installer verifies release identity against an embedded Ed25519 key before
   extraction/install; rejects bad signature/digest/version/architecture/
-  filename/size, unsafe archive members and wrong ELF binaries. Quick Monitor
-  token is stored in owner/group-restricted config (`0640`) plus a root-only
-  `0600` copy and is never printed or placed in URLs/logs/args. Setup responses
-  never include the management token, Pi-hole password or WireGuard private
-  keys. Tokenless setup mutation remains loopback-only and expires once setup is
-  complete.
+  filename/size, unsafe archive members and wrong ELF binaries. Release
+  manifest covers the archives; bootstrap `install.sh` digest is published in
+  co-hosted `SHA256SUMS` (integrity only; fetch over trusted channel). Quick
+  Monitor token is stored in owner/group-restricted config (`0640`) plus a
+  root-only `0600` copy and is never printed or placed in URLs/logs/args; tokens
+  must be at least 12 characters. Setup responses never include the management
+  token, Pi-hole password or WireGuard private keys. Tokenless setup mutation
+  requires a direct loopback connection (loopback peer/Host, no forwarding
+  headers) and expires once setup is complete; setup data-path failure restores
+  the previous config.
+- Installer rollback/known-good snapshots moved out of service-writable
+  `/var/lib/axion` to root-only `/var/lib/axion-install-backups`
+  (`0700 root:root`; non-symlink/root-owned/not group-world-writable verified;
+  snapshot dirs validated, symlink entries refused, staged rollback refuses
+  symlinked backup root). Installed binary is always `0755 root:root` (never
+  inherits setuid/setgid/sticky or group/world write bits); root files stage
+  in root-owned parents; install lock refuses predictable `/tmp` fallback and
+  symlinks; fresh-install failure cleanup removes newly created config/state
+  dirs and user/group; purge archives and removes config/state/installer
+  snapshots/user/group and aborts if its root-only backup archive cannot be
+  created. Release workflow deletes staged signing key immediately after
+  signing and in an always-cleanup step.
+- Random session/CSRF/ID values come from the OS CSPRNG (`getrandom` on Linux)
+  and fail closed instead of a time/PID fallback. `/api/v1/session` enforces
+  Host validation (`/api/health` exempt). Alert webhooks reject embedded
+  userinfo/fragments, display only host[:port], sanitize transport errors to
+  remove URL/query tokens, and use `webhook_secret` for HMAC signing. Audit
+  trail rotates in-process above 10 MiB.
+- `scripts/install-nfqueue.sh` state defaults to root-only
+  `/var/lib/axion-nft` with root-owned/non-symlink/permission checks for
+  state/owner/snapshot/lock files, empty owner hash rejected, and `--status`
+  never prints the confirmation token. Only destination management ports are
+  exempted; engine management-port bypass is flow-direction aware (server/
+  destination TCP port plus bypass CIDRs only, client source port cannot
+  bypass). Fail-closed NFQUEUE drops malformed/unsupported L3 payloads (counted
+  as enforcement errors) instead of accepting them; fail-open accepts. An
+  unexpected verdict-loop exit revokes `can_enforce` and falls back to monitor.
 - Classification redacts proxy authentication values, SOCKS user IDs, VLESS
   UUIDs/identifiers, Trojan secrets, cookies, authorization headers, full URLs
   with queries and raw payloads at collection/serialization boundaries.
@@ -187,10 +351,13 @@ release has been created. The latest published release remains v1.0.0. See
 
 ### Fixed
 
-- Setup wizard no longer inherits `backend = "none"` into a monitor config.
+- Setup wizard no longer inherits `backend = "none"` into a monitor config;
+  a data-path start failure during setup restores the previous configuration.
 - Automatic blocking cannot borrow another finding's confidence, aggregate
   weak evidence into a block, or fire at threshold `0` with no eligible
-  evidence.
+  evidence. Incomplete/truncated HTTP CONNECT header blocks are not
+  `auto_action_eligible` (response pairing keeps eligibility only for a
+  complete request).
 - SOCKS4 unterminated user fields no longer reach the request stage; SOCKS5
   greeting/auth-failure/method-refusal/isolated UDP shapes are not auto-block
   eligible.
@@ -198,13 +365,23 @@ release has been created. The latest published release remains v1.0.0. See
   bounded incremental reanalysis; TLS offered vs negotiated versions are
   paired instead of treating legacy `0x0303` as TLS 1.3.
 - UDP first-datagram-only blind spot replaced with a bounded 16-datagram
-  window per direction; DNS answers across datagrams are retained.
+  window per direction; DNS answers across datagrams are retained, without
+  duplicating payload bytes (length window + flattened prefix).
 - Replay decisions use capture timestamps consistently (missing/backwards/
   identical defined) and finalized flow totals are independent of event ring
-  bounds.
+  bounds; runtime `capture.pcap_file` uses replay clock/single-worker order.
 - Inline verdict loop survives malformed/recoverable NFQUEUE packets with
-  bounded retry; nftables helper rolls back exactly and detects concurrent/
-  modified tables.
+  bounded retry; fail-closed now drops malformed/unsupported L3 instead of
+  accepting; an unexpected loop exit revokes enforcement capability and
+  falls back to monitor with readiness error. nftables helper rolls back
+  exactly, rejects empty owner hashes/symlinks and detects concurrent/modified
+  tables.
+- Flow capacity eviction no longer removes recently touched flows one at a
+  time; tuple-reuse check/snapshot/reset is atomic; GC re-checks freshness and
+  terminated state; capture thread no longer blocks per frame on a full queue;
+  fragment expiry scan throttling/drop counting and inspect/PCAP report bounds
+  fixed; raw console apply errors stay inline and no longer arm enforcement
+  from a single click.
 
 ## [1.2.0] - 2026-12-18
 

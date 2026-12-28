@@ -91,14 +91,18 @@ Check observation honestly with the console visibility check or:
 
 ```bash
 sudo axion --config /etc/axion/axion.toml readiness
-curl -s http://127.0.0.1:8787/api/v1/readiness \
-  -H "X-Axion-Token: $(sudo cat /etc/axion/axion.token)"
+# Feed the root-only token to curl via stdin config so it is not in argv.
+printf 'header = "X-Axion-Token: %s"\n' "$(sudo cat /etc/axion/axion.token)" \
+  | curl -sS -K - http://127.0.0.1:8787/api/v1/readiness
 # POST /api/v1/readiness/test runs a bounded harmless UDP visibility probe.
 ```
 
 `waiting_for_traffic` is not ready; a remote VPS only observes traffic that
 traverses its captured interface, and a non-forwarding host does not see
-traffic between other hosts.
+traffic between other hosts. Setting `capture.pcap_file` makes `axion start`
+replay a file instead of opening live capture: runtime replay enables the
+capture-timestamp replay clock and a single-worker ordered pipeline, and
+stopping capture resets the replay clock. It remains monitor-only.
 
 ## Inline enforcement with nftables
 
@@ -126,9 +130,10 @@ sudo ./scripts/install-nfqueue.sh --apply --hook all --management-ports 22,8787
 
 By default the generated forward chain queues **both directions** of forwarded
 TCP/UDP (`meta l4proto { tcp, udp } counter queue num <N> bypass`) rather than
-only a few destination ports. It accepts `iifname/oifname "lo"` and both source
-and destination traffic on the management ports (default TCP 22 and 8787) before
-the queue. The generated chain has this shape:
+only a few destination ports. It accepts `iifname/oifname "lo"` and **only
+destination management ports** (default TCP 22 and 8787) before the queue; a
+client-chosen source port 22/8787 is deliberately not exempt. The generated
+chain has this shape:
 
 ```nft
 table inet axion_dpi {
@@ -137,7 +142,6 @@ table inet axion_dpi {
 
     iifname "lo" accept comment "axion: loopback bypass"
     oifname "lo" accept comment "axion: loopback bypass"
-    tcp sport { 22 , 8787 } accept comment "axion: management bypass"
     tcp dport { 22 , 8787 } accept comment "axion: management bypass"
 
     meta l4proto { tcp, udp } counter queue num 0 bypass comment "axion: dpi queue"
@@ -145,10 +149,20 @@ table inet axion_dpi {
 }
 ```
 
+The engine's `firewall.bypass_tcp_ports` matches this direction-aware model:
+only the flow's server/destination management TCP port plus `bypass_cidrs` is
+exempt (including replies on that established flow); a remote client cannot
+bypass rules or NFQUEUE by choosing source port 22 or 8787.
+
 Use `--hook all` only when you deliberately need host-local input/output traffic
-inspected; the helper still bypasses loopback and management ports. Override
-`AXION_NFQUEUE_PORTS`, `AXION_NFQUEUE_INTERFACES`, `AXION_MANAGEMENT_PORTS` or
-`AXION_STATE_DIR` if needed. For nonstandard SSH ports, include them in
+inspected; the helper still bypasses loopback and destination management ports.
+Override `AXION_NFQUEUE_PORTS`, `AXION_NFQUEUE_INTERFACES`,
+`AXION_MANAGEMENT_PORTS` or `AXION_STATE_DIR` if needed. The helper's default
+state root is `/var/lib/axion-nft` (not the service-writable state directory);
+overrides must be root-owned, non-symlink, mode `0700`/not group- or
+world-writable. State/owner/snapshot/lock symlinks and ownership are checked,
+an empty recorded owner hash is rejected, and `--status` never prints the
+confirmation token. For nonstandard SSH ports, include them in
 `--management-ports` in both the helper and `firewall.bypass_tcp_ports`.
 
 ### Timed arming, confirmation and rollback
@@ -165,17 +179,20 @@ sudo ./scripts/install-nfqueue.sh --confirm <token>
 sudo ./scripts/install-nfqueue.sh --status
 # Explicit exact rollback to the latest or a named snapshot:
 sudo ./scripts/install-nfqueue.sh --rollback
-sudo ./scripts/install-nfqueue.sh --rollback /var/lib/axion/nft/axion_dpi.snapshots/<file>.nft
+sudo ./scripts/install-nfqueue.sh --rollback /var/lib/axion-nft/nft/axion_dpi.snapshots/<file>.nft
 # Remove the Axion-owned table (snapshot retained):
 sudo ./scripts/install-nfqueue.sh --remove
 ```
 
 `--arm-timeout` starts a detached watchdog independent of the SSH session that
 restores the exact prior table (or removes the table if none existed) if the
-token is not confirmed before the deadline. Snapshots and the owner record live
-under `/var/lib/axion/nft/` (`0700`); the latest 20 snapshots are retained. A
-conflict check compares structural table hashes (ignoring live counters) so an
-operator-modified table is never silently replaced.
+token is not confirmed before the deadline. The confirmation token is shown
+when arming and is never printed by `--status`. Snapshots and the owner record
+live under `/var/lib/axion-nft/nft/` (`0700` root:root, with the same
+non-symlink/ownership checks); the latest 20 snapshots are retained. A
+non-empty recorded table hash is required and the conflict check compares
+structural table hashes (ignoring live counters) so an operator-modified table
+or an invalid owner record is never silently replaced.
 
 Then start Axion with `mode = "enforce"` or the console's enforced dry-run/
 enforce ladder:
@@ -214,7 +231,10 @@ There are two independent mechanisms:
 1. **nftables `bypass` flag**: if no userspace listener is attached, the kernel
    accepts the packet. This is what protects the host when Axion is stopped.
 2. **`firewall.fail_open`**: sets `NFQA_CFG_F_FAIL_OPEN`; when the queue is full,
-   the kernel accepts instead of dropping.
+   the kernel accepts instead of dropping. Separately, if Axion's parser cannot
+   parse an L3 payload (malformed or unsupported), `fail_open = false`
+   (fail-closed) now **drops** that payload and records an enforcement error;
+   `fail_open = true` accepts it.
 
 Axion fails startup if it cannot bind its queue; it will not silently run while
 claiming enforcement. If boot ordering can race, load the nftables rule with
@@ -224,14 +244,17 @@ listener is healthy. For fail-closed, remove `bypass` and set
 helper), then ensure restart supervision and boot ordering.
 
 Runtime NFQUEUE receive/send errors are logged and counted
-(`metrics.enforcement_errors`). The one ordered verdict loop is intentionally
-simple; if it exits unexpectedly (closed socket/permission loss), Axion shuts
-down so systemd restart policy and kernel/nftables fail flags govern the
-outcome. Monitor `/api/v1/overview` (or legacy `/api/status`),
-`enforcement_errors` and the service state; `axion doctor`, readiness checks and
+(`metrics.enforcement_errors`). If the verdict loop exits unexpectedly (closed
+socket/permission loss), Axion revokes `can_enforce`, falls back to monitor
+mode, and readiness reports `error` with "NFQUEUE verdict loop stopped
+unexpectedly" so status/console no longer claim enforcement is active; systemd
+restart policy and kernel/nftables fail flags govern the traffic outcome.
+Monitor `/api/v1/overview` (or legacy `/api/status`), `enforcement_errors`,
+readiness state and the service state; `axion doctor`, readiness checks and
 the console's Capture & Enforcement screen surface the same checks. The
 installer/readiness checks warn when management bypass ports do not include SSH
-or the API port.
+or the API port. Management-port exemptions are destination/server-port only as
+described above.
 
 ### Fragmentation and first-packet behaviour
 
@@ -309,16 +332,28 @@ sudo bash ./install.sh --profile api-only           # browser-setup bootstrap pa
 ```
 
 It installs the `axion` system user/group, binary (`/usr/local/bin/axion`),
-config, systemd unit, man page and state directory, with an install lock, private
-temporary storage, exact ownership/modes and atomic replacement. Existing
-configs are kept unchanged unless `--force-config` is passed; legacy
-`mode = "enforce"` configs are not started/restarted without explicit
-`--start`/`--yes`/confirmation. Known-good snapshots are written to
-`/var/lib/axion/install-backups/<timestamp>/`; the `KNOWN_GOOD` marker and
-`latest-known-good` pointer support `--rollback`, and failed health checks or
-interrupted upgrades restore the previous binary/config/unit and restart the
-previous service. `install.sh --status`, `--diagnostics`, `--update`, `--repair`
-and `--uninstall [--purge]` are available on repeat runs.
+config, systemd unit, man page and state directory, with an install lock
+(`/run/lock/axion-install.lock`; refuses a predictable `/tmp` fallback, symlink
+locks and non-writable `/run/lock`), private temporary storage, exact
+ownership/modes and atomic replacement. Root-owned files are staged in
+root-owned parent filesystems rather than inside service-writable directories;
+the installed binary is always `0755 root:root` (setuid/setgid/sticky and
+group/world write bits are never inherited). Existing configs are kept
+unchanged unless `--force-config` is passed; legacy `mode = "enforce"` configs
+are not started/restarted without explicit `--start`/`--yes`/confirmation.
+Known-good snapshots are written to the root-only, non-symlink
+`/var/lib/axion-install-backups/` (`0700 root:root`, validated not
+group/world-writable) outside the service-writable state directory; snapshot
+directories are validated and symlinked entries are refused. The `KNOWN_GOOD`
+marker and `latest-known-good` pointer support `--rollback`, and failed health
+checks or interrupted upgrades restore the previous binary/config/unit and
+restart the previous service (fresh-install failure cleanup removes newly
+created config/state dirs and user/group). Staged backup/rollback also refuses
+a symlinked backup root. `install.sh --status`, `--diagnostics`, `--update`,
+`--repair` and `--uninstall [--purge]` are available on repeat runs; purge
+first writes a root-only `0600` archive of config, state and installer
+snapshots under `/root/` and refuses to proceed if that archive cannot be
+created, then removes those paths plus user/group.
 
 The installed unit is generated from the final config. Its `ExecStart` is:
 
@@ -415,8 +450,11 @@ allowed_hosts = ["axion.example.com"]   # reverse-proxy Host header(s)
 cookie_secure = true                    # when served over HTTPS
 ```
 
-or `AXION_API_TOKEN`. Configuration validation rejects a non-loopback bind
-without a token unless `allow_insecure_remote = true` is explicitly set.
+or `AXION_API_TOKEN`. Configuration validation rejects tokens shorter than 12
+characters and rejects a non-loopback bind without a token unless
+`allow_insecure_remote = true` is explicitly set. `/api/v1/session` also
+validates `Host` like every other API route (`/api/health` is the only public
+route exempt).
 
 ### First-boot setup and Quick Monitor
 
@@ -439,8 +477,13 @@ starts the data path. The earlier setup bug that inherited `backend = "none"`
 into Quick Monitor is fixed: a generated monitor config always uses
 `backend = "auto"` and an intentional existing `backend = "none"` is preserved,
 not silently replaced. The setup mutation is accepted without a token only from
-loopback while setup is required; see [CONSOLE.md](CONSOLE.md#first-boot-setup)
-and [API.md](API.md#first-boot-setup).
+a direct loopback connection while setup is required: loopback TCP peer,
+explicit loopback `Host` (`localhost`, `127.0.0.0/8` or `::1`), and no
+reverse-proxy forwarding headers (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`,
+etc.). A local reverse proxy with an external Host or forwarding headers is
+rejected. If starting the selected data path fails, the previous configuration
+is restored before the error is returned. See
+[CONSOLE.md](CONSOLE.md#first-boot-setup) and [API.md](API.md#first-boot-setup).
 
 For remote access, tunnel the console port with the printed command, for example
 `ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 host` (use a different local port such
@@ -473,10 +516,17 @@ live data.
 
 The System → Configuration editor and Policies → Apply draft write the
 configured TOML file atomically after validation and compilation, keeping an
-owner-only backup in the state directory. API/token changes apply after a
-restart; policy/rules/thresholds apply live. `SIGHUP` and
-`POST /api/rules/reload` reload from disk through the same validation path.
-Backups may contain secrets; protect the state directory accordingly.
+owner-only backup in the state directory. Raw TOML **Apply configuration** now
+opens a confirmation modal listing changed sections and security/data-path
+warnings; drafts that set `mode = "enforce"` with `dry_run = false` show a
+danger warning and require the dedicated **Confirm and arm enforcement** button,
+which directs operators to **Capture & Enforcement** for impact preview, timed
+rollback and emergency disarm. Apply failures are shown inline in the modal.
+API/token changes apply after a restart; policy/rules/thresholds apply live.
+`SIGHUP` and `POST /api/rules/reload` reload from disk through the same
+validation path. Backups may contain secrets; protect the state directory
+accordingly. The audit trail (`audit.jsonl`) rotates at startup and in-process
+when the active file exceeds 10 MiB.
 
 ### Public demo hosting
 
@@ -490,25 +540,50 @@ example. No hosted demo URL is maintained by this repository.
 ## Capacity planning
 
 - Set `general.max_flows` to roughly your peak concurrent connections plus
-  headroom; the table evicts oldest-idle entries and finalized records retain a
-  bounded deque (65,536) plus a monotonic total. A measured TLS-heavy replay
-  used roughly 6.0 KiB peak RSS per live flow in this build (process baseline
-  included); plan capacity from your own flow mix. The console System page shows
-  a small-VPS profile with memory/flow/reassembly utilization and saturation/
-  degraded-visibility warnings.
-- `max_reassembly_bytes` is per TCP direction per flow. 256 KiB is generous for
-  handshake/metadata; lower it on memory-constrained routers. UDP retains at
-  most 16 datagrams per direction (within parser input caps).
-- Capture `queue_capacity` x snaplen bounds in-flight capture memory.
+  headroom; when the table reaches capacity, eviction runs under an eviction
+  lock and batches removals down to a 90% low watermark, never removing a flow
+  touched since the scan. Finalized records retain a bounded deque (65,536)
+  plus monotonic total/dropped counters. A measured TLS-heavy replay used
+  roughly 6.0 KiB peak RSS per live flow in this build (process baseline
+  included); plan capacity from your own flow mix. The backend derives a
+  small-VPS profile from `/proc/meminfo` available memory and exposes it in
+  `/api/v1/readiness` and diagnostics: recommended vs configured `max_flows`,
+  `max_reassembly_bytes` (64 KiB = `MAX_INSPECT_BYTES`), `queue_capacity`,
+  `event_capacity` and `history_seconds`, assuming a 16 KiB estimated flow
+  working set and a worst-case reassembly bound of
+  `max_flows × max_reassembly_bytes × 2`. It reserves at least half of
+  available memory for the OS/other services and warns when configured
+  worst-case reassembly exceeds available memory. The profile is **advisory**
+  and never written to config automatically; the console System page shows
+  recommended vs configured and host available/total memory.
+- `max_reassembly_bytes` is per TCP direction per flow. Classification analyzes
+  at most 64 KiB per direction (`MAX_INSPECT_BYTES`) with bounded reanalysis
+  runs. 256 KiB is generous for full reassembly prefixes; lower it on
+  memory-constrained routers (64 KiB is the profile recommendation). Pending
+  out-of-order TCP segments are capped at 64 entries per direction as well as
+  bytes; overflow clears pending data and marks the stream truncated. UDP
+  retains a bounded 16-datagram length window and bounded flattened prefix per
+  direction without duplicating every datagram's bytes.
+- Capture `queue_capacity` x snaplen bounds in-flight capture memory. The
+  capture thread uses non-blocking `try_send` per frame: a full queue drops and
+  counts immediately instead of stalling capture, and shutdown is fast. Kernel
+  capture drops sampled about once per second (`AF_PACKET PACKET_STATISTICS`
+  or libpcap `pcap_stats`) are folded into `capture_drops` alongside queue-full
+  drops.
 - `firewall.queue_max_len` bounds kernel queue memory.
 - One NFQUEUE verdict loop processes packets serially; size queues for bursts and
   monitor `enforcement_errors`. Passive mode uses multiple workers with AF_PACKET
-  `recvmmsg` batching.
+  `recvmmsg` batching. Running with `capture.pcap_file` enables the
+  capture-timestamp replay clock and a single ordered worker; stopping capture
+  resets the replay clock.
 - Event history is bounded by `event_capacity`; rate history by
-  `history_seconds`. Watch `parser_truncations`, `reassembly_truncations`,
-  `budget_exhaustions`, `flow_expirations`, `ambiguities` and drop counters as
-  visibility-pressure signals; readiness marks degraded visibility when loss
-  counters are raised.
+  `history_seconds`. Fragment expiry scans are throttled to `timeout / 4` and
+  dropped fragments are counted in `fragment_drops`; evicted flow records are
+  counted in `finalized_dropped`/`events_dropped` alongside their retained
+  totals. Watch `parser_truncations`, `reassembly_truncations`,
+  `budget_exhaustions`, `flow_expirations`, `fragment_drops`, `ambiguities` and
+  drop counters as visibility-pressure signals; readiness marks degraded
+  visibility when loss counters are raised.
 
 ## Verification and troubleshooting
 
@@ -516,8 +591,9 @@ example. No hosted demo URL is maintained by this repository.
 axion status
 curl -s http://127.0.0.1:8787/api/health
 sudo axion --config /etc/axion/axion.toml readiness
-curl -s http://127.0.0.1:8787/api/v1/readiness \
-  -H "X-Axion-Token: $(sudo cat /etc/axion/axion.token)"
+# Feed the root-only token to curl via stdin config so it is not in argv.
+printf 'header = "X-Axion-Token: %s"\n' "$(sudo cat /etc/axion/axion.token)" \
+  | curl -sS -K - http://127.0.0.1:8787/api/v1/readiness
 sudo bash ./install.sh --status
 axion doctor
 sudo ./scripts/install-nfqueue.sh --status
@@ -529,10 +605,13 @@ journalctl -u axion -f
 | Symptom | Checks |
 |---|---|
 | Readiness `waiting_for_traffic` | Capture is running but nothing reached the engine; run the visibility check, ensure traffic traverses the selected interface/host, check CAP_NET_RAW and interface selection. Do not treat `/api/health` as ready. |
-| Readiness `degraded` / high truncation counters | Raise `queue_capacity`, `max_reassembly_bytes`, `flow_idle_timeout_seconds`/memory budget, reduce load or narrow scope; inspect small-VPS profile in System. |
+| Readiness `degraded` / high truncation counters | Raise `queue_capacity`, `max_reassembly_bytes`, `flow_idle_timeout_seconds`/memory budget, reduce load or narrow scope; inspect small-VPS profile in System (recommended vs configured from host memory, advisory only). |
+| Readiness `error` / "NFQUEUE verdict loop stopped unexpectedly" | The verdict loop exited; enforcement capability was revoked and mode fell back to monitor. Inspect `journalctl -u axion`, kernel/queue permissions and `enforcement_errors`, then restart/re-arm after fixing. The kernel/nftables fail mode governs traffic meanwhile. |
+| API validation rejects `api.token` | Token is shorter than 12 characters (or empty/control/long); generate a long random value and restart Axion. |
+| Raw config apply did not arm enforcement by one click | System → Configuration shows a confirmation modal; `mode = "enforce"` with `dry_run = false` requires **Confirm and arm enforcement** and points to Capture & Enforcement for preview/timed rollback/disarm. |
 | Console unreachable remotely | Stay loopback-only; use printed `ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 <host>` (change local port if busy). Do not bind publicly to fix connectivity. |
 | Setup config shows mode mismatch / `restart_pending` | Configured mode/dry-run differs from effective; restart service to apply (`systemctl restart axion`), or check restart-pending reasons in status/readiness. |
-| Upgrade failed / rolled back | Check `/var/lib/axion/install-backups/` and `install.sh --status`; restore explicitly with `sudo bash ./install.sh --rollback`. |
+| Upgrade failed / rolled back | Check `/var/lib/axion-install-backups/` and `install.sh --status`; restore explicitly with `sudo bash ./install.sh --rollback`. |
 | `AF_PACKET socket failed` | root/`CAP_NET_RAW`; interface name |
 | `bind netlink socket failed` | root/`CAP_NET_ADMIN` |
 | Traffic hangs after starting | queue rule without `bypass`, Axion not running/crashed; use `install-nfqueue.sh --rollback` or timed arming from a rescue session |
@@ -544,7 +623,7 @@ journalctl -u axion -f
 | API 403 `bad_host` | add the reverse-proxy hostname to `api.allowed_hosts` |
 | Config editor says read-only | config file/dir not writable by service user (see `ReadWritePaths`) |
 | Rules/endpoint policy reload 400/422 | `axion rules validate`; prior policy stays active; check JSON schema/path id and CIDRs |
-| High capture_drops | raise queue_capacity or reduce packet rate/workers |
+| High capture_drops | raise queue_capacity or reduce packet rate/workers; `capture_drops` includes immediate full-queue drops and kernel-reported AF_PACKET/libpcap drops sampled ~1s |
 | PCAP upload rejected at 65 MiB | capture exceeds the 64 MiB upload limit; use `axion inspect` |
 | Pi-hole integration error/degraded | Check `GET /api/v1/integrations/pihole/health` `last_error`; validate URL/HTTPS certificate, password/application password (`AXION_PIHOLE_PASSWORD` overrides file), Pi-hole v6 reachability and rate limits. Stale snapshots are retained while backing off; recovery is automatic. See [INTEGRATIONS.md](INTEGRATIONS.md#troubleshooting). |
 | WireGuard unavailable / permission error | `sudo modprobe wireguard`; `axion doctor`; grant `CAP_NET_ADMIN` (+ `CAP_NET_RAW` for capture); check `ip`/`nft` on PATH and a writable state directory. See [WIREGUARD.md](WIREGUARD.md#troubleshooting). |

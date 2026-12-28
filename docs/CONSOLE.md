@@ -44,7 +44,9 @@ capture/queue controls, alert changes) is rejected by the server. The console
 shows a persistent banner so the state is never ambiguous. Quick Monitor
 configures a generated management token automatically.
 
-To unlock management manually, generate a long random token and restart Axion:
+To unlock management manually, generate a long random token (configuration
+validation rejects tokens shorter than 12 characters; the setup wizard enforces
+the same minimum) and restart Axion:
 
 ```bash
 openssl rand -hex 32
@@ -53,7 +55,7 @@ openssl rand -hex 32
 ```toml
 [api]
 bind = "127.0.0.1:8787"
-token = "paste-the-generated-token"
+token = "replace-with-a-long-random-token"
 ```
 
 The browser login exchanges the token once for an `HttpOnly;
@@ -100,41 +102,77 @@ Opening the console shows a full-screen wizard before normal navigation:
 
 The status card shows version, configured/effective mode, interface/backend,
 capture source, last packet, observed scope, console URL/SSH forwarding
-command, next action, readiness state/checks, warnings and limitations. It
-offers a **visibility check** that sends a bounded harmless UDP probe and
-explains recovery when no packets reach the engine. A running HTTP endpoint or
-saved config alone is shown as "Configuration saved - checking readiness", not
-as ready. Setup cancellation changes nothing.
+command, next action, readiness state/checks, warnings and limitations. Its
+result heading matches the actual readiness state ("Axion is enforcing policy.",
+"Axion is evaluating policy in dry-run.", "Configuration saved — visibility
+degraded.", "Axion is running API-only (no traffic inspected).", or
+"Axion is monitoring.") rather than a generic success message. It offers a
+**visibility check** that sends a bounded harmless UDP probe and explains
+recovery when no packets reach the engine. A running HTTP endpoint or saved
+config alone is shown as "Configuration saved - checking readiness", not as
+ready. If automatic sign-in after setup fails, the card offers a **Sign in with
+this token** retry button. Setup cancellation changes nothing; if starting the
+selected data path fails, the previous configuration is restored before the
+error is returned so a failed wizard attempt does not leave a half-applied
+config.
 
 The setup mutation is the one deliberate exception to tokenless read-only mode:
-it is accepted only from loopback, only while `setup_wizard` is true, and still
-passes Host/Origin checks. A management token configured by the wizard takes
-effect immediately and the browser is signed in. Console bind changes apply
-after the next Axion restart. After setup the wizard never appears again
-(unless `setup_wizard` is set back to true in the config). For Quick Monitor
-deployments the token lives only in `/etc/axion/axion.toml` (`0640 root:axion`)
-and root-only `/etc/axion/axion.token` (`0600 root:root`); it is never printed,
-logged, placed in URLs or passed on command lines.
+it is accepted only from a **direct loopback connection**, only while
+`setup_wizard` is true. The TCP peer must be loopback, the request must carry an
+explicit loopback `Host` header (`localhost`, `127.0.0.0/8` or `::1`), and it
+must not include reverse-proxy forwarding headers (`Forwarded`,
+`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`,
+`X-Client-IP`, `CF-Connecting-IP`, `True-Client-IP`). A local reverse proxy that
+forwards an allowed external `Host` or adds forwarding headers is rejected even
+though the TCP peer is `127.0.0.1`. A management token configured by the wizard
+must be at least 12 characters and takes effect immediately; the browser is
+signed in. Console bind changes apply after the next Axion restart. After setup
+the wizard never appears again (unless `setup_wizard` is set back to true in
+the config). For Quick Monitor deployments the token lives only in
+`/etc/axion/axion.toml` (`0640 root:axion`) and root-only
+`/etc/axion/axion.token` (`0600 root:root`); it is never printed, logged, placed
+in URLs or passed on command lines. The wizard's optional service switches use
+accessible names, visible keyboard focus and a 44×26 px target; mode choices
+expose `aria-pressed`.
 
 ## Screens
 
 ### Overview
 
-Live sensor identity, throughput/PPS history, active flows, decisions,
-enforcement status, protocol distribution, top destinations, recent detections
-and recent flows. Overview also surfaces configured/effective/restart-pending
-mode, a **visibility check and warnings** card (capture path/interface/observed
-scope/gateway/backend/source, packets/last packet, drops/errors/saturation,
-readiness checks, next action, "What would happen if I enabled blocking?" and
-limitations), and the small-VPS pressure warning when drops/truncations or
-budget exhaustion occur. Every number is measured or derived from the running
-engine; the console labels simulated actions when enforcement is not active.
+The first screen answers three operational questions as cards before the
+detailed dashboard:
+
+1. **Am I seeing traffic?** - readiness state, packets total, last-packet age
+   and capture interface/source, with a link to Capture scope and a "host not
+   forwarding" warning when applicable.
+2. **What was detected?** - top protocols plus recent detections with flow
+   number, label, target, action and confidence; each detection opens the flow
+   Decision Trace.
+3. **What would happen if I enabled blocking?** - a windowed estimate from
+   `GET /api/v1/enforcement/impact` (`would_drop` of `sampled_flows` retained
+   flows over the 5-minute window, caveat, and a note when heuristic-only flows
+   would not auto-block without an explicit rule), plus the current effective
+   mode. The caveat says this is a windowed estimate over currently retained
+   flows, not a guarantee, and early packets/fragments may already pass before
+   classification. Links open Policies preview and Capture & Enforcement.
+
+The **visibility check and warnings** panel follows immediately below those
+cards. Running the harmless UDP probe places its result directly under the
+panel header (not below the fold), scrolls it into view and moves focus to it
+(respecting reduced motion). The panel also surfaces configured/effective/
+restart-pending mode, capture path/observed scope/gateway/backend/source,
+packets/last packet, drops/errors/saturation counters, readiness checks, next
+action, "What would happen if I enabled blocking?" summary and limitations.
+Every number is measured or derived from the running engine; the console labels
+simulated actions when enforcement is not active.
 
 ### Flows and Decision Trace
 
 Search and filter by IP, port, SNI/host, DNS, protocol, category, action,
-blocked state, confidence range and time. Click any flow to open the Decision
-Trace drawer:
+blocked state, confidence range (min/max) and time window (`since`/`until`
+datetime-local inputs converted to `since_ms`/`until_ms` in the query).
+Requests are generation-sequenced so a slower earlier response cannot overwrite
+a newer filter result. Click any flow to open the Decision Trace drawer:
 
 ![Decision Trace](assets/console-decision-trace.png)
 
@@ -144,10 +182,15 @@ The drawer shows:
   direction, handshake stage, evidence strength, per-finding confidence/score,
   reason codes, first-seen time, auto-action eligibility badge, evidence lines
   and limitation;
-- a Decision Trace timeline of action transitions and handshake stages, plus
-  the exact rule/precedence decision (global allowlist -> blocklist -> ALLOW
-  rules -> endpoint policies -> remaining rules -> built-in auto policy ->
-  default action) with reasons for each step;
+- a Decision Trace timeline of action transitions and a **Handshake stage
+  timeline** ordered by first-seen time showing direction, handshake stage,
+  observed layer, confidence, evidence excerpts, finding limitation, an
+  "action eligible" badge when applicable and a **strongest evidence** badge for
+  the finding that best supports the decision, plus the exact rule/precedence
+  decision (global allowlist -> blocklist -> ALLOW rules -> endpoint policies
+  -> remaining rules -> built-in auto policy -> default action) with reasons
+  for each step. Expired rules appear as skipped with a "rule expired" reason;
+  rule expiry is covered in [RULES.md](RULES.md#time-limited-rules-and-temporary-allow-exceptions);
 - matched endpoint policy provenance (`endpoint:<id>`, `endpoint_policy`,
   scope/owner/source and no-protocol-detection-credit note) when applicable;
 - "Why allowed?" and "Why blocked?" framing/wording for the current action;
@@ -159,30 +202,55 @@ The drawer shows:
 
 Copy JSON or print the drawer for case notes; the drawer also offers local
 "Flag false positive (local)" feedback (pending review, never sent to the
-server). Filters and selected flows are shareable through the hash URL.
+server). Filters and selected flows are shareable through the hash URL. The
+drawer traps keyboard focus while open and returns focus on Escape/close.
 
 ### Detections
 
 ![Detections](assets/console-detections.png)
 
 Triage detection events with filters/facets for action, protocol, category and
-matched rule, confidence/blocked filters, shareable detail drawer links, CSV/
-JSONL export, structured finding details and links back to the originating
-flow. Events include the real matched rule/protocol/confidence and evidence.
+matched rule, confidence range (min/max), blocked filter, time window
+(`since`/`until` datetime-local inputs converted to `since_ms`/`until_ms`),
+shareable detail drawer links, CSV/JSONL export, structured finding details and
+links back to the originating flow. List requests use generation sequencing to
+avoid stale responses. Events include the real matched rule/protocol/confidence
+and evidence.
+
+The detail drawer renders only the separately fetched `detailEvent` record. If
+that fetch fails it shows a retryable inline error with a **Retry** button
+rather than silently reusing a list row; if the event is no longer retained it
+shows an explicit empty-buffer message. Empty states avoid pointing at Demo Lab
+when demo mode is disabled (for example `inspect --serve` or demo-disabled
+deployments) and instead suggest PCAP Lab or observing captured traffic.
 
 Two local-only quality workflows are built in:
 
 - **Detection quality** - import a sanitized summary JSON (for example a lab
-  `summary.json`) from the local file picker. The page shows baseline vs
-  candidate counts (TP/FP/TN/FN, sessions/flows, precision/recall/F1 with
-  "insufficient data" for empty denominators), per-family rows, misses and
-  false alarms, warnings, and explicit data-source labels (synthetic/demo/lab/
-  live/unrecognised). It never uploads the file or contacts the network; small
-  summaries are regression evidence, not Internet-wide accuracy.
+  `summary.json`) from the local file picker. In addition to the generic
+  baseline/candidate schema, the importer parses the real Axion two-VPS lab
+  summary schema: it aggregates
+  `hosts.<host>.evaluations.binary_default_block` (`tp`/`fp`/`tn`/`fn`) across
+  hosts, summarizes `hosts.<host>.evaluations.families` (`total`,
+  `expected_protocol_present`, `client_success`, `origin_success`,
+  `unintended_block` as per-family notes rather than a confusion matrix), reads
+  `baseline_comparison.confusion.baseline`/`candidate` and
+  `baseline_comparison.families.<family>.baseline`, and maps `regressions` to
+  misses and false alarms (`unintended_auto_block`, `false_positive`,
+  `false_alarm` kinds become false alarms; other kinds become misses). It
+  warns that the result is a controlled Axion two-VPS lab sample, not
+  Internet-wide accuracy, and infers source `lab` when no source field is
+  present. The page shows baseline vs candidate counts (TP/FP/TN/FN,
+  sessions/flows, precision/recall/F1 with "insufficient data" for empty
+  denominators), per-family rows, misses and false alarms, warnings, and
+  explicit data-source labels (synthetic/demo/lab/live/unrecognised). It never
+  uploads the file or contacts the network; small summaries are regression
+  evidence, not Internet-wide accuracy.
 - **Local false-positive feedback** - flag events/flows as false positives
   (browser local storage only), review status as pending/confirmed/dismissed,
-  add notes or remove entries. Confirming only changes the local note; it never
-  changes server policy, model, or ground truth.
+  add notes or remove entries, and **Export JSON** the local feedback list
+  (including `local_only: true`). Confirming only changes the local note; it
+  never changes server policy, model, or ground truth.
 
 ### Policies
 
@@ -190,19 +258,33 @@ Two local-only quality workflows are built in:
 
 Policy Studio is a draft-based workflow:
 
-1. Edit rules, default action, global allow/block CIDRs, `allow_overrides` and
+1. Edit rules (including an optional local **Expires at** datetime field,
+   converted to `expires_ms`), default action (`allow`, `monitor`, `log`,
+   `drop` or `reject`), global allow/block CIDRs, `allow_overrides` and
    thresholds. The draft is compared against the active policy. Rule matching
    is finding-scoped when protocol/category selectors are present (the UI
-   explains legacy flow-level semantics for rules without selectors).
+   explains legacy flow-level semantics for rules without selectors). Rules
+   with `expires_ms` show a **time-limited** or **expired** badge and the
+   expiry time; expired rules are skipped with a Decision Trace "rule expired"
+   step. This is useful for a temporary ALLOW exception. Expiry is passive;
+   one-click rollback remains deleting an endpoint policy or restoring a config
+   backup.
 2. **Lint** flags disabled rules, catch-all rules, shadowed matchers, allow
    override interactions and duplicates.
 3. **Simulate / preview** evaluates the draft in isolation against retained
    flows, an embedded sample capture or a completed PCAP Lab job. It shows
    current vs draft action/rule per flow, the full candidate trace, grouped
    affected services and likely collateral impact without writing anything.
+   A stale simulation detects changes to the draft **or** to the selected
+   source/sample/job, and lists larger affected sets with a notice that only
+   the first 60 rows are shown while grouped impact covers all of them.
 4. **Apply draft** validates, compiles, backs up the previous config file and
    swaps the policy atomically with optimistic concurrency. Invalid drafts are
-   rejected and the active policy stays in place.
+   rejected and the active policy stays in place; the apply modal shows any
+   inline apply error instead of closing silently. Every successful config
+   mutation refreshes the backup list. **Refresh** asks before discarding a
+   dirty draft, and a `beforeunload` guard warns on navigation with unsaved
+   changes.
 
 The same page includes an **Endpoint policies** panel for explicit, time-bound
 denies of enrolled endpoints. Enroll/update/disable/delete policies with id,
@@ -212,7 +294,8 @@ these policies deny an enrolled endpoint, appear in Decision Trace as
 `endpoint:<id>` with source `endpoint_policy`, earn **no protocol-detection
 credit**, respect explicit allow precedence (when `allow_overrides` is on), and
 are audited on enrollment and rollback. Deletion is immediate config rollback
-with backup/audit.
+with backup/audit and remains the one-click rollback path. The panel refreshes
+backups after every config mutation.
 
 ### Integrations
 
@@ -226,6 +309,9 @@ navigation; demo simulated data appears in Demo Lab):
   queries, password/application password with clear option) that writes
   validated config atomically and applies at runtime; requires authenticated
   operator access (token mode), with explicit read-only notice otherwise;
+  unsaved edits disable **Test connection**, mark any previous test result as
+  stale with "settings changed since the last test", and saving clears the
+  test result;
 - authenticated **Test connection** and **Sync now** controls;
 - DNS KPIs, query history stacked chart, allowed vs blocked breakdown, top
   queried/blocked domains, query types, active clients, upstream stats and a
@@ -295,7 +381,11 @@ Upload a pcap/pcapng (≤64 MiB, streamed to an owner-only temp file) or replay
 one of the embedded samples through an isolated monitor-only engine. Jobs are
 bounded, cancellable, deletable and expire after one hour. Results include
 flows, detections and decision metadata without touching live capture,
-enforcement or policy.
+enforcement or policy. Reports are capped at 2,000 flows / requested limit
+(including `flow_records`) and pcapng files are limited to 64 interface blocks.
+The results tabs implement the ARIA tab pattern (`tablist`/`tab`/`tabpanel`,
+roving `tabindex`, Left/Right arrow keys); when read-only, the dropzone is
+`aria-disabled` and not keyboard-focusable for upload.
 
 ### Alerts
 
@@ -303,27 +393,44 @@ In-app alert inbox with configurable rules (actions, categories, protocols,
 matched rule names, minimum confidence and cooldowns), acknowledge/ack-all and
 an optional webhook destination with HMAC-SHA256 signing. Webhooks are strictly
 opt-in; alert matching runs on a bounded background worker so packet processing
-never waits on disk or network I/O.
+never waits on disk or network I/O. Webhook URLs reject embedded credentials
+(`user:pass@`) and fragments; use the signing secret field for HMAC signing.
+The UI displays only the webhook host[:port], and delivery errors are sanitized
+so URL path/query tokens are not shown or stored.
 
 ### System
 
 - **Configuration**: raw TOML editor with validation, optimistic concurrency,
   secret redaction placeholder and restart-required reporting; previous files
-  are backed up.
+  are backed up. **Apply configuration** opens a confirmation modal listing the
+  changed sections and security/data-path warnings instead of applying on one
+  click. If the draft sets `mode = "enforce"` with `dry_run = false` (arming
+  enforcement), the modal shows a danger warning and a dedicated **Confirm and
+  arm enforcement** button pointing operators to **Capture & Enforcement** for
+  impact preview, timed rollback and emergency disarm. Apply failures appear
+  inline in the modal.
 - **Logs**: bounded in-process structured log ring with level filter.
 - **Audit trail**: management mutations with actor, target, summary, result
-  and remote address; persisted to `audit.jsonl` when a state directory exists.
+  and remote address; persisted to `audit.jsonl` when a state directory exists
+  (rotated at startup and in-process when the active file exceeds 10 MiB).
 - **Backups**: list and restore configuration backups (owner-only files).
-- **Small-VPS profile & memory pressure**: derives flow table utilization,
-  reassembly budget upper bound, active/memory usage and saturation from live
-  metrics/config; shows warnings and repair advice when capture/queue drops,
-  truncations, budget exhaustion or errors degrade visibility instead of
-  silently losing data. Readiness/degraded states link here.
+- **Small-VPS profile & memory pressure**: the backend derives advisory
+  recommendations from host memory (`/proc/meminfo` available memory) and
+  returns `host_memory` and `small_vps_profile` in readiness/diagnostics. The
+  page shows host available/total memory and recommended vs configured
+  `max_flows`, `max_reassembly_bytes` (64 KiB recommendation, 16 KiB estimated
+  flow working set, worst-case `max_flows × max_reassembly_bytes × 2`),
+  `queue_capacity`, `event_capacity` and `history_seconds`, plus a warning
+  when configured worst-case reassembly exceeds available host memory. It
+  also shows live flow-table utilization, RSS, saturation and degraded-
+  visibility warnings. The profile is advisory only and is never written back
+  to the config automatically.
 - **About & diagnostics**: build metadata and a one-click redacted support
   bundle (token, password and webhook secrets excluded; event metadata may still
-  be sensitive). The bundle includes non-secret WireGuard state (public keys,
-  interface, NAT, peer stats) but never private keys. Setup/readiness
-  diagnostics report configured/effective/restart-pending mode without secrets.
+  be sensitive). The bundle includes host memory/small-VPS profile, non-secret
+  WireGuard state (public keys, interface, NAT, peer stats) but never private
+  keys. Setup/readiness diagnostics report configured/effective/restart-pending
+  mode without secrets.
 
 ### Demo Lab
 
@@ -350,8 +457,39 @@ rule fields, shortcuts and safe inspection guidance.
 |---|---|
 | `Ctrl/⌘ K` | Open command palette (navigate screens or run actions). |
 | `?` | Open Reference. |
-| `Esc` | Close modal, drawer or palette. |
+| `Esc` | Close modal, drawer, palette or the mobile sidebar (returning focus). |
 | Row click | Open Flow/Detection detail with shareable URL. |
+
+The command palette traps Tab focus inside the dialog, restores focus to the
+previously focused control on close, and shows a visible focus ring. On mobile
+viewports the sidebar uses `visibility: hidden`/removal semantics when closed
+(not just off-screen), exposes `aria-expanded`/`aria-controls`, moves focus to
+the first navigation item on open and returns focus to the menu button on
+Escape. Light and dark theme tokens for muted/faint text, accents, status
+colours and the demo badge meet WCAG AA contrast (4.5:1 for normal text), and
+the live status header distinguishes SSE "Live" from HTTP fallback "Polling"
+instead of labelling polling as connected.
+
+## Accessibility and interaction notes
+
+- Setup switches have accessible names, a visible focus outline and a 44×26 px
+  target; mode choices expose `aria-pressed`; the result heading matches the
+  readiness state; failed post-setup auto-sign-in can be retried.
+- Policies warns before Refresh discards a dirty draft, guards
+  navigation/unload with a `beforeunload` prompt, shows an inline apply error in
+  the confirmation modal, refreshes backups after every config mutation, detects
+  stale simulation when source/sample/job changes, and notes when only the first
+  60 simulation rows are rendered.
+- Flows and Detections offer blocked, maximum-confidence and since/until time
+  filters with local datetime inputs converted to `since_ms`/`until_ms`; list
+  responses are generation-sequenced.
+- PCAP Lab uses full tab ARIA and Left/Right arrow navigation; its read-only
+  dropzone is `aria-disabled` and skipped in tab order.
+- Integrations disables Pi-hole **Test connection** (and labels any result
+  stale) while the form is dirty, clearing the result on save.
+- Detections exposes local false-positive feedback **Export JSON**; Decision
+  Trace includes the Handshake stage timeline with direction, stage,
+  confidence, evidence, limitation and the strongest-evidence badge.
 
 ## Frontend development
 

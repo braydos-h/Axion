@@ -207,7 +207,9 @@ credential setup, connection test/sync controls, DNS KPIs, query history
 chart, allowed vs blocked breakdown, top queried/blocked domains, active
 clients, upstream stats, bounded query history with filters, DNS-to-flow
 correlation evidence and diagnostics (last sync/failure/recovery, poll
-counters, session renewals, cache usage). Overview shows a compact Pi-hole
+counters, session renewals, cache usage). Unsaved form edits disable **Test
+connection** and mark any previous test result stale ("settings changed since
+the last test"); saving clears the result. Overview shows a compact Pi-hole
 panel and failure/recovery notices. Flows and Detections display correlation
 columns and detailed evidence/caveats in their drawers; Flow Decision Trace
 includes a dedicated DNS correlation section. Demo Lab scenario #8 shows a
@@ -261,8 +263,9 @@ replayed DNS answer, client and destination flow match.
    and press **Test connection** or **Sync now**. Or check:
 
    ```bash
-   curl -s -H "X-Axion-Token: $TOKEN" \
-     http://127.0.0.1:8787/api/v1/integrations/pihole/health | jq
+   # Pass the token through a curl stdin config, not command-line argv.
+   printf 'header = "X-Axion-Token: %s"\n' "$TOKEN" \
+     | curl -sS -K - http://127.0.0.1:8787/api/v1/integrations/pihole/health | jq
    ```
 
 6. On the console host, ensure outbound access to the Pi-hole API port is

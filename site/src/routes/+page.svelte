@@ -84,7 +84,7 @@
   const faqs = [
     {
       q: 'Does Axion run on Linux only?',
-      a: 'Yes. The prepared Axion 2.0.0 one-file installer targets Linux x86_64 and aarch64 and defaults to Quick Monitor (passive capture, loopback console, generated token, blocking off); the latest published v1.0.0 archives target the same platforms. Live capture uses AF_PACKET or libpcap, and inline enforcement uses NFQUEUE with nftables queue rules. Offline inspection, the local demo and the embedded console are ordinary userspace tools.'
+      a: 'Yes. The prepared Axion 2.0.0 one-file installer targets Linux x86_64 and aarch64 and defaults to Quick Monitor (passive capture, loopback console, generated token of at least 12 characters, blocking off), with root-only snapshots in /var/lib/axion-install-backups outside the service-writable state directory; the latest published v1.0.0 archives target the same platforms. Live capture uses AF_PACKET or libpcap, and inline enforcement uses NFQUEUE with nftables queue rules. Offline inspection, the local demo and the embedded console are ordinary userspace tools.'
     },
     {
       q: 'Do I need root to inspect traffic?',
@@ -254,8 +254,11 @@
           <li><span class="step-tag mono">04</span><div><strong>Apply with a backup</strong><span>Swap atomically with optimistic concurrency; invalid drafts leave the active policy untouched.</span></div></li>
         </ol>
         <p class="policy-studio-note">
-          The comparison above is a curated example and is kept separate from those operator controls. There is no
-          Apply button here.
+          Rules can carry an optional <code>expires_ms</code> (UI "Expires at") for time-limited blocks or temporary
+          ALLOW exceptions; expired rules are skipped with a Decision Trace "rule expired" step. Raw TOML apply
+          opens a confirmation modal listing changed sections/warnings, and arming <code>mode = "enforce"</code>
+          with <code>dry_run = false</code> requires a dedicated danger confirmation. The comparison above is a
+          curated example and is kept separate from those operator controls. There is no Apply button here.
           <a class="link-subtle" href={href('/console/')}>See the console tour</a>
           or read the <a class="link-subtle" href={href('/docs/console/#policies')}>Policy Studio guide</a>.
         </p>

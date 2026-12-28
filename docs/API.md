@@ -31,8 +31,8 @@ Axion is a **single-operator** console. There are no user accounts or roles.
 
 | Configuration | Behaviour |
 |---|---|
-| `api.token` unset | Console and read-only API are available: GET/HEAD plus side-effect-free config validation, rule lint and policy simulation POSTs. Every other state-changing non-demo request returns `403 read_only`, except the first-boot `POST /api/v1/setup/apply` from loopback while `general.setup_wizard` is true. WireGuard client-config downloads (they contain private keys) also return `403 forbidden` until a token is configured. |
-| `api.token` set | API requests need a bearer token or a login session. The browser exchanges the token for an `HttpOnly; SameSite=Strict` session cookie. |
+| `api.token` unset | Console and read-only API are available: GET/HEAD plus side-effect-free config validation, rule lint and policy simulation POSTs. Every other state-changing non-demo request returns `403 read_only`, except the direct-loopback first-boot `POST /api/v1/setup/apply` while `general.setup_wizard` is true (see [First-boot setup](#first-boot-setup)). WireGuard client-config downloads (they contain private keys) also return `403 forbidden` until a token is configured. |
+| `api.token` set | API requests need a bearer token or a login session. The browser exchanges the token for an `HttpOnly; SameSite=Strict` session cookie. Configuration validation requires a token of at least 12 characters (the setup wizard enforces the same minimum). |
 | `axion demo` | Demo-only runtime: only `/api/demo/*` mutations are allowed; everything else returns `403 demo_read_only`. |
 | `axion inspect --serve` | Always loopback, monitor-only, token cleared, read-only mutations rejected. |
 
@@ -46,7 +46,8 @@ Authorization: Bearer <api.token>
 ```
 
 `axion status`, `axion rules list` and `axion rules reload` read `api.token` from
-the same config file (or `AXION_API_TOKEN`), or accept `--token`.
+the same config file (or `AXION_API_TOKEN`), or accept `--token` (prefer the
+config file/env so the value is not exposed in local process arguments).
 
 ### Browser session authentication (console)
 
@@ -61,11 +62,17 @@ the same config file (or `AXION_API_TOKEN`), or accept `--token`.
 
 The browser never stores the management token in local or session storage.
 Login is rate limited (10 failed attempts per minute per peer). Session IDs
-are random 256-bit values; CSRF tokens are random 128-bit values. Every `/api/*` data/control request validates its `Host` header against
-loopback names, the bind IP, literal IP hosts when bound to a wildcard address,
-and any `api.allowed_hosts` entries. Foreign hosts are rejected with `403
-bad_host` (DNS-rebinding protection). Unsafe requests with an `Origin` header
-must match `Host`.
+are random 256-bit values; CSRF tokens are random 128-bit values generated
+from the OS CSPRNG (`getrandom` on Linux), and random ID generation fails
+closed rather than falling back to time/PID values. Config validation rejects a
+configured `api.token` shorter than 12 characters.
+
+Every `/api/*` data/control request, including `/api/v1/session` (login and
+session status), validates its `Host` header against loopback names, the bind
+IP, literal IP hosts when bound to a wildcard address, and any
+`api.allowed_hosts` entries. Foreign hosts are rejected with `403 bad_host`
+(DNS-rebinding protection). Only `/api/health` (liveness) and static console
+assets are exempt. Unsafe requests with an `Origin` header must match `Host`.
 
 The CLI/bearer path still works concurrently with browser sessions. Changing
 `api.token` via config requires a process restart before the new token is
@@ -95,6 +102,11 @@ accepted.
   PCAP uploads use a dedicated 64 MiB streamed limit.
 - Webhooks are opt-in and only triggered by operator configuration. Alert
   secrets are never returned; only whether one is configured and the host.
+  Webhook URLs reject embedded userinfo (`user:pass@`) and fragments, and use
+  `webhook_secret` for HMAC-SHA256 signing instead of URL credentials. Stored
+  webhook host display is host[:port] only (no userinfo, path, query or
+  fragment), and transport error text is sanitized so webhook URLs and query
+  tokens are not persisted or returned through the API.
 - WireGuard private keys are never returned by status/peer/diagnostics
   endpoints; only server/peer **public** keys appear. Client configs (which
   contain the peer's private key) are returned once at peer creation and from
@@ -140,20 +152,28 @@ the normal UI on these endpoints until setup is applied. See
 | `POST` | `/api/v1/setup/apply` | Complete setup. Body: `{interface, backend?, promiscuous?, mode?, dry_run?, api_bind?, api_token?, wireguard?: {enabled, endpoint_host?, nat?}, pihole?: {enabled, url?, password?}}`. Writes validated TOML, starts capture/enforcement/WireGuard, clears `setup_wizard`, and returns `{message, restart_required, token_applied, capture, enforcement, wireguard, initial_restart_required}`. |
 
 `apply` is the only mutation accepted without a token in read-only mode, and
-only from a loopback peer while setup is still required. Once `setup_wizard`
-is false it returns `409`. A non-empty `api_token` is installed immediately in
+only from a direct loopback connection while setup is still required: the TCP
+peer must be loopback, the request must carry an explicit loopback `Host`
+header (`localhost`, `127.0.0.0/8` or `::1`), and it must not contain
+reverse-proxy forwarding headers (`Forwarded`, `X-Forwarded-For`,
+`X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, `X-Client-IP`,
+`CF-Connecting-IP`, `True-Client-IP`). A local reverse proxy that preserves an
+allowed external `Host` or adds forwarding headers is rejected. Once
+`setup_wizard` is false it returns `409`. A non-empty `api_token` (minimum 12
+characters, also enforced by config validation) is installed immediately in
 the running server (the browser then logs in with `POST /api/v1/session`);
 `api_bind` changes still need a process restart. Invalid interface, bind,
-subnet, WireGuard or Pi-hole settings are rejected before startup, and a data
-path that fails to start leaves the wizard open for correction.
+subnet, WireGuard or Pi-hole settings are rejected before startup, and if the
+selected data path fails to start the previous configuration is restored and
+the wizard stays open for correction.
 
 ## Session endpoints
 
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/api/health` | Public liveness: `{status, service, version}`. |
-| `GET` | `/api/v1/session` | Public. Returns `authenticated`, `auth_required`, `read_only`, `actor`, `csrf_token` (when cookie-authenticated), `auth_method`, `demo_only`, `demo_enabled`, `setup_required`, `version`. |
-| `POST` | `/api/v1/session` | `{"token":"..."}` — creates a browser session cookie and returns CSRF token. Login failures are rate limited. |
+| `GET` | `/api/v1/session` | Public liveness of session state; **Host-header validated** like other API routes. Returns `authenticated`, `auth_required`, `read_only`, `actor`, `csrf_token` (when cookie-authenticated), `auth_method`, `demo_only`, `demo_enabled`, `setup_required`, `version`. |
+| `POST` | `/api/v1/session` | `{"token":"..."}` - creates a browser session cookie and returns CSRF token. Host-header validated (foreign Host returns `403 bad_host` even before token check); login failures are rate limited. |
 | `DELETE` | `/api/v1/session` | Removes the current session and expires the cookie. |
 
 ## Readiness and visibility
@@ -179,15 +199,29 @@ Readiness is authenticated like other `/api/*` routes when a token is configured
 - `last_packet_ms`, `last_packet_age_ms`, `packets_total`, `bytes_total`
 - `capture_drops`, `queue_drops`, `enforcement_errors`, `parser_truncations`,
   `reassembly_truncations`, `budget_exhaustions`, `flow_expirations`,
-  `ambiguities`, `finalized_flows`
+  `ambiguities`, `finalized_flows`, `finalized_dropped`, `events_dropped`,
+  `fragment_drops`, `flow_reuses`
+- `host_memory`: `{total_bytes, available_bytes, source}` read from
+  `/proc/meminfo` (or zeros/`source: "unavailable"` when unreadable)
+- `small_vps_profile` (advisory only; never written to config):
+  `memory_total_bytes`, `memory_available_bytes`, `memory_source`,
+  `configured_*` and `recommended_*` for `max_flows`,
+  `max_reassembly_bytes` (recommended 64 KiB = `MAX_INSPECT_BYTES`),
+  `queue_capacity`, `event_capacity`, `history_seconds`,
+  `estimated_flow_working_set_bytes` (16 KiB),
+  `configured_worst_case_reassembly_bytes`
+  (`max_flows × max_reassembly_bytes × 2`), `memory_budget_exceeded` and
+  `notes`. Recommendations reserve at least half of available memory.
 - `observed_scope`: `interface`, `backend`, `capture_source`, `gateway`
   (`net.ipv4.ip_forward`), `include_outgoing`, `promiscuous`, `directions`,
   `wireguard_tunnel`
 - `warnings` (non-gateway host, non-loopback interface scope, WireGuard capture
-  mismatch, per-packet inline caveat)
+  mismatch, per-packet inline caveat, configured worst-case reassembly budget
+  above available host memory)
 - `checks`: `[{id, status: "pass"|"warn"|"fail"|"info", detail}]` for `setup`,
   `config`, `observation_path`, `privileges`, `traffic_observed`,
-  `visibility_budget`, `management_rescue` and `service_context`
+  `visibility_budget`, `management_rescue`, `memory_budget` and
+  `service_context`
 - `limitations` (encrypted payloads stay opaque; readiness verifies this host's
   observation path only)
 
@@ -203,11 +237,14 @@ Readiness is authenticated like other `/api/*` routes when a token is configured
 | `api_only` | No capture backend/enforcement/WireGuard path configured; explicitly unready. |
 | `degraded` | Traffic observed but capture/queue drops or enforcement errors raised; not `ready`. |
 | `stopped` | No observation path active and not configured API-only. |
-| `error` | Capture reported a last error. |
+| `error` | Capture reported a last error, or an attached NFQUEUE verdict loop stopped unexpectedly (`observation_path` check detail reports the error; enforcement capability is revoked and mode falls back to monitor). |
 
 `ready` is true only when setup is complete, an observation path is active,
 traffic has been observed, there is no capture error or loss/degradation and the
-state is not `waiting_for_traffic`, `api_only`, `stopped` or `error`.
+state is not `waiting_for_traffic`, `api_only`, `stopped` or `error`. When
+configured worst-case reassembly (`max_flows × max_reassembly_bytes × 2`)
+exceeds available host memory, the `memory_budget` check warns and a warning
+notes the small-VPS profile; the profile is advisory and never auto-applied.
 
 `POST /api/v1/readiness/test` returns:
 
@@ -314,8 +351,12 @@ selectors).
 `metrics.parser_truncations`, `metrics.reassembly_truncations`,
 `metrics.flow_expirations`, `metrics.ambiguities`,
 `metrics.budget_exhaustions`, `metrics.finalized_flows`,
-`metrics.flow_reuses`, `metrics.fragment_drops`, `metrics.parse_errors` and
-`capture`/`enforcement` states.
+`metrics.finalized_dropped`, `metrics.events_dropped`,
+`metrics.fragment_drops`, `metrics.flow_reuses`, `metrics.parse_errors` and
+`capture`/`enforcement` states. `finalized_dropped` counts finalized flow
+records dropped by the bounded retained deque; `events_dropped` counts events
+evicted from the bounded event ring; `fragment_drops` counts dropped fragment
+cache entries/payloads; `flow_reuses` counts atomic tuple-reuse resets.
 
 ## Streaming and export
 
@@ -326,9 +367,10 @@ event: status
 data: {"version":"2.0.0","mode":"monitor", ... }
 ```
 
-`curl -N http://127.0.0.1:8787/api/v1/stream` is useful for debugging. The
-console automatically falls back to polling `/api/v1/overview` if SSE
-disconnects.
+`curl -N http://127.0.0.1:8787/api/v1/stream` is useful for debugging. At most
+32 concurrent live SSE streams are served per process; further connections get
+`503` with `{error, code: "stream_limit"}`. The console automatically falls back
+to polling `/api/v1/overview` if SSE is unavailable or disconnected.
 
 ```bash
 curl -s -o flows.jsonl 'http://127.0.0.1:8787/api/v1/export/flows'
@@ -357,13 +399,13 @@ concurrency uses the policy version (`expected_version`); stale writes return
 | `POST` | `/api/v1/config/validate` | `{"raw":"<TOML>"}` — returns `{valid, issues}` without writing. Allowed in read-only mode. |
 | `GET` | `/api/v1/config/backups` | List owner-only backups in the state directory. |
 | `POST` | `/api/v1/config/backups/{name}/restore` | Validate and apply a previous backup. |
-| `GET` | `/api/v1/rules` | Compiled rules with live hit counts, policy settings and thresholds. Requires the full runtime. |
-| `POST` | `/api/v1/rules` | Create one `RuleConfig`; name conflicts return `409`. |
-| `PUT` | `/api/v1/rules` | Bulk replace `{rules, policy?, auto_block_confidence?, monitor_confidence?, detection_enabled?, expected_version?}` — the Policy Studio Apply action. |
+| `GET` | `/api/v1/rules` | Compiled rules with live hit counts, policy settings and thresholds. Requires the full runtime. Each rule may include optional `expires_ms` (Unix ms). |
+| `POST` | `/api/v1/rules` | Create one `RuleConfig` (including optional `expires_ms`); name conflicts return `409`. |
+| `PUT` | `/api/v1/rules` | Bulk replace `{rules, policy?, auto_block_confidence?, monitor_confidence?, detection_enabled?, expected_version?}` - the Policy Studio Apply action. |
 | `PUT` / `DELETE` | `/api/v1/rules/{name}` | Update or delete one rule by name. |
 | `POST` | `/api/v1/rules/{name}/toggle` | `{"enabled": true}` or `{"enabled": false}`. |
-| `POST` | `/api/v1/rules/lint` | `{rules, allow_overrides?}` — returns duplicate/unguarded/disabled warnings without writing. Allowed in read-only mode. |
-| `POST` | `/api/v1/rules/simulate` | `{rules?, policy?, auto_block_confidence?, monitor_confidence?, detection_enabled?, source: "recent_flows", "fixture" or "pcap_job", sample_id?, job_id?, limit?}` — evaluates a draft in isolation and returns per-flow current vs candidate decisions, traces, lint and explicit limits. Allowed in read-only mode; unknown sources return 400. |
+| `POST` | `/api/v1/rules/lint` | `{rules, allow_overrides?}` - returns duplicate/unguarded/disabled warnings without writing. Allowed in read-only mode. |
+| `POST` | `/api/v1/rules/simulate` | `{rules?, policy?, auto_block_confidence?, monitor_confidence?, detection_enabled?, source: "recent_flows", "fixture" or "pcap_job", sample_id?, job_id?, limit?}` - evaluates a draft in isolation and returns per-flow current vs candidate decisions, traces, lint and explicit limits. Allowed in read-only mode; unknown sources return 400. A `pcap_job` source truncates the stored report flows to `limit` rather than returning more than requested. |
 | `PUT` | `/api/v1/policy` | Update policy settings and thresholds without replacing rules. |
 | `GET` | `/api/v1/catalog` | Allowed actions, transports, directions, protocol registry entries, categories, finding fields, match fields and match semantics. |
 | `GET` | `/api/v1/samples` | Embedded sample capture list for simulation and PCAP Lab. |
@@ -372,12 +414,20 @@ concurrency uses the policy version (`expected_version`); stale writes return
 | `PUT` | `/api/v1/endpoint-policies/{id}` | Replace an existing policy; body `id` must match path. Preserves `created_ms` when 0; audited through config apply. Returns `{message, outcome, policies}`. |
 | `DELETE` | `/api/v1/endpoint-policies/{id}` | Remove/roll back a policy; audited as `endpoint_policy.rollback`. Returns `{message, outcome, policies}`. |
 
+Rule `expires_ms` is an optional absolute Unix-millisecond timestamp evaluated on
+the engine clock (capture timestamps during replay). Once `now_ms > expires_ms`
+the rule is skipped and Decision Trace records a `rule expired` step; use it
+for time-limited exceptions such as a temporary ALLOW rule. Expiry does not
+remove the rule from the config file; delete it or restore a config backup for
+rollback.
+
 Endpoint policies never create protocol findings and earn no protocol-detection
 credit. In evaluation they run after global allow/block lists and ALLOW rules
 (when `allow_overrides = true`) and before the remaining rules; disabled or
 expired entries appear in Decision Trace but do not match. All mutations
 require management auth (or return `403 read_only`/`demo_read_only`) and use
-the same atomic config write/backup mechanism.
+the same atomic config write/backup mechanism. Deleting an endpoint policy is
+the one-click rollback path (`endpoint_policy.rollback`).
 
 Config changes that only affect policy, rules, thresholds, endpoint policies,
 allow/block lists and detection toggles hot-apply immediately. Capture,
@@ -406,11 +456,19 @@ own dedicated `inet axion_wireguard` table.)
 | `POST` | `/api/v1/enforcement/mode` | `{"mode":"monitor"}` or `{"mode":"enforce"}` — runtime mode switch. |
 | `POST` | `/api/v1/enforcement/dry-run` | `{"enabled":true}` or `{"enabled":false}` — evaluate policy but accept packets. |
 | `POST` | `/api/v1/enforcement/disarm` | One-click safety: monitor mode + dry-run enabled. |
-| `GET` | `/api/v1/enforcement/impact` | Windowed estimate over retained flows (`sampled_flows`, `would_drop`, `by_rule`, caveat). |
+| `GET` | `/api/v1/enforcement/impact` | Windowed estimate over currently retained flows (`window_ms` 300000, `sampled_flows`, `would_drop`, `by_rule`, `heuristic_generation`, `mode`, `dry_run`, `enforcement_active`, caveat). Heuristic-only flows count separately and never auto-block without an explicit rule. |
 | `GET` | `/api/v1/system/doctor` | Preflight checks, interfaces, capabilities, capture/enforcement state. |
 
 `enforcement/mode` returns `409` if enforcement cannot be activated (for example
-passive capture without an NFQUEUE backend).
+passive capture without an NFQUEUE backend). Engine management-port bypass is
+flow-direction aware: only the flow's server/destination TCP port in
+`firewall.bypass_tcp_ports` plus `firewall.bypass_cidrs` is exempt (replies on
+an exempt established flow are exempt too); a client-chosen source port 22/8787
+does not bypass rules or NFQUEUE. With `firewall.fail_open = false`,
+parser-malformed/unsupported L3 payloads are dropped and counted as enforcement
+errors instead of accepted; fail-open accepts them. If the NFQUEUE verdict loop
+exits unexpectedly, capability is revoked, mode falls back to monitor and
+readiness reports `error` with "NFQUEUE verdict loop stopped unexpectedly".
 
 ## PCAP Lab
 
@@ -419,13 +477,16 @@ passive capture without an NFQUEUE backend).
 | `GET` | `/api/v1/pcap/jobs` | List bounded in-memory jobs (max 20 retained, max 2 running). |
 | `POST` | `/api/v1/pcap/jobs` | `multipart/form-data` with one `file` field (pcap/pcapng, ≤64 MiB, streamed to an owner-only temp file). Returns a job. |
 | `POST` | `/api/v1/pcap/samples/{id}` | Queue an embedded sample by ID (see `/api/v1/samples`). |
-| `GET` | `/api/v1/pcap/jobs/{id}` | Job summary and full inspection report when complete. |
+| `GET` | `/api/v1/pcap/jobs/{id}` | Job summary and full inspection report when complete. The stored report is shared (`Arc`) and not deep-cloned per GET. |
 | `POST` | `/api/v1/pcap/jobs/{id}/cancel` | Request cancellation. |
 | `DELETE` | `/api/v1/pcap/jobs/{id}` | Delete job and its temporary upload. |
 
 Jobs replay through an isolated, monitor-only engine with the current policy
 and never touch live capture or enforcement. Completed jobs expire after one
-hour and temporary files are removed on startup.
+hour and temporary files are removed on startup. PCAP jobs cap reports at 2,000
+flows; both `flows` and `flow_records` are bounded by the requested limit while
+`finalized_total`/`finalized_dropped` report complete streaming totals. pcapng
+inputs with more than 64 interface blocks are rejected as malformed.
 
 ## Alerts
 
@@ -442,11 +503,17 @@ processing never waits on disk or the network. Webhooks are strictly opt-in.
 | `POST` | `/api/v1/alerts/ack-all` | Acknowledge all retained alerts. |
 
 Alert rule matching fields: `actions`, `categories`, `protocols`, `rule_names`,
-`min_confidence`, and optional per-rule `cooldown_seconds`. Webhook deliveries
-use `Content-Type: application/json`, no redirects, 5-second timeout, up to 3
+`min_confidence`, and optional per-rule `cooldown_seconds`. Webhook URLs must
+be `http://` or `https://`, at most 2048 characters, with a host and without
+embedded userinfo (`user:pass@`) or fragments; use `webhook_secret` for
+HMAC-SHA256 signing. The API exposes only `webhook_host` (host[:port] with
+userinfo/path/query/fragment stripped) and `webhook_secret_configured`, never
+the URL query/path token or secret. Webhook deliveries use
+`Content-Type: application/json`, no redirects, 5-second timeout, up to 3
 attempts, and optional `X-Axion-Signature: sha256=<hex>` HMAC-SHA256 over the
-exact JSON body. The alert inbox retains at most 500 alerts and 200 delivery
-records.
+exact JSON body. Transport errors persisted in the delivery log are sanitized
+to `[webhook-url]` so URL/query tokens are not retained or returned. The alert
+inbox retains at most 500 alerts and 200 delivery records.
 
 ## Integrations
 
@@ -508,8 +575,8 @@ unspecified fallbacks are rejected with a message asking to set
 | `GET` | `/api/v1/system/doctor` | Capability, interface, capture, enforcement and config preflight checks. |
 | `GET` | `/api/v1/system/interfaces` | Enumerated network interfaces. |
 | `GET` | `/api/v1/system/logs?limit=N&level=warn` | Bounded in-process log ring (secrets redacted). |
-| `GET` | `/api/v1/system/audit?limit=N&action=...` | Bounded in-memory + append-only audit trail of management mutations. |
-| `GET` | `/api/v1/system/diagnostics` | Single support bundle: redacted config, rules, metrics, capabilities, interfaces, doctor checks, logs and audit. Token/secrets omitted, but event metadata may contain addresses/SNI/DNS — treat as sensitive. |
+| `GET` | `/api/v1/system/audit?limit=N&action=...` | Bounded in-memory + append-only audit trail of management mutations. `audit.jsonl` rotates at 10 MiB at startup and in-process when the active file exceeds the limit. |
+| `GET` | `/api/v1/system/diagnostics` | Single support bundle: redacted config, rules, metrics, capabilities, interfaces, `host_memory`, `small_vps_profile`, doctor checks, logs and audit. Token/secrets omitted, but event metadata may contain addresses/SNI/DNS - treat as sensitive. |
 
 ## Legacy endpoints
 
@@ -564,20 +631,28 @@ With a token configured:
 ```bash
 export AXION_API_TOKEN='long-random-token'
 
+# Feed the token to curl through a stdin config so it is not in argv.
+curl_config() { printf 'header = "X-Axion-Token: %s"\n' "$AXION_API_TOKEN"; }
+
 # Liveness and session state
 curl -s http://127.0.0.1:8787/api/health
-curl -s -H "X-Axion-Token: $AXION_API_TOKEN" http://127.0.0.1:8787/api/v1/session
+curl_config | curl -sS -K - http://127.0.0.1:8787/api/v1/session
 
-# Browser-style login + CSRF for a scripted mutation
+# Browser-style login + CSRF for a scripted mutation. Build the JSON body from
+# the environment rather than putting the token in a process argument.
 COOKIE_JAR=$(mktemp)
+LOGIN_BODY=$(mktemp)
+chmod 600 "$COOKIE_JAR" "$LOGIN_BODY"
+trap 'rm -f "$COOKIE_JAR" "$LOGIN_BODY"' EXIT
+jq -n '{token: env.AXION_API_TOKEN}' > "$LOGIN_BODY"
 CSRF=$(curl -s -c "$COOKIE_JAR" -H 'content-type: application/json' \
-  -d "{\"token\":\"$AXION_API_TOKEN\"}" \
+  --data-binary "@$LOGIN_BODY" \
   http://127.0.0.1:8787/api/v1/session | jq -r .csrf_token)
 curl -s -b "$COOKIE_JAR" -H "X-Axion-CSRF: $CSRF" -H 'content-type: application/json' \
   -d '{"mode":"monitor"}' http://127.0.0.1:8787/api/v1/enforcement/mode
 
 # Bearer-style mutation (no CSRF needed)
-curl -s -H "X-Axion-Token: $AXION_API_TOKEN" -H 'content-type: application/json' \
+curl_config | curl -sS -K - -H 'content-type: application/json' \
   -d '{"raw":"..."}' http://127.0.0.1:8787/api/v1/config
 
 # CLI helpers
@@ -588,11 +663,13 @@ axion rules reload
 axion doctor --json           # exits non-zero when any check fails
 ```
 
-Readiness requires the token only when configured; on the host the installer's
-root-only copy can be supplied via `--token` or `AXION_API_TOKEN`:
+Readiness requires the token only when configured; on the host run the root
+CLI (it reads the root-only config/copy) or export `AXION_API_TOKEN`. Avoid
+passing `--token` on the command line because argv is visible to local
+processes:
 
 ```bash
 sudo axion --config /etc/axion/axion.toml readiness
-curl -s http://127.0.0.1:8787/api/v1/readiness \
-  -H "X-Axion-Token: $(sudo cat /etc/axion/axion.token)"
+printf 'header = "X-Axion-Token: %s"\n' "$(sudo cat /etc/axion/axion.token)" \
+  | curl -sS -K - http://127.0.0.1:8787/api/v1/readiness
 ```

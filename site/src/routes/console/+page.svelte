@@ -59,7 +59,7 @@
           <h3><span class="block-icon" aria-hidden="true"><LockKeyhole size={17} strokeWidth={1.8} /></span>Quick Monitor and Read-only by default</h3>
           <p>
             The one-file installer's Quick Monitor writes a private loopback monitor config with a generated
-            token and blocking off. Without <code>api.token</code>, the console and API are read-only: status,
+            token (minimum 12 characters for configured/setup tokens) and blocking off. Without <code>api.token</code>, the console and API are read-only: status,
             flows, detections, diagnostics, exports, config validation, lint and draft simulation work, while
             every mutation is rejected by the server. To unlock management, a token is exchanged once for an
             <code>HttpOnly; SameSite=Strict</code> session cookie plus a per-session CSRF token; the token is
@@ -76,34 +76,48 @@
           <h3><span class="block-icon" aria-hidden="true"><BookOpen size={17} strokeWidth={1.8} /></span>Investigate, triage, enforce</h3>
           <ul class="support-list">
             <li>
-              <strong>Readiness and Visibility check</strong> separate a live API from real capture: state,
-              observed scope, last packet, drops/truncations, gateway/WireGuard warnings, SSH forwarding command
-              and a harmless UDP probe with recovery advice.
+              <strong>Overview and readiness</strong> start with three answer cards - <em>Am I seeing traffic?</em>,
+              <em>What was detected?</em> and <em>What would happen if I enabled blocking?</em> (windowed
+              retained-flow impact estimate with caveat). Readiness and the visibility check separate a live API
+              from real capture: state, observed scope, last packet, drops/truncations, gateway/WireGuard warnings,
+              SSH forwarding command and a harmless UDP probe with recovery advice; results appear immediately
+              under the panel header. The System page derives an advisory small-VPS profile from
+              <code>/proc/meminfo</code>, showing recommended vs configured limits and host available/total memory
+              (never auto-written).
             </li>
             <li>
               <strong>Decision Trace and structured findings</strong> show per-finding protocol, family, layer,
-              direction, handshake stage, evidence strength, score, reason codes and limitations, with why
-              allowed/blocked and action transitions. <strong>Policies</strong> adds preview grouping/collateral and
-              explicit <strong>Endpoint policies</strong> that deny enrolled destinations with no
-              protocol-detection credit.
+              direction, handshake stage, evidence strength, score, reason codes and limitations, plus a Handshake
+              stage timeline with the strongest-evidence badge and why allowed/blocked/action transitions.
+              <strong>Policies</strong> adds preview grouping/collateral, rule <code>expires_ms</code> editing for
+              time-limited rules and temporary ALLOW exceptions (expired rules show "rule expired"; deletion/config
+              restore remains rollback), and explicit <strong>Endpoint policies</strong> that deny enrolled
+              destinations with no protocol-detection credit. System raw-config apply requires confirmation with
+              changed-section warnings and a dedicated arm-enforcement button.
             </li>
             <li>
               <strong>PCAP Lab</strong> accepts a capture up to 64 MiB or an embedded sample, replays it through
-              an isolated monitor-only engine, and bounds/uploads/jobs expire after one hour.
+              an isolated monitor-only engine with bounded reports (2,000 flows, pcapng ≤64 interface blocks),
+              uses ARIA tabs with arrow keys, and expires jobs after one hour.
             </li>
             <li>
               <strong>Alerts</strong> adds an in-app inbox, configurable matching rules and cooldowns, and opt-in
-              webhooks signed with HMAC-SHA256.
+              webhooks signed with HMAC-SHA256; URLs reject embedded credentials/fragments and errors redact URL
+              query tokens.
             </li>
             <li>
               <strong>Capture &amp; Enforcement</strong> runs the capability and interface preflight, shows
               NFQUEUE state and the monitor -&gt; dry run -&gt; enforce ladder, and offers an emergency disarm back
-              to monitor + dry run. Axion never edits nftables for you.
+              to monitor + dry run. Axion never edits nftables for you; the helper keeps destination-only
+              management bypasses and root-only state.
             </li>
             <li>
-              <strong>Detections</strong> includes Detection quality local summary JSON import and local
-              false-positive feedback review; <strong>System</strong> holds the raw TOML editor, logs, audit trail,
-              backups, small-VPS profile and redacted diagnostics bundle.
+              <strong>Detections</strong> includes Detection quality local summary JSON import (including the real
+              Axion two-VPS lab summary schema, with lab/not-Internet-wide warnings) plus local false-positive
+              feedback review/JSON export; <strong>System</strong> holds the raw TOML editor with a changed-section
+              confirmation modal and dedicated arm-enforcement warning, logs, rotating audit trail, backups, the
+              derived small-VPS profile and redacted diagnostics bundle. Light/dark contrast, keyboard focus,
+              command palette and mobile sidebar behavior follow WCAG AA/accessibility fixes.
             </li>
           </ul>
           <div class="support-links">

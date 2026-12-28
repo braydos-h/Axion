@@ -22,20 +22,39 @@ responses, installer supply-chain spoofing, and browser-based localhost attacks
   absolute paths, `..`, symlinks/hardlinks/devices) and ELF machine metadata.
   Bad signature/digest/version/architecture/filename/size fails non-zero before
   any system change. `SHA256SUMS` alone is integrity/transport only, not release
-  identity; `--release-key` overrides trust only when supplied explicitly by the
-  operator. The private signing key is never committed or placed in the
-  repository; test keys are generated outside the tree.
+  identity; the bootstrap `install.sh` digest is published in the same
+  co-hosted `SHA256SUMS` as the archives, so a bootstrap fetched beside a
+  tampered archive/checksum file cannot authenticate itself. Fetch `install.sh`
+  over a trusted channel (or independently verify its digest) and verify the
+  signed manifest for the archive; `--release-key` overrides trust only when
+  supplied explicitly by the operator. The private signing key is never
+  committed or placed in the repository; test keys are generated outside the
+  tree. In the release workflow the staged signing key is deleted immediately
+  after signing (trap cleanup) and an `if: always()` step removes the staged
+  signing directory.
 - Quick Monitor writes the generated management token only to
   `/etc/axion/axion.toml` (`0640 root:axion`) and a root-only operator copy
-  `/etc/axion/axion.token` (`0600 root:root`), uses a lock/private temporary
-  storage/atomic replacement with exact ownership, and never prints, logs,
-  puts tokens in URLs/arguments/history/screenshots/diagnostics, or starts
-  legacy enforce configs by surprise. Reinstall/update preserves existing
-  config; known-good snapshots under `/var/lib/axion/install-backups` support
-  explicit rollback and automatic rollback on failed health checks.
-- `--uninstall --purge` removes config/state/user only with explicit
-  confirmation/`--yes` and first writes a root-only `0600` backup archive under
-  `/root/`. Uninstall without purge keeps config/state.
+  `/etc/axion/axion.token` (`0600 root:root`), uses a lock (`/run/lock`, no
+  predictable `/tmp` fallback; symlink checks), private temporary storage,
+  root-owned staging parents for root files, exact ownership/modes and atomic
+  replacement, and never prints, logs, puts tokens in URLs/arguments/history/
+  screenshots/diagnostics, or starts legacy enforce configs by surprise.
+  Configured/setup management tokens must be at least 12 characters. The
+  installed binary is always `0755 root:root`; setuid/setgid/sticky and
+  group/world write bits are never inherited. Reinstall/update preserves
+  existing config; known-good snapshots live under
+  root-only `/var/lib/axion-install-backups` (`0700 root:root`, verified
+  non-symlink/root-owned/not group- or world-writable, outside the
+  service-writable state directory). Snapshot directories are validated and
+  symlinked snapshot entries or a symlinked backup root are refused, including
+  for staged backup/rollback. Snapshots support explicit rollback and automatic
+  rollback on failed health checks.
+- `--uninstall --purge` removes config, runtime state, installer snapshots
+  (`/var/lib/axion-install-backups`) and user/group only with explicit
+  confirmation/`--yes`, and first writes a root-only `0600` backup archive
+  under `/root/` containing them; purge aborts/fails if that backup archive
+  cannot be created. Uninstall without purge keeps config, state and installer
+  snapshots.
 - The packaged unit starts with `ExecStart=/usr/local/bin/axion --config
   /etc/axion/axion.toml start` (no forced `--mode`), grants only `CAP_NET_RAW`
   for passive monitor, and adds `CAP_NET_ADMIN` (+
@@ -45,20 +64,36 @@ responses, installer supply-chain spoofing, and browser-based localhost attacks
 ## Parser and memory safety
 
 - Input sizes are bounded at every layer (packet, fragment cache, reassembly
-  cap, parser caps, DNS/TLS/HTTP/QUIC frame counts).
+  cap, parser caps, DNS/TLS/HTTP/QUIC frame counts). Classification analyzes
+  at most `MAX_INSPECT_BYTES` (64 KiB) per direction with bounded reanalysis
+  runs (256 for incomplete/short flows, then growth-gated); UDP retains a
+  bounded length window plus flattened prefix per direction without duplicating
+  every datagram's bytes.
 - Parsers use slice indexing only after explicit length checks. IPv4 IHL/total
   length, IPv6 extension lengths, TCP data offset, UDP length, TLS handshake
   sizes, DNS pointers, HTTP header lengths and pcap record lengths are all
-  validated.
+  validated. pcapng interface blocks are capped at 64.
 - No unsafe code is used in parsers/classifier/rules. Unsafe is confined to OS
   FFI (AF_PACKET, libpcap dynamic loading, NFQUEUE netlink, WireGuard generic
-  netlink, diagnostics interface/capability helpers, `/proc` clock ticks) with
-  documented pointer/lifetime invariants.
-- Fragment overlap conflicts discard the whole set; queued out-of-order TCP data
-  is capped; parser loops have iteration limits.
-- Flow/event/rate/fragment/capture queues, auth sessions, log/audit rings,
-  alerts/deliveries, PCAP jobs and diagnostics are bounded and evict/drop with
-  counters rather than growing without limit.
+  netlink, diagnostics interface/capability helpers, `/proc` clock ticks, and
+  Linux `getrandom`) with documented pointer/lifetime invariants.
+- Fragment overlap conflicts discard the whole set; fragment expiry scans are
+  throttled to `timeout / 4` with incremental byte accounting, and dropped
+  fragment entries/payloads are counted in `fragment_drops`. Queued
+  out-of-order TCP data is capped by both bytes and 64 pending segments per
+  direction; overflow clears pending data and marks the stream truncated;
+  parser loops have iteration limits.
+- Flow/event/rate/fragment/capture queues, auth sessions (64), live SSE status
+  streams (32; excess returns `503 stream_limit`), log/audit rings, alerts/
+  deliveries, PCAP jobs and diagnostics are bounded and evict/drop with counters
+  rather than growing without limit. Flow capacity eviction batches
+  down to a 90% low watermark under an eviction lock and re-checks freshness so
+  recently touched flows are not removed; tuple reuse check/reset is atomic;
+  `finalized_dropped`, `events_dropped`, `fragment_drops` and `flow_reuses` are
+  exposed. Capture uses non-blocking queue sends (full queue drops/counts
+  immediately), and kernel AF_PACKET/libpcap drops are sampled into
+  `capture_drops`. PCAP/inspect reports bound both `flows` and `flow_records` by
+  the requested limit and expose `finalized_total`/`finalized_dropped`.
 - The QUIC Initial decoder uses only public RFC 9001 keys and authenticated
   AES-GCM; authentication failure simply yields metadata-only classification.
 
@@ -92,16 +127,23 @@ responses, installer supply-chain spoofing, and browser-based localhost attacks
   `403 read_only`.
 - **First-boot setup:** while `general.setup_wizard` is true (the explicit
   `--profile api-only` bootstrap path), `POST /api/v1/setup/apply` is
-  additionally accepted without a token, but only from a loopback peer and
-  after the normal Host/Origin checks. It validates all input (including
-  capture backend/interface so Quick Monitor cannot inherit `backend = "none"`),
+  additionally accepted without a token, but only from a **direct loopback
+  connection**: loopback TCP peer, explicit loopback `Host` header (`localhost`,
+  `127.0.0.0/8`, `::1`), and no reverse-proxy forwarding headers
+  (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `CF-Connecting-IP`,
+  `True-Client-IP`, etc.). A local reverse proxy with an allowed external Host
+  or forwarding headers is rejected so it cannot complete setup on a remote
+  client's behalf. It validates all input (including capture
+  backend/interface so Quick Monitor cannot inherit `backend = "none"`),
   writes the config atomically, starts the chosen data path and clears the
-  flag; afterwards the exception disappears. A management token chosen in the
-  wizard is installed in the running server immediately, but it is shown only
-  in the wizard and never returned by the API. Setup responses exclude tokens,
-  passwords and WireGuard private keys. Quick Monitor installs a complete
-  monitor config (`setup_wizard = false`) with its token in restricted files
-  and never exposes tokenless setup mutation. See
+  flag; a data-path startup failure restores the previous configuration and
+  keeps the wizard open. Afterwards the exception disappears. A management
+  token chosen in the wizard must be at least 12 characters, is installed in
+  the running server immediately, but is shown only in the wizard and never
+  returned by the API. Setup responses exclude tokens, passwords and WireGuard
+  private keys. Quick Monitor installs a complete monitor config
+  (`setup_wizard = false`) with its token in restricted files and never
+  exposes tokenless setup mutation. See
   [CONSOLE.md](CONSOLE.md#first-boot-setup).
 - **Readiness visibility probe:** `POST /api/v1/readiness/test` sends a
   bounded harmless UDP probe (<=3 small datagrams to RFC 5737 documentation
@@ -110,7 +152,8 @@ responses, installer supply-chain spoofing, and browser-based localhost attacks
   scans third-party hosts or proves paths outside the selected interface.
 - **Token mode:** every other `/api/*` request needs `X-Axion-Token`,
   `Authorization: Bearer`, or a valid `axion_session` cookie. Token comparison
-  is constant-time over SHA-256 digests.
+  is constant-time over SHA-256 digests. Configuration validation and setup
+  require at least 12 characters for `api.token`.
 - **Browser sessions:** `POST /api/v1/session` exchanges the token for a random
   256-bit `axion_session` cookie (`HttpOnly; SameSite=Strict; Path=/`, 8-hour
   idle TTL, `Secure` when `api.cookie_secure = true`) and a random CSRF token.
@@ -120,9 +163,12 @@ responses, installer supply-chain spoofing, and browser-based localhost attacks
 - **Host/Origin checks:** all data/control routes reject foreign `Host` headers
   (loopback names, the bind IP, literal-IP hosts for wildcard binds, and
   `api.allowed_hosts` are accepted), preventing DNS-rebinding reads even in
-  read-only mode. Cookie-authenticated unsafe requests and login require a
-  matching Origin when present. Bearer-token scripts are not subject to CSRF
-  but still need an allowed Host.
+  read-only mode. This now includes `/api/v1/session` (login/session status);
+  only `/api/health` and static assets are exempt. Cookie-authenticated unsafe
+  requests and login require a matching Origin when present. Bearer-token
+  scripts are not subject to CSRF but still need an allowed Host. Random
+  session/CSRF/ID values come from the OS CSPRNG (`getrandom` on Linux) and
+  random generation fails closed instead of using a time/PID fallback.
 - **Request limits/headers:** request body limit (`api.request_body_limit`),
   dedicated 64 MiB streamed PCAP upload limit, no CORS headers, CSP without
   inline scripts, `X-Frame-Options: DENY`, `nosniff`,
@@ -230,6 +276,9 @@ surface; treat it accordingly:
   writing. Config writes are atomic (private temp file + rename), refuse
   symlinks, preserve file mode, and create an owner-only backup in the state
   directory. Optimistic concurrency (`expected_version`) rejects stale writes.
+  Raw console applies show changed sections/security warnings and arm
+  enforcement only through a dedicated confirmation; failed applies stay in the
+  modal with the error.
 - Failed writes/compiles restore the previous file and keep the active policy.
   If mode activation fails after a write, the previous file and snapshot are
   restored. Rule CRUD captures the version before reading the candidate so
@@ -262,27 +311,41 @@ on.
   cannot bind the queue.
 - `scripts/install-nfqueue.sh` owns only a named `inet axion*` table, validates
   atomic nft changes, snapshots the prior table, refuses unrelated or externally
-  modified tables (structural hash), bypasses loopback/management ports and
-  supports explicit rollback plus timed arming (`--arm-timeout` detached
-  watchdog, `--confirm TOKEN`) so a bad SSH/queue transition self-restores.
-  It never edits unrelated tables. `--hook all` is opt-in for host-local
-  input/output traffic.
+  modified tables (structural hash; a missing/empty owner hash is rejected),
+  bypasses loopback and **destination** management ports only (no `tcp sport`
+  exemption), and supports explicit rollback plus timed arming
+  (`--arm-timeout` detached watchdog, `--confirm TOKEN`) so a bad SSH/queue
+  transition self-restores. Its state defaults to root-only
+  `/var/lib/axion-nft` (`AXION_STATE_DIR` override must be root-owned,
+  non-symlink, mode `0700`/not group- or world-writable); state/owner/snapshot/
+  lock symlinks and ownership are checked, snapshots are validated, and
+  `--status` never prints the confirmation token. It never edits unrelated
+  tables. `--hook all` is opt-in for host-local input/output traffic.
 - Opening/binding NFQUEUE happens before stopping passive capture, so a missing
   `CAP_NET_ADMIN`/queue error does not leave a running service with no data
   path.
 - `dry_run` and monitor mode always accept while recording would-be decisions.
-  Turning dry-run off in enforce mode is confirmed in the console.
+  Turning dry-run off in enforce mode is confirmed in the console; raw TOML
+  arming (`mode = "enforce"`, `dry_run = false`) opens a danger confirmation
+  with a dedicated arm button and points to Capture & Enforcement.
 - The kernel fail-open flag (`firewall.fail_open`) and nftables `bypass` are
-  distinct; see [DEPLOYMENT.md](DEPLOYMENT.md).
-- Management/loopback bypasses exist in policy and example nftables rules.
-  Operators must still avoid queueing their own SSH/API path.
+  distinct; see [DEPLOYMENT.md](DEPLOYMENT.md). With `fail_open = false`,
+  parser-malformed or unsupported L3 payloads are dropped and counted as
+  enforcement errors instead of accepted; fail-open accepts them.
+- Management/loopback bypasses exist in policy and example nftables rules, and
+  the engine's management-port bypass is flow-direction aware: only the flow's
+  server/destination TCP port (plus configured bypass CIDRs) is exempt,
+  including replies on that established flow; a client-chosen source port
+  22/8787 cannot bypass rules or NFQUEUE. Operators must still avoid queueing
+  their own SSH/API path.
 - `reject` maps to DROP for NFQUEUE; no forged RST packets are emitted by Axion.
 - Every recoverable NFQUEUE packet ID receives a verdict; malformed packets are
-  failed immediately according to the configured fail mode and failed verdict
-  batches retry with bounded backoff.
-- A broken verdict loop is visible through `enforcement_errors`,
-  `axion doctor`, and backend status; the kernel/nftables fail mode governs
-  traffic.
+  dropped in fail-closed mode (or accepted in fail-open mode) immediately, and
+  failed verdict batches retry with bounded backoff.
+- A broken verdict loop revokes `can_enforce`, falls back to monitor mode and
+  is visible through `enforcement_errors`, `axion doctor`, readiness `error`
+  ("NFQUEUE verdict loop stopped unexpectedly") and backend status; the
+  kernel/nftables fail mode governs traffic.
 
 ## Management API hardening
 
@@ -299,12 +362,17 @@ on.
   files when a job finishes, fails, is cancelled or deleted.
 - Alert webhooks are strictly opt-in, do not follow redirects, have a 5-second
   timeout, at most 3 attempts, bounded queues/history and optional HMAC-SHA256
-  signing. Webhook URLs are operator-configured outbound destinations; review
-  them like firewall rules (including loopback/link-local targets).
-- Audit trail is append-only JSONL (rotated at 10 MiB) plus an in-memory ring;
-  log ring and diagnostics bundle redact credential-like values. Diagnostics
-  omit tokens/webhook secrets but still contain addresses, SNI/DNS names and
-  evidence — treat them as sensitive operational data.
+  signing via `webhook_secret`. Webhook URLs reject embedded userinfo
+  (`user:pass@`) and fragments; stored/displayed host is host[:port] only (no
+  userinfo/path/query/fragment), and transport errors are sanitized to
+  `[webhook-url]` so URL/query tokens are never persisted or returned. Webhook
+  URLs are operator-configured outbound destinations; review them like firewall
+  rules (including loopback/link-local targets).
+- Audit trail is append-only JSONL (rotated at startup and in-process when the
+  active file exceeds 10 MiB) plus an in-memory ring; log ring and diagnostics
+  bundle redact credential-like values. Diagnostics omit tokens/webhook secrets
+  but still contain addresses, SNI/DNS names, host memory/small-VPS profile and
+  evidence - treat them as sensitive operational data.
 - No remote shell/code execution or arbitrary path reads. File access is
   limited to the configured config path, state directory backups (validated
   names), and uploaded PCAP temp files.
@@ -351,7 +419,7 @@ Do not treat heuristic labels as cryptographic identification:
 - Alert inbox/state and backups persist in the owner-only state directory
   (`0700`). The sample systemd unit creates `/var/lib/axion` via
   `StateDirectory=axion`; installer snapshots are root-only under
-  `/var/lib/axion/install-backups`. Detection-quality summary imports and
+  `/var/lib/axion-install-backups`. Detection-quality summary imports and
   false-positive feedback stay in the browser; they are never uploaded or used
   as ground truth.
 

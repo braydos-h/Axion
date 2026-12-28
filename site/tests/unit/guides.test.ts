@@ -148,17 +148,29 @@ describe('documentation guide preparation', () => {
     expect(consoleGuide.html).toContain('tabindex="0"');
     expect(consoleGuide.html).toContain(`href="${basePath}/docs/api/#authentication-and-safety-model"`);
     expect(consoleGuide.html.match(/<img /g)).toHaveLength(5);
+    expect(consoleGuide.html).toContain('Am I seeing traffic?');
+    expect(consoleGuide.html).toContain('small-VPS');
+    expect(consoleGuide.html).toMatch(/two-VPS lab\s+summary schema/);
 
     const rules = guideRecords.find((guide) => guide.slug === 'rules');
     expect(rules.html).toContain('data-lang="toml"');
     expect(rules.html).toContain('class="table-wrap"');
     expect(rules.html).toContain('role="region"');
     expect(rules.html).toContain('id="precedence"');
+    expect(rules.html).toContain('expires_ms');
+    expect(rules.html).toContain('Time-limited rules and temporary allow exceptions');
 
     const security = guideRecords.find((guide) => guide.slug === 'security');
     expect(security.html).toContain(
       'href="https://github.com/braydos-h/Axion/blob/main/SECURITY.md"'
     );
+    expect(security.html).toContain('/var/lib/axion-install-backups');
+    expect(security.html).toContain('webhook');
+    expect(security.html).toContain('getrandom');
+
+    const deploymentGuide = guideRecords.find((guide) => guide.slug === 'deployment');
+    expect(deploymentGuide.html).toContain('/var/lib/axion-nft');
+    expect(deploymentGuide.html).toContain('tcp dport');
     const api = guideRecords.find((guide) => guide.slug === 'api');
     expect(api.html).toContain('&lt;api.token&gt;');
     expect(api.html).not.toContain('<api.token>');

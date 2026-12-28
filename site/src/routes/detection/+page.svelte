@@ -196,14 +196,16 @@
             Protocol, category and min/max confidence selectors must be satisfied by the <em>same</em> finding.
             A REALITY hypothesis at 0.20 cannot borrow a TLS 0.99 confidence to pass a 0.90 rule; a threshold of
             0 with no eligible evidence never triggers a built-in block. Rules without selectors keep legacy
-            flow-level semantics.
+            flow-level semantics, and incomplete/truncated HTTP CONNECT headers are never auto-action eligible.
           </p>
         </article>
         <article class="panel model-card">
-          <h3>Endpoint policies and readiness</h3>
+          <h3>Policy, expiry and readiness</h3>
           <p>
-            Enrolled endpoint denies (<code>endpoint:&lt;id&gt;</code>) are explicit operator policy, not protocol
-            detection: they deny a verified destination, appear in Decision Trace and audit/rollback, and earn no
+            Rules accept optional <code>expires_ms</code>: expired rules are skipped with a
+            Decision Trace <code>rule expired</code> step, enabling temporary ALLOW exceptions; expiry is passive
+            and rollback remains config-backup restore or endpoint-policy deletion. Enrolled endpoint denies
+            (<code>endpoint:&lt;id&gt;</code>) are explicit operator policy, not protocol detection, and earn no
             protocol-detection credit. Readiness and visibility checks separately report whether packets actually
             reach the engine instead of treating a live HTTP API as proof.
           </p>

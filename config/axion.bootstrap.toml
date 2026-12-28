@@ -7,6 +7,10 @@
 # setup_wizard = false, generated token in /etc/axion/axion.toml).
 # Open http://127.0.0.1:8787/ after installation; the setup wizard writes the
 # real capture, API, WireGuard and Pi-hole settings and turns this flag off.
+# Tokenless setup apply is accepted only from a direct loopback connection
+# (loopback Host header, no reverse-proxy forwarding headers). The management
+# token configured by the wizard must be at least 12 characters; it is stored
+# in /etc/axion/axion.toml and never returned by the API or logged.
 #
 # Existing configurations are never replaced by the installer. See
 # config/axion.example.toml for the complete annotated schema.

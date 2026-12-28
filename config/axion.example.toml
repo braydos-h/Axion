@@ -30,6 +30,8 @@ setup_wizard = false
 backend = "auto"
 interface = "eth0"
 # Set pcap_file to replay a capture with `axion start` instead of live capture.
+# Runtime replay enables the capture-timestamp replay clock and a single
+# ordered worker; stopping capture resets the replay clock.
 # pcap_file = "/path/to/capture.pcap"
 # 2048 bytes covers normal Ethernet frames; raise for jumbo/truncated captures.
 snaplen = 2048
@@ -43,10 +45,11 @@ include_outgoing = true
 [api]
 enabled = true
 bind = "127.0.0.1:8787"
-# Optional management token. Required for non-loopback bind unless explicitly
-# allowed below. AXION_API_TOKEN overrides this value. Without a token the
-# console is served read-only (GET requests only).
-# token = "change-me"
+# Optional management token, at least 12 characters (use a long random value).
+# Required for non-loopback bind unless explicitly allowed below.
+# AXION_API_TOKEN overrides this value. Without a token the console is served
+# read-only (GET requests only).
+# token = "replace-with-a-long-random-token"
 allow_insecure_remote = false
 request_body_limit = 65536
 # Extra Host header values accepted for cookie-authenticated browser sessions
@@ -66,9 +69,14 @@ log_detections = true
 queue_num = 0
 queue_max_len = 1024
 batch_size = 64
-# Mirrors NFQA_CFG_F_FAIL_OPEN. fail-closed deployments should set false and
-# must ensure the queue is always serviced.
+# Mirrors NFQA_CFG_F_FAIL_OPEN. With false (fail-closed), parser-malformed or
+# unsupported L3 payloads are dropped and counted as enforcement errors; with
+# true they are accepted. fail-closed deployments must ensure the queue is
+# always serviced.
 fail_open = true
+# Management-port bypass applies only to the flow's server/destination TCP
+# port (plus bypass_cidrs); a client-chosen source port never bypasses rules
+# or NFQUEUE, though replies on an exempt established flow are exempt too.
 bypass_tcp_ports = [22, 8787]
 bypass_cidrs = ["127.0.0.0/8", "::1/128"]
 # NFQUEUE supports ACCEPT/DROP; REJECT rules are enforced as DROP.
@@ -157,6 +165,17 @@ max_cached_queries = 10000
 # protocol selector, category selector and min/max confidence together
 # (finding-scoped matching). Rules without protocol/category selectors compare
 # confidence to the flow-level maximum (legacy flow-level semantics).
+# Optional `expires_ms` is an absolute Unix-millisecond expiry (engine/capture
+# clock); expired rules are skipped and Decision Trace records "rule expired".
+# Use it for time-limited exceptions, e.g. a temporary ALLOW rule; rollback is
+# still deleting the rule (Policies save/batch) or restoring a config backup.
+# [[rules]]
+# name = "temporary-allow-partner"
+# priority = 1
+# action = "allow"
+# expires_ms = 1798502400000
+# [rules.match]
+# sni = ["*.partner.example"]
 [[rules]]
 name = "block-plaintext-proxies"
 description = "Drop decoded SOCKS5, CONNECT, VLESS and Trojan handshakes."

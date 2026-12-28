@@ -22,7 +22,10 @@ Before running the downloaded script, verify it against the release
 `SHA256SUMS` (`sha256sum --check --ignore-missing SHA256SUMS`, where
 `SHA256SUMS` covers `install.sh` and both archives). A checksum on the same
 host checks integrity/transport; the archive manifest signature establishes
-release identity:
+release identity for archives. The bootstrap `install.sh` digest is published in
+that same co-hosted `SHA256SUMS` and is **not** signed by the manifest, so
+fetch the bootstrap over a trusted channel (or independently verify its digest)
+before running it:
 
 ```bash
 openssl pkeyutl -verify -pubin -inkey packaging/release-key.pub -rawin \
@@ -118,16 +121,26 @@ never armed by surprise.
 
 ### Reliable lifecycle: lock, backups, upgrade checks, rollback
 
-- An install lock (`flock` on `/run/lock/axion-install.lock`, directory
-  fallback) prevents concurrent installers; temp storage is private (`umask
-  077`, `mktemp -d`, trap cleanup); files are installed atomically via temp
-  file + rename with exact ownership/modes (binary 0755, config 0640
-  root:axion, token 0600 root:root, unit/man 0644, `/etc/axion` 0770
-  root:axion for setup/console edits, state `/var/lib/axion` 0700 axion:axion).
+- An install lock (`flock` on `/run/lock/axion-install.lock`; refuses a
+  predictable `/tmp` fallback, non-writable `/run/lock` and symlinked locks)
+  prevents concurrent installers; temp storage is private (`umask 077`,
+  `mktemp -d`, trap cleanup); root-owned files are staged in root-owned parent
+  filesystems, never in service-writable directories; files are installed
+  atomically via temp file + rename with exact ownership/modes (binary always
+  `0755 root:root`; setuid/setgid/sticky and group/world write bits are never
+  inherited, config 0640 root:axion, token 0600
+  root:root, unit/man 0644, `/etc/axion` 0770 root:axion for setup/console
+  edits, state `/var/lib/axion` 0700 axion:axion).
 - Before swapping, the current binary, config, token copy, unit, man page,
   install state and version are backed up to
-  `/var/lib/axion/install-backups/<timestamp>/` (root-only, 0700). Healthy
-  snapshots are marked `KNOWN_GOOD` and referenced by `latest-known-good`.
+  `/var/lib/axion-install-backups/<timestamp>/` (root-only `0700 root:root`,
+  verified non-symlink/root-owned/not group- or world-writable, outside the
+  service-writable state directory). Healthy snapshots are marked `KNOWN_GOOD`
+  and referenced by `latest-known-good`. Snapshot directories are validated and
+  symlink entries refused; staged backup/rollback refuses a symlinked backup
+  root. Earlier candidate builds wrote snapshots inside the service-writable
+  state directory; the installer no longer uses that location, so review/remove
+  any old snapshots there manually if upgrading from one of those builds.
 - Upgrades stage and validate the candidate binary (`--version`, ELF/arch,
   config check with the candidate, generated unit check with
   `systemd-analyze verify` when available) before swapping. After restart the
@@ -137,15 +150,20 @@ never armed by surprise.
   `GET /api/v1/readiness`, version match and `restart_pending=false`. On
   failure or interruption (trap on INT/TERM/HUP/EXIT) it restores
   binary/unit/config/man/state from the pre-swap snapshot and restarts the
-  previous service (fresh failures remove the partial new files).
+  previous service (fresh failures remove the partial new files, newly created
+  config/state directories and newly added user/group).
 - `--rollback` restores the latest known-good snapshot and restarts the
   service; on a staged `--destdir` root it restores files without systemd.
 - Uninstall (`--uninstall`) stops/disables the service and removes binary, man
-  page and unit while keeping config, token copy, state and the `axion`
-  user/group. `--uninstall --purge` also removes config, state, user and group;
-  it requires interactive `purge` confirmation or `--yes` (noninteractive
-  purge without `--yes` is refused) and first writes a root-only 0600 backup
-  archive `/root/axion-purge-backup-<timestamp>.tar.gz`.
+  page and unit. Without `--purge` it keeps config, token copy, runtime state
+  (`/var/lib/axion`) and installer snapshots. `--uninstall --purge` also
+  removes config, runtime state (`/var/lib/axion`), installer snapshots
+  (`/var/lib/axion-install-backups`) and the `axion` user/group; it requires
+  interactive `purge` confirmation or `--yes` (noninteractive purge without
+  `--yes` is refused) and first writes a root-only `0600` backup archive
+  `/root/axion-purge-backup-<timestamp>.tar.gz` containing them; if that
+  archive cannot be created, purge aborts/fails rather than deleting without a
+  backup.
 
 ### Migration, backup, diff and rollback
 
@@ -162,8 +180,8 @@ sudo bash ./install.sh --status
 # Redacted environment/installation diagnostics:
 sudo bash ./install.sh --diagnostics
 # Compare the backed-up config from the latest upgrade with the live config:
-ls -1t /var/lib/axion/install-backups/
-diff -u /var/lib/axion/install-backups/<timestamp>/axion.toml /etc/axion/axion.toml
+ls -1t /var/lib/axion-install-backups/
+diff -u /var/lib/axion-install-backups/<timestamp>/axion.toml /etc/axion/axion.toml
 # Restore the latest known-good snapshot and restart:
 sudo bash ./install.sh --rollback
 # Repair unit/permissions/token copy using existing config + binary:
@@ -195,7 +213,7 @@ unit, failed service) choose repair.
 | `--no-systemd`, `--no-enable`, `--start`, `--no-start` | Unit/service lifecycle policy |
 | `--update`, `--repair`, `--rollback` | Update/reinstall, repair, restore known-good snapshot |
 | `--status`, `--diagnostics` | Status card / redacted diagnostics |
-| `--uninstall [--purge]` | Remove binary/unit/man; purge also config/state/user with confirmation |
+| `--uninstall [--purge]` | Remove binary/unit/man; purge also config/state/installer snapshots/user with confirmation |
 | `-h`, `--help` | Help |
 
 ### Compatibility notes
@@ -205,13 +223,35 @@ unit, failed service) choose repair.
   `/api/v1/readiness` + `/api/v1/readiness/test` endpoints are new.
   `axion doctor` now exits non-zero on failed checks; `axion inspect --jsonl`
   streams finalized flow-instance records.
+- **Token minimum:** configuration validation now rejects `api.token` values
+  shorter than 12 characters (the setup wizard enforces the same minimum). If
+  an existing config or `AXION_API_TOKEN` uses a short token, generate a long
+  random token (for example `openssl rand -hex 32`), update the config/secret
+  manager, and restart Axion before or during the upgrade. The browser session
+  format is unchanged.
+- **Management-port bypass direction:** `firewall.bypass_tcp_ports` and the
+  nftables helper now exempt only the flow's server/destination management TCP
+  port (plus `firewall.bypass_cidrs`); client-chosen source ports 22/8787 no
+  longer bypass rules or NFQUEUE. Review custom rules that relied on a source
+  port exemption.
+- **Rule expiry:** rules support optional `expires_ms` (Unix ms); expired rules
+  are skipped and Decision Trace records "rule expired". This is optional and
+  backward compatible; it is suitable for time-limited ALLOW exceptions.
+- **First-boot setup:** tokenless `POST /api/v1/setup/apply` now requires a
+  direct loopback connection: loopback TCP peer, explicit loopback `Host`
+  header, and no reverse-proxy forwarding headers. Operators using `--profile
+  api-only` behind a local reverse proxy must complete setup directly on the
+  host/SSH tunnel instead.
 - Engine/console additions are backward compatible: findings gain structured
   fields (`protocol`, `family`, `category`, `observed_layer`, `direction`,
   `handshake_stage`, `evidence_strength`, per-finding `confidence`/`score`,
   `reason_codes`, `limitation`, `time_first_seen_ms`, `auto_action_eligible`,
   `evidence`); rule matching with `protocols`/`categories` is finding-scoped
   while rules without selectors keep legacy flow-level max-confidence
-  semantics; new telemetry counters are additive. `[[endpoint_policies]]` and
+  semantics; new telemetry counters are additive (`finalized_dropped`,
+  `events_dropped`, `fragment_drops`, `flow_reuses` alongside existing
+  counters), and readiness/diagnostics add `host_memory` and advisory
+  `small_vps_profile`. `[[endpoint_policies]]` and
   `/api/v1/endpoint-policies` are optional; endpoint policies never create
   protocol findings or earn protocol-detection credit.
 - Existing configs with `capture.backend = "none"` remain API-only unless you
@@ -225,10 +265,14 @@ unit, failed service) choose repair.
   restart; if you manually configured a different `ExecStart`, review the unit
   diff in the backup before restarting.
 - The bundled nftables helper changed defaults (all forwarded TCP/UDP by
-  default, both directions, management bypasses, conflict checks, snapshots and
-  optional timed arming). Before applying, run `--preview`, compare with your
-  existing rules and keep a verified out-of-band rescue session; `--rollback`
-  restores the exact prior snapshot.
+  default, both directions, destination management bypasses, conflict checks,
+  snapshots and optional timed arming). Its state root defaults to root-only
+  `/var/lib/axion-nft` (`AXION_STATE_DIR` override must be root-owned 0700
+  non-symlink; owner/snapshot/lock symlinks and ownership are validated, owner
+  hash must be non-empty, and `--status` never prints the confirmation token).
+  Before applying, run `--preview`, compare with your existing rules and keep a
+  verified out-of-band rescue session; `--rollback` restores the exact prior
+  snapshot.
 - `--no-start` installs files without starting/restarting; the status card
   reports restart-pending/not-started honestly instead of claiming readiness.
 - Systemd, service-user permission checks, live API readiness/traffic probes

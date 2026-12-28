@@ -27,7 +27,8 @@ backend = "none"
 [api]
 enabled = true
 bind = "127.0.0.1:8787"
-# token = "change-me"
+# Management token minimum is 12 characters; use a long random value.
+# token = "replace-with-a-long-random-token"
 allow_insecure_remote = false
 
 # Optional Pi-hole integration; disabled by default and independent of packet
@@ -53,7 +54,11 @@ log_detections = true
 queue_num = 0
 queue_max_len = 2048
 batch_size = 64
+# false (fail-closed) drops parser-malformed/unsupported L3 payloads and counts
+# enforcement errors; true (fail-open) accepts them.
 fail_open = true
+# Destination/server-port exemption only (flow-direction aware); a client
+# source port 22/8787 does not bypass rules or the queue.
 bypass_tcp_ports = [22, 8787]
 bypass_cidrs = ["127.0.0.0/8", "::1/128"]
 
@@ -75,7 +80,8 @@ blocklist_cidrs = []
 # before other rules.
 
 # Finding-scoped matching: one finding must satisfy protocols, categories and
-# min/max confidence together.
+# min/max confidence together. Optional expires_ms (Unix ms) skips the rule
+# after expiry, e.g. for a temporary ALLOW exception.
 [[rules]]
 name = "drop-decoded-proxies"
 description = "Decoded plaintext proxy handshakes only; no TLS mimicry."

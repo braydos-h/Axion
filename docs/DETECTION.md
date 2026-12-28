@@ -49,22 +49,36 @@ require explicit rules.
 ## Incremental reanalysis and bounds
 
 Flows are analyzed on new contiguous data rather than at a fixed large byte
-gate. While classification is incomplete or the flow is short, any meaningful
-new byte in either direction triggers bounded reanalysis (up to a 4 KiB prefix);
-this catches short second flights, split greetings/headers, TLS records split
-across segments and a final one-byte string/header terminator. Beyond that,
-reanalysis is gated by confidence/growth/time (32 bytes when max confidence is
-below 0.90, 1024 bytes, or 2 seconds with new data) and stops when
+gate. Classic protocol inspection is capped at `protocols::MAX_INSPECT_BYTES`
+(64 KiB) per direction: the flow only counts bytes up to that cap when deciding
+whether to re-analyze, and parsers receive at most that prefix. While
+classification is incomplete or the flow is short, any meaningful new byte in
+either direction triggers bounded reanalysis; this catches short second flights,
+split greetings/headers, TLS records split across segments and a final one-byte
+string/header terminator. Bounded reanalysis runs prevent a byte-at-a-time
+incomplete stream from amplifying CPU (incomplete/short flows re-evaluate for at
+most 256 runs, after which growth >=512 bytes can still re-trigger). Beyond
+that, reanalysis is gated by confidence/growth/time (32 bytes when max
+confidence is below 0.90, 1024 bytes, or 2 seconds with new data) and stops when
 classification is stable. TCP reassembly is capped by
-`general.max_reassembly_bytes`; parser input is capped; per-flow CPU/memory
-state and event volume stay bounded. Truncation/budget pressure is exposed via
-`parser_truncations`, `reassembly_truncations`, `ambiguities`,
-`budget_exhaustions` and `flow_expirations`.
+`general.max_reassembly_bytes`; parser input is capped at 64 KiB per direction;
+per-flow CPU/memory state and event volume stay bounded. Truncation/budget
+pressure is exposed via `parser_truncations`, `reassembly_truncations`,
+`ambiguities`, `budget_exhaustions`, `flow_expirations`, `fragment_drops`,
+`finalized_dropped` and `events_dropped`.
 
-UDP retains a bounded window of up to 16 datagrams per direction (within the
-parser input cap) instead of only the first datagram. This lets multi-datagram
-negotiations and DNS answers be parsed while keeping memory bounded; dropped
-and truncated datagrams are counted.
+UDP retains a bounded window of the newest 16 datagram lengths per direction
+plus a bounded flattened prefix (up to the 64 KiB parser cap) instead of only
+the first datagram **or** duplicating every datagram's bytes. This lets
+multi-datagram negotiations and DNS answers be parsed while keeping memory
+bounded; dropped and truncated datagrams are counted.
+
+TCP out-of-order reassembly bounds pending metadata as well as bytes: at most
+64 pending out-of-order segments per direction, in addition to
+`max_reassembly_bytes`. Exceeding either cap clears pending data and marks the
+stream truncated/degraded rather than silently losing gaps. The IPv4/IPv6
+fragment cache throttles expiry scans to `timeout / 4` with incremental byte
+accounting, and dropped fragments are counted in `fragment_drops`.
 
 ## TLS
 
@@ -113,12 +127,15 @@ User-Agent, Content-Type, redirects and 407 proxy-authentication challenges.
 Query strings and credentials are stripped at collection time and never stored
 in findings, logs or exports.
 
-- Complete `CONNECT target:port` requests are direct proxy evidence (0.97,
-  `http-connect`) with staged reporting: attempt/`connect_request`,
-  `connect_established` on 2xx, `connect_auth_required` on 407,
-  `connect_refused` on refusal, and `tls-in-connect` SNI where inner TLS is
-  visible. A CONNECT attempt does not prove tunnel success or the inner
-  protocol; a refused/challenged CONNECT is still a proxy attempt.
+- Complete `CONNECT target:port` requests (complete header block plus valid
+  authority/port) are direct proxy evidence (0.97, `http-connect`) with staged
+  reporting: attempt/`connect_request`, `connect_established` on 2xx,
+  `connect_auth_required` on 407, `connect_refused` on refusal, and
+  `tls-in-connect` SNI where inner TLS is visible. A CONNECT attempt does not
+  prove tunnel success or the inner protocol; a refused/challenged CONNECT is
+  still a proxy attempt. Incomplete/truncated CONNECT header blocks are
+  monitor-only and never `auto_action_eligible`; response pairing preserves
+  eligibility only for a complete request.
 - Absolute-form forwarding requests (`GET http://host/path`) are structural
   `http-forward` evidence at low confidence (0.42, not auto-action eligible):
   origin servers can legally receive absolute-form requests.
@@ -267,12 +284,19 @@ false` and never trigger the built-in block.
 
 Offline replay (`axion inspect`, PCAP Lab, demo) uses capture timestamps as the
 engine clock for reassembly expiry, flow duration/GC, endpoint-policy expiry,
-time-based rules and event ordering. Missing timestamps inherit the previous
-capture time; backwards timestamps are clamped monotonic; identical timestamps
-are allowed. Replay speed does not change results. Every flow instance is
-finalized on close, idle/eval timeout, eviction, tuple reuse or EOF, with a
-monotonic finalized total and bounded retained records; `axion inspect --jsonl`
-streams these records for evaluation. `flow_reuses` counts tuple reuse.
+time-based rules (including `expires_ms` rule expiry) and event ordering.
+Missing timestamps inherit the previous capture time; backwards timestamps are
+clamped monotonic; identical timestamps are allowed. Replay speed does not
+change results. Every flow instance is finalized on close, idle/eval timeout,
+eviction, tuple reuse or EOF, with a monotonic finalized total, a
+`finalized_dropped` counter for records lost from the bounded retained deque,
+and bounded retained records; `axion inspect --jsonl` streams these records for
+evaluation. `flow_reuses` counts atomic tuple reuse. Inspect/PCAP Lab reports
+cap both `flows` and `flow_records` at the requested limit (PCAP jobs at 2,000)
+while `finalized_total`/`finalized_dropped` report complete streaming totals;
+pcapng inputs are limited to 64 interface blocks. Running `axion start` with
+`capture.pcap_file` enables the same replay clock with a single ordered worker
+and resets the replay clock when capture stops.
 
 ## Event gating and deduplication
 

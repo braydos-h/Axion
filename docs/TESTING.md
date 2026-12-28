@@ -13,9 +13,18 @@ cargo bench --no-run --locked
 cargo build --release --locked
 bash scripts/smoke-test.sh target/release/axion
 bash -n install.sh
+shellcheck install.sh
+for file in scripts/*.sh; do
+  bash -n "$file"
+  shellcheck "$file"
+done
 bash scripts/test-installer.sh
+# Embedded console browser E2E (Playwright Chromium in web/node_modules):
+(cd web && npx playwright install chromium)   # or --with-deps on minimal Linux
+bash scripts/console-e2e.sh target/release/axion
+# Site:
 (cd site && npm ci && npm run check && npm test && npm run build && npm run check:links)
-# Browser E2E when Playwright Chromium is installed:
+# Site browser E2E when Playwright Chromium is installed:
 (cd site && npm run test:e2e)
 ```
 
@@ -24,26 +33,72 @@ artifact was built with `cargo-zigbuild` targeting glibc 2.28 for Ubuntu 24.04
 compatibility; verify `file`, `ldd`/`readelf` and `axion --version` on each host
 and keep native x86_64/aarch64 release CI. `scripts/test-installer.sh` covers
 standalone/offline staging, signed-manifest/signature/digest/version rejection,
-repeat installs, backups, rollback restore and uninstall logic without root or
-systemd; real systemd/ELF/API readiness checks and auto-rollback are exercised on
-disposable Linux hosts/VPSs.
+repeat installs, backups outside the service state directory, rollback restore,
+symlinked backup-dir refusal, setuid/setgid stripping and uninstall logic
+without root or systemd; real systemd/ELF/API readiness checks and auto-rollback
+are exercised on disposable Linux hosts/VPSs.
 
 Current candidate checks (candidate binary at `lab/artifacts/axion`, version
-2.0.0) can validate every example config without starting a daemon:
+2.0.0, run inside WSL/Linux because it is a Linux ELF binary) validate every
+example config without starting a daemon:
 
 ```bash
+AXION_BIN="${AXION_BIN:-lab/artifacts/axion}"
 for cfg in config/axion.example.toml config/axion.bootstrap.toml \
   config/axion.inline.example.toml config/axion.demo.example.toml; do
-  ./axion --config "$cfg" config check || exit 1
+  "$AXION_BIN" --config "$cfg" config check || exit 1
 done
 ```
 
-Privileged tests are ignored by default and skip if capabilities/kernel support
-are absent:
+CI runs `bash -n` and `shellcheck` over `install.sh` and every
+`scripts/*.sh` file, and validates the example configs with the built candidate
+in the Rust test suite/CLI coverage.
+
+### Browser E2E for the embedded console
+
+`scripts/console-e2e.sh [binary]` starts real Axion daemons on loopback in a
+temporary directory and drives `tests/console-e2e.mjs` with Playwright
+Chromium:
+
+1. **Setup phase** starts `axion start` with the bootstrap (first-boot) config
+   and covers the setup wizard/API-only path, token validation, sign-in error
+   and recovery, command palette, route failure + Retry, flows/Decision Trace
+   focus trap and Escape, policy preview/collateral/read-only behaviour,
+   keyboard navigation, light/dark contrast and mobile 390 px navigation/drawer.
+2. **Inspect phase** starts
+   `axion inspect --pcap tests/fixtures/proxy_socks5.pcap --serve` and covers
+   the real capture workbench flows, Decision Trace, policy preview, keyboard
+   access and mobile layout.
+
+Requirements: Node with the `web/node_modules` Playwright package,
+Playwright Chromium (`cd web && npx playwright install chromium`, or
+`--with-deps` on a minimal Linux host) and `python3` to pick free loopback
+ports. Optional knobs: `AXION_E2E_NODE`, `AXION_E2E_CHANNEL=chrome`,
+`AXION_E2E_BROWSER=/path/to/chrome`. CI runs this after installing Chromium.
+
+### Privileged tests
+
+Privileged tests are ignored by default and skip when capabilities/kernel
+support are absent. Setting `AXION_REQUIRE_PRIVILEGED_TESTS=1` makes a skip
+**fail** (panic with "required privileged test skipped: ...") instead of
+silently passing; the CI privileged job sets it so a skipped required path
+fails the job.
 
 ```bash
-sudo -E cargo test --test live_capture -- --ignored --nocapture
-sudo -E cargo test --test enforcement -- --ignored --nocapture
+# Lenient local run (prints skip reason when unavailable):
+sudo -E cargo test --test live_capture --locked -- --ignored --nocapture
+sudo -E cargo test --test enforcement --locked -- --ignored --nocapture
+
+# Strict local/CI run (skip = failure):
+sudo -E env AXION_REQUIRE_PRIVILEGED_TESTS=1 \
+  cargo test --test live_capture --locked -- --ignored --nocapture
+sudo -E env AXION_REQUIRE_PRIVILEGED_TESTS=1 \
+  cargo test --test enforcement --locked -- --ignored --nocapture
+
+# From Windows, run inside the WSL2 Ubuntu distro (needs nftables/libpcap-dev):
+wsl -d Ubuntu -- bash -lc 'cd /mnt/c/Users/BH/Documents/GitHub/Axion && \
+  sudo -E env AXION_REQUIRE_PRIVILEGED_TESTS=1 cargo test --test live_capture --locked -- --ignored --nocapture && \
+  sudo -E env AXION_REQUIRE_PRIVILEGED_TESTS=1 cargo test --test enforcement --locked -- --ignored --nocapture'
 ```
 
 - `live_capture` opens AF_PACKET (and libpcap when available) on `lo`, sends a
@@ -54,11 +109,13 @@ sudo -E cargo test --test enforcement -- --ignored --nocapture
   through a real NFQUEUE `ACCEPT` verdict and a SYN matching a DROP rule does
   not, checks non-zero dropped-packet and zero enforcement-error counters, then
   removes the table in a guard. It skips if not root, if `nft` is missing, or if
-  nfnetlink_queue cannot bind. This test catches UAPI/ABI regressions (for
-  example wrong `NFQA_*` attribute numbers) that unit tests cannot.
+  nfnetlink_queue cannot bind (or fails when strict mode is enabled). This test
+  catches UAPI/ABI regressions (for example wrong `NFQA_*` attribute numbers)
+  that unit tests cannot.
 
 The privileged job runs after the checks job in `.github/workflows/rust.yml` on
-Ubuntu 24.04 with nftables and libpcap installed.
+Ubuntu 24.04 with nftables and libpcap installed and
+`AXION_REQUIRE_PRIVILEGED_TESTS=1`.
 
 ## Test layers
 
@@ -69,22 +126,23 @@ Ubuntu 24.04 with nftables and libpcap installed.
 | Protocol units | `src/protocols/*` | TLS multi-record/pairing/offered vs negotiated/GREASE/ECH/PSK/HRR, HTTP/1 framing/authority/IPv6/redaction/CONNECT stages, WebSocket, H2/gRPC hint, DNS pointers/multi-datagram, SOCKS4/4a/5 validation/auth outcome/no secrets/UDP shape, VLESS/Trojan, QUIC v1/v2 Initial decryption/reassembly, WireGuard/OpenVPN/IKEv2/NAT-T/DTLS/SSH/ESP structures, shared protocol registry invariants |
 | Classifier/scoring | `src/dpi`, `src/detection` | structured finding fields/metadata, per-finding scores (no confidence borrowing), categories, noisy-OR display aggregation, custom detector trait, event gating/fingerprints |
 | Rules | `src/rules` | priority, allow override, CIDR/SNI/direction, finding-scoped protocol/category/min-max matching, legacy flow-level semantics, threshold-0/no-evidence, endpoint policy match/expiry/rollback/audit/no-protocol-credit, built-in auto-block, monitor |
-| Flow/replay | `src/flow`, `tests/replay.rs`, `tests/detection_quality.rs` | bounded incremental reanalysis, UDP 16-datagram window, bounded prefixes, tuple reuse finalization, replay capture timestamps (missing/backwards/identical), 10,000+ mixed-flow replay identical at different speeds, finalized totals independent of event ring |
-| Engine/runtime/API | `src/engine`, `src/runtime`, `src/api`, `src/alerts`, `src/audit`, `src/logbuf`, `src/pcap_jobs`, `src/diagnostics` | multi-packet flows, bypass, auth/session/CSRF, host/origin checks, read-only/demo guards, CSP, config apply/backup/rollback, redaction, PCAP jobs, alerts, mode switching, configured/effective/restart-pending, readiness/readiness-test, endpoint policy CRUD/validation, demo endpoints |
+| Flow/replay | `src/flow`, `tests/replay.rs`, `tests/detection_quality.rs` | bounded incremental reanalysis (64 KiB/direction cap, 256-run bound), UDP 16-length window without payload duplication, 64 pending out-of-order segments, tuple reuse finalization, batched capacity eviction/GC freshness, replay capture timestamps (missing/backwards/identical), runtime `pcap_file` replay clock, 10,000+ mixed-flow replay identical at different speeds, finalized totals/dropped independent of event ring |
+| Engine/runtime/API | `src/engine`, `src/runtime`, `src/api`, `src/alerts`, `src/audit`, `src/logbuf`, `src/pcap_jobs`, `src/diagnostics` | multi-packet flows, direction-aware management bypass, fail-closed malformed L3 drop, token 12-char validation, first-boot direct loopback Host/forwarding-header rejection and config restore, auth/session/CSRF, `/api/v1/session` Host validation, host/origin checks, read-only/demo guards, CSP, config apply/backup/rollback, redaction, webhook URL validation/error sanitization, PCAP jobs/report bounds/Arc detail, alerts, audit in-process rotation, mode switching, configured/effective/restart-pending, readiness/readiness-test, memory/small-VPS profile, endpoint policy CRUD/validation, demo endpoints |
 | Demo playback | `src/demo` | embedded fixtures, real classifier output, lifecycle, speed bounds, session limits, isolation, labelled simulated Pi-hole scenario and confirmed correlation |
 | Integrations | `src/integrations` | local mock Pi-hole HTTP server: successful auth, auth failure, passwordless, session expiry/renewal, malformed summary/JSON, missing version endpoint, redirects, oversized responses, unavailable instance, timeouts, bounded history/query parsing, URL validation, manager polling/reconfigure/failure/backoff/recovery, correlation accuracy/ambiguity/shared IP/NAT/cache/blocked, simulated labelling, credential redaction |
 | Integration API | `src/api/integrations.rs`, `src/api/mod.rs` | disabled/read-only/authenticated access, stats/queries/top/history/correlations, connection test, runtime config update, config/diagnostics redaction, demo simulated endpoints/correlations |
 | WireGuard | `src/wireguard` | X25519 key generation/RFC 7748 vector, generic-netlink encoding/parsing, peer lifecycle with private `wireguard.json` permissions, subnet/peer allocation and validation, config rendering, ownership/adoption rules, state-dir unavailability, candidate-config validation against persisted peers |
 | WireGuard runtime/API | `src/runtime.rs`, `src/api/mod.rs`, `src/api/wireguard.rs` | capture override/pcap replacement, restart-required reporting, config apply rejecting subnet changes that orphan peers, status redaction, auth-gated client config download, peer CRUD, loopback endpoint fallback rejection, config update TOML write, full-runtime requirement |
-| First-boot setup | `src/api/setup.rs`, `src/api/mod.rs`, `web/src/lib/setup.ts` | bootstrap vs Quick Monitor backend selection (backend-none bug fixed), config status, loopback-only apply exception in read-only mode, token installed in the running API, validated TOML write, setup flag cleared, post-setup rejection |
+| First-boot setup | `src/api/setup.rs`, `src/api/mod.rs`, `web/src/lib/setup.ts` | bootstrap vs Quick Monitor backend selection (backend-none bug fixed), config status, loopback-only apply exception in read-only mode, proxy Host/forwarding-header rejection, token minimum, validated TOML write, setup flag cleared, prior-config restore on data-path failure, post-setup rejection, setup UI result heading/accessibility |
 | CLI/API E2E | `tests/cli.rs` | inspect pcap/pcapng/jsonl, read-only `inspect --serve` workbench, config round-trip, live API-only daemon, console bundle, token, status/readiness/rules CLI, hot reload, `axion demo`, SIGTERM |
 | Flow E2E | `tests/flows.rs` | SYN+out-of-order TCP reassembly, split ClientHello reanalysis, SNI rule drop, reverse-direction verdict, benign TLS no-block, CONNECT enforce verdict |
 | Quality | `tests/detection_quality.rs` | 25 labelled fixtures checked by exact protocol/stage/disposition (not merely event existence), no-secret/redaction, TLS pairing, CONNECT auth challenge, tuple reuse, multi-datagram DNS, finalized-flow replay determinism |
-| Installer | `scripts/test-installer.sh`, `.github/workflows/build.yml`/`release.yml` | standalone/offline `install.sh` staging, signed manifest create/verify, bad signature/digest/version rejection, repeat install/backup/rollback/uninstall, empty-directory release install |
+| Installer | `scripts/test-installer.sh`, `.github/workflows/build.yml`/`release.yml` | standalone/offline `install.sh` staging, signed manifest create/verify, bad signature/digest/version rejection, repeat install/backup location outside service state dir, rollback restore, symlinked backup-dir refusal, setuid/setgid strip, uninstall, empty-directory release install |
 | Console static/bundle | `tests/web-ui.cjs` | committed asset presence, no legacy dashboard files, console source/API route markers, CSP/no inline scripts/external assets |
-| Console unit/typecheck | `web/src/lib/*.test.ts`, `npm run check` | format/finding/readiness/setup/quality/feedback/VPS helpers, rule reorder semantics, setup token/capability helpers, Svelte/TS diagnostics |
+| Console unit/typecheck | `web/src/lib/*.test.ts`, `npm run check` | format/finding/readiness/setup/quality/feedback/VPS/config-change-risk helpers, lab summary schema import, rule reorder/expiry serialization, setup token/capability helpers, Svelte/TS diagnostics |
+| Console browser E2E | `scripts/console-e2e.sh`, `tests/console-e2e.mjs` | real daemon + Playwright Chromium: bootstrap setup wizard/API-only, token validation/sign-in error+recovery, command palette focus trap, route failure+Retry, flows/Decision Trace focus/Escape, policy preview/collateral/read-only, keyboard, light/dark WCAG AA contrast, mobile 390 px sidebar/drawer |
 | Public site | `site/tests/unit`, `site/tests/e2e`, `site/scripts/prepare-content.mjs` | guides generated from `docs/`, release normalization/verification commands, docs/links build checks, Playwright journeys, axe/layout/a11y, prepared v2.0.0 status honesty; tests never call GitHub |
-| Privileged | `tests/live_capture.rs`, `tests/enforcement.rs` | real AF_PACKET/libpcap capture, NFQUEUE bind/unbind and actual allow/drop verdicts |
+| Privileged | `tests/live_capture.rs`, `tests/enforcement.rs` | real AF_PACKET/libpcap capture, NFQUEUE bind/unbind and actual allow/drop verdicts; strict `AXION_REQUIRE_PRIVILEGED_TESTS=1` fails rather than skips |
 | Developer lab | `lab/run.ps1`, `lab/run.py`, `lab/vps_lab.py`, `lab/scenarios.json` | two-VPS isolated netns sessions with real pinned gost/Xray/sing-box/Caddy/curl/Python, installer-generator REALITY+Vision, endpoint-policy/trusted-context separation, inline NFQUEUE dry-run/armed/same-port benign/disarm/nft rollback, cleanup verification, sanitized reports |
 
 Kernel WireGuard operations (interface creation, key push, peer handshakes,
@@ -131,6 +189,19 @@ The committed fixtures now cover exact protocol/stage/control cases:
 | Negative/control cases | `negative_socks4_unterminated_user.pcap`, `proxy_socks5_udp_only.pcap` | Incomplete SOCKS4 user ID (`userid_incomplete`) and isolated SOCKS5 UDP shape (`socks5-udp`, `socks_udp_shape_only`) are reported without blocking |
 | Lifecycle | `tcp_tuple_reuse.pcap` | Finalized record with reason `tuple_reuse` plus the new flow record; CONNECT still evaluated correctly |
 | Correlation/demo | `dns_response.pcap` | DNS query + answer `www.example.com → 198.51.100.20` for optional Pi-hole correlation/demo |
+
+The console **Detection quality** panel imports the real Axion two-VPS lab
+summary schema in addition to generic baseline/candidate summaries:
+`hosts.<host>.evaluations.binary_default_block` is summed into aggregate
+TP/FP/TN/FN, `hosts.<host>.evaluations.families` is rendered as per-family
+notes (`expected_protocol_present`, `client_success`, `origin_success`,
+`unintended_block` against totals), `baseline_comparison.confusion` and
+`baseline_comparison.families.<family>.baseline` populate the baseline side, and
+`regressions` are split into misses and false alarms (`unintended_auto_block`,
+`false_positive` and `false_alarm` kinds are false alarms). The UI warns that
+this is a controlled two-VPS lab sample, not Internet-wide accuracy, and infers
+source `lab` when absent. The parser/UI behavior is unit-tested in
+`web/src/lib/quality.test.ts`; the browser E2E does not require a live lab.
 
 The exact fixture quality test reports case/family/auto-block/control totals
 (for example `synthetic exact fixture suite: cases=25 families=...`), asserts
@@ -230,31 +301,74 @@ memory/CPU/disk/capture budgets; raw captures and credentials are not committed.
 
 The machine-readable scenario manifest is `lab/scenarios.json` (families,
 variants, client/server stacks, observation point, expected evidence, disallowed
-claims, enforcement expectation, address families, status/reason/next step).
-Supported P0 coverage includes SOCKS4/4a/5/5h (local/proxy resolution, IPv4/IPv6/
-domain, auth success/failure/method refusal, CONNECT/BIND/UDP ASSOCIATE, split
-flights, refusal/truncation), HTTP forward/absolute-form/407/refusal/ordinary
-origin, HTTP CONNECT (2xx/407/403/incomplete/IPv6/nonstandard port/inner TLS),
-HTTPS proxy (TLS to proxy, outer TLS only), plaintext VLESS, the installer-
-generator VLESS+REALITY+XTLS Vision profile (real xray/sing-box transfers and an
-alternate listener; compatible profile with lab substitutions recorded), and
-baseline HTTP/HTTPS/TLS/DNS/curl/HTTP2/download controls. P1/P2 families
-(WireGuard, OpenVPN, IPsec, Shadowsocks/Trojan/VMess, SSH sessions, modern web
-variants, QUIC proxies/VPNs, extra VPNs/privacy tools) are explicitly marked
-blocked/unsupported with reasons/next steps, not relabelled as passes.
+claims, enforcement expectation, address families, status/reason/next step),
+with narrative status and next steps in `lab/coverage.md`. Supported P0
+coverage includes SOCKS4/4a/5/5h (empty/nonempty userid, local/proxy resolution,
+IPv4/IPv6/domain, auth success/failure/method refusal, CONNECT, BIND refusals on
+gost and xray with no BIND data-path claim, real UDP ASSOCIATE datagrams via
+xray socks inbound + UDP echo origin, split flights, refusal/truncation), HTTP
+forward (absolute-form GET/POST, persistent connection, 407 auth retry with
+redaction, closed-upstream refusal, ordinary origin absolute-form), HTTP
+CONNECT (2xx/407/403/refusal/incomplete/IPv6 authority/nonstandard port/inner
+TLS), HTTPS proxy (TLS to proxy, outer TLS only), plaintext VLESS, the
+installer-generator VLESS+REALITY+XTLS Vision profile (real xray/sing-box
+transfers and an alternate listener; compatible profile with lab substitutions
+recorded), encrypted P1 Trojan-over-TLS, VLESS-over-TLS and Shadowsocks AEAD
+transfers via pinned Xray (client+origin verified; passive honestly abstains or
+stays opaque with weak non-blocking `reality-suspected`/`vmess-suspected`
+heuristics only), and baseline HTTP/HTTPS/TLS 1.2/TLS 1.3/DNS/curl/HTTP2/
+download controls. P1/P2 families (WireGuard, OpenVPN, IPsec, VMess, SSH
+sessions, modern web variants [partial], QUIC proxies/VPNs, extra VPNs/privacy
+tools) and the cross-host private peer link remain explicitly blocked,
+unsupported or partial with reasons/next steps, not relabelled as passes.
 
 Reports are sanitized derivatives under `lab/reports/<run-id>/`: `report.md`,
 `summary.json` and per-case `cases.jsonl` (with `summary.json` containing
 passive protocol tables, binary default-block confusion matrix, VLESS+REALITY+
-Vision passive abstentions, known dedicated endpoint-policy pre/post/rollback
-and collateral, trusted-context results, inline enforcement dry-run/armed/
-same-port benign/disarm/nft rollback, cleanup confirmation and shortfalls).
-Known-dedicated-endpoint enforcement is reported separately from passive
-protocol identification and earns no protocol-detection credit. Full-suite
-default targets (100 P0 sessions per family and 3,000 benign sessions) were not
-reached in the bounded shared-VPS run; the shortfall counts are recorded in
-`summary.json`/`remaining failures` of the report rather than hidden. Repeated
-replays do not increase sample size.
+Vision passive abstentions, encrypted-proxy results, resource/latency samples,
+known dedicated endpoint-policy pre/post/rollback and collateral,
+trusted-context results, inline enforcement dry-run/armed/same-port benign/
+disarm/nft rollback, cleanup confirmation and shortfalls). Known-dedicated-
+endpoint enforcement is reported separately from passive protocol
+identification and earns no protocol-detection credit.
+
+Final real-traffic evidence from this cycle:
+
+- Candidate full run `axion2-full-expanded-20261229T015359Z` (v2.0.0 binary
+  sha256 `b9760fe82eacab01cd78f384b6d6f2ac6ffbbd7f7841e8b066973cbd2288521d`):
+  both hosts completed 3,743 cases, cleanup verified (no namespaces/processes
+  remaining, host routes/nft/ssh and pre-existing oracle xray unchanged), zero
+  flagged regressions. Requested full-extension targets were met on both hosts:
+  100 sessions for each of the 7 direct-P0 families and 3,000 benign sessions
+  (1,500 HTTP, 750 HTTPS, 750 DNS), plus expanded smoke/extra scenarios.
+  Binary default-block confusion per host: TP=416 FP=0 TN=3324 FN=0. Expected
+  direct-proxy auto-blocks are tracked separately as `auto_blocked_expected`
+  (100/family/host); `unintended_block` is 0 for each host.
+- Baseline full run `axion2-baseline-full-20261228T235338Z` (v1.2.0 binary
+  sha256 `1082fe29684250118c18499c2700ded875bfd723de52ef4e7694773ee1d4525e`,
+  3,724 cases/host, `--baseline-settle-ms 800` because v1.2.0 lacks
+  `MSG_WAITFORONE`): readiness/export/endpoint-policy/enforcement-arm APIs are
+  absent and recorded as `unsupported_baseline`. Scenario-name-intersection
+  comparison over 33 common scenarios (20 candidate-only expanded scenarios /
+  40 cases reported separately, no baseline-only scenarios) gives aggregate
+  both-host baseline TP=811 FP=0 TN=6628 FN=3 and candidate TP=814 FP=0
+  TN=6628 FN=0, with no regressions; candidate improvements are HTTP forward
+  proxy absolute-form/control findings and several missed baseline benign/
+  HTTP/DNS sessions. This is controlled two-VPS evidence, not Internet-wide
+  accuracy; each scenario is a single controlled transfer/refusal.
+- Expanded smoke run `axion2-smoke-expanded-20261229T014901Z` on the final
+  binary: 43 cases/host, zero regressions, cleanup ok, all new SOCKS/HTTP/TLS/
+  encrypted-proxy controls and enforcement/endpoint/trusted-context checks
+  passed on both hosts.
+- Resource observations in the final full candidate run: Axion process RSS
+  roughly 11–39 MiB and VmHWM ~36–39 MiB on the ~1 GiB VPSs; curl wall-clock
+  latency (including intentional failures/blocks) p50 ~14–18 ms, p95 ~25–53 ms,
+  p99 ~4 s due to the endpoint-policy timeout and enforcement phases. These are
+  small-shared-VPS observations, not line-rate or pure-network-RTT claims.
+
+Repeated replays do not increase sample size. Sanitized `cases.jsonl` per-case
+files for the final full runs are large and may be kept local/ignored rather
+than committed; `summary.json`/`report.md` are the compact review artifacts.
 
 ## Reporting
 

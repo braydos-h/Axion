@@ -96,9 +96,10 @@
       </p>
       <h1>Run Axion on Linux</h1>
       <p class="download-lead">
-        Axion 2.0 is prepared with a one-file verified installer and Quick Monitor defaults, but v2.0.0 is
-        <strong>not yet published</strong>. The latest published release is v1.0.0: download its archive for your
-        architecture below, or test a v2.0.0 local candidate offline. Source builds stay a separate, documented path.
+        Axion 2.0 is prepared with a one-file verified installer, hardened root-only rollback snapshots and
+        Quick Monitor defaults, but v2.0.0 is <strong>not yet published</strong>. The latest published release is
+        v1.0.0: download its archive for your architecture below, or test a v2.0.0 local candidate offline. Source
+        builds stay a separate, documented path.
       </p>
       <div class="source-status">
         <span class="status-dot" aria-hidden="true"></span>
@@ -117,7 +118,7 @@
           v2.0.0 is prepared in the source tree and docs, not published on GitHub. Do not run the v2.0.0
           download URL as if it were live until the release page shows v2.0.0. <code>install.sh</code> is a
           standalone release asset with embedded assets and the Ed25519 release public key; it verifies a signed
-          manifest before installing.
+          manifest over the release archives before installing.
         </p>
       </div>
 
@@ -126,9 +127,10 @@
           <h3>After v2.0.0 is published: download, verify and run one file</h3>
           <p>
             The pinned installer resolves Linux x86_64 or aarch64, verifies the signed <code>manifest.json</code>
-            (version, architecture, filename, size, SHA-256), checks safe archive members and ELF metadata, then
-            installs. The default first run is <strong>Quick Monitor</strong> (passive monitor, blocking off,
-            loopback console and a generated token that is never printed).
+            records for the archives (version, architecture, filename, size, SHA-256), checks safe archive members
+            and ELF metadata, then installs. The default first run is <strong>Quick Monitor</strong> (passive
+            monitor, blocking off, loopback console, a generated token that is never printed, and tokens must be at
+            least 12 characters). Installed binaries are mode 0755 with setuid/setgid/sticky bits stripped.
           </p>
           <CodeSample
             code={V2_INSTALL_COMMAND}
@@ -137,9 +139,10 @@
             ariaDescription="prepared one-file install command for v2.0.0, only after publication"
           />
           <p>
-            Verify the downloaded script against the release <code>SHA256SUMS</code> (integrity/transport). The
-            signed manifest establishes release identity; verify it with the repository public key or let the
-            installer check its embedded key:
+            Verify the downloaded script against the co-hosted release <code>SHA256SUMS</code>
+            (integrity/transport only; fetch <code>install.sh</code> over a trusted channel or independently verify
+            its digest). The signed manifest establishes release identity for the archives; verify it with the
+            repository public key or let the installer check its embedded key:
           </p>
           <CodeSample
             code={V2_VERIFY_COMMAND}
@@ -157,9 +160,13 @@
             Quick Monitor writes <code>/etc/axion/axion.toml</code> (0640 root:axion) and a root-only
             <code>/etc/axion/axion.token</code> (0600). For a remote host, use the printed
             <code>ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 &lt;host&gt;</code> tunnel instead of exposing the
-            dashboard. <code>--profile api-only</code> keeps the browser setup wizard. Repeat runs offer status,
-            update, repair, rollback and uninstall; known-good snapshots live under
-            <code>/var/lib/axion/install-backups</code> and failed health checks roll back automatically.
+            dashboard. <code>--profile api-only</code> keeps the browser setup wizard; tokenless setup requires a
+            direct loopback connection with loopback Host and no reverse-proxy forwarding headers, and a failed
+            data-path start restores the previous config. Repeat runs offer status, update, repair, rollback and
+            uninstall. Known-good snapshots live under root-only
+            <code>/var/lib/axion-install-backups</code> (0700 root:root, outside the service-writable state
+            directory), with symlink/ownership checks and refused symlink entries; failed health checks roll back
+            automatically. Purge aborts if its root-only backup archive cannot be created.
           </p>
         </article>
 

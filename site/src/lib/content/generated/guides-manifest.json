@@ -1,9 +1,9 @@
 {
   "revision": {
-    "label": "Axion 2.0.0 source tree (main@ffe3126 + local changes)",
+    "label": "Axion 2.0.0 source tree (main@dfccf2c + local changes)",
     "version": "2.0.0",
     "ref": "main",
-    "commit": "ffe3126",
+    "commit": "dfccf2c",
     "dirty": true,
     "docsUrl": "https://github.com/braydos-h/Axion/tree/main/docs"
   },
@@ -43,7 +43,7 @@
       "group": "start",
       "order": 1,
       "description": "The Axion 2.0 console is a self-contained Svelte 5 application compiled into the axion binary. It is served from the same listener as the management API - no Node.js…",
-      "headingCount": 20,
+      "headingCount": 21,
       "topHeadings": [
         "Opening the console",
         "First-boot setup",
@@ -51,7 +51,7 @@
         "Keyboard shortcuts"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/CONSOLE.md",
-      "wordCount": 2480
+      "wordCount": 3740
     },
     {
       "slug": "demos",
@@ -87,7 +87,7 @@
         "WireGuard ingress"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/ARCHITECTURE.md",
-      "wordCount": 3235
+      "wordCount": 3947
     },
     {
       "slug": "detection",
@@ -105,7 +105,7 @@
         "QUIC Initial"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DETECTION.md",
-      "wordCount": 2265
+      "wordCount": 2492
     },
     {
       "slug": "rules",
@@ -115,7 +115,7 @@
       "group": "understand",
       "order": 5,
       "description": "Axion configuration is TOML. Unknown keys are rejected. axion config example prints the full sample; axion config check and axion rules validate validate without sta…",
-      "headingCount": 8,
+      "headingCount": 9,
       "topHeadings": [
         "Top-level",
         "Actions",
@@ -123,7 +123,7 @@
         "Endpoint policy semantics"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RULES.md",
-      "wordCount": 1903
+      "wordCount": 2490
     },
     {
       "slug": "deployment",
@@ -141,7 +141,7 @@
         "Inline enforcement with nftables"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DEPLOYMENT.md",
-      "wordCount": 3493
+      "wordCount": 4349
     },
     {
       "slug": "security",
@@ -159,7 +159,7 @@
         "Privilege model"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/SECURITY.md",
-      "wordCount": 2916
+      "wordCount": 3562
     },
     {
       "slug": "upgrading",
@@ -177,7 +177,7 @@
         "Upgrading to Axion 1.0"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/UPGRADING.md",
-      "wordCount": 2829
+      "wordCount": 3202
     },
     {
       "slug": "integrations",
@@ -195,7 +195,7 @@
         "DNS-to-flow correlation"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/INTEGRATIONS.md",
-      "wordCount": 1939
+      "wordCount": 1980
     },
     {
       "slug": "wireguard",
@@ -231,7 +231,7 @@
         "Session endpoints"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/API.md",
-      "wordCount": 3414
+      "wordCount": 4221
     },
     {
       "slug": "testing",
@@ -241,7 +241,7 @@
       "group": "integrate",
       "order": 12,
       "description": "The WSL build used native Rust 1.101 and Node 24.24. The prepared Linux x8664 artifact was built with cargo-zigbuild targeting glibc 2.28 for Ubuntu 24.04 compatibil…",
-      "headingCount": 8,
+      "headingCount": 10,
       "topHeadings": [
         "Local/CI commands",
         "Test layers",
@@ -249,7 +249,7 @@
         "Console bundle reproducibility"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/TESTING.md",
-      "wordCount": 1977
+      "wordCount": 2879
     },
     {
       "slug": "development",
@@ -259,7 +259,7 @@
       "group": "integrate",
       "order": 13,
       "description": "Installer development: install.sh is standalone with embedded config/unit/man/ public key. Test local changes offline without touching the host with bash ./install.s…",
-      "headingCount": 11,
+      "headingCount": 12,
       "topHeadings": [
         "Prerequisites",
         "Repository layout",
@@ -267,7 +267,7 @@
         "Running locally"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DEVELOPMENT.md",
-      "wordCount": 1016
+      "wordCount": 1390
     },
     {
       "slug": "releasing",
@@ -285,7 +285,7 @@
         "Release checklist"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RELEASING.md",
-      "wordCount": 1637
+      "wordCount": 1896
     },
     {
       "slug": "release-notes-v2-0-0",
@@ -303,7 +303,7 @@
         "Compatibility and safety"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RELEASE_NOTES_v2.0.0.md",
-      "wordCount": 1244
+      "wordCount": 2172
     },
     {
       "slug": "release-notes-v1-2-0",

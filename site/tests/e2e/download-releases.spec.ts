@@ -37,6 +37,15 @@ test.describe('download page', () => {
     await expect(installer).toContainText('Run only after the release is published');
     await expect(installer).toContainText('sha256sum --check --ignore-missing SHA256SUMS');
     await expect(installer).toContainText('openssl pkeyutl -verify');
+    await expect(installer).toContainText('co-hosted release SHA256SUMS');
+    await expect(installer).toContainText('token that is never printed');
+    await expect(installer).toContainText('at least 12 characters');
+    await expect(installer).not.toContainText('/var/lib/axion/install-backups');
+    await expect(installer).toContainText('/var/lib/axion-install-backups');
+    await expect(installer).toContainText('0700 root:root');
+    await expect(installer).toContainText('symlink/ownership checks');
+    await expect(installer).toContainText('setuid/setgid/sticky bits stripped');
+    await expect(installer).toContainText('Purge aborts if its root-only backup archive cannot be created');
 
     const radios = page.locator('.arch-option input[type="radio"]');
     await expect(radios).toHaveCount(2);

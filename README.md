@@ -4,6 +4,36 @@
 [![Release](https://img.shields.io/github/v/release/braydos-h/Axion?sort=semver)](https://github.com/braydos-h/Axion/releases)
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue)](LICENSE)
 
+## Install Axion
+
+Run this on your Linux machine or in WSL to install Axion v2.0.0.
+
+```bash
+(work=$(mktemp -d) && trap 'rm -rf -- "$work"' EXIT && curl -fsSL https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh -o "$work/install.sh" && bash "$work/install.sh")
+```
+
+Press **Enter** for Quick Monitor or **A** to choose the interface, change the
+dashboard port or finish setup in the browser. The default monitors passively,
+keeps blocking off and opens the dashboard only on the host, normally at
+[127.0.0.1:8787](http://127.0.0.1:8787/).
+The installer verifies the signed release archive before installing.
+
+For a VPS, run the install command in your SSH session. To open the private
+dashboard from your computer, run the SSH forwarding command printed by the
+installer and open the dashboard URL. Read the management token on the server
+with `sudo cat /etc/axion/axion.token`.
+
+The release supports Linux x86_64 and ARM64. Installations use Bash, curl,
+OpenSSL 3 and standard Linux utilities. Automatic service startup uses systemd.
+
+## Releases
+
+[Axion v2.0.0](https://github.com/braydos-h/Axion/releases/tag/v2.0.0)
+includes the installer, signed Linux archives and checksums.
+Browse [all releases](https://github.com/braydos-h/Axion/releases) on GitHub.
+
+## About Axion
+
 Axion is a Rust-native deep packet inspection (DPI) and Linux traffic
 enforcement engine with a self-contained operator console. It parses packets
 itself, tracks bidirectional flows, reassembles TCP streams, classifies
@@ -30,33 +60,36 @@ or runtime dependencies.
 > endpoint policy denies a verified destination; it earns no protocol-detection
 > credit. See [docs/DETECTION.md](docs/DETECTION.md).
 
-> **Release status.** The source tree, installer, configs and docs target
-> **Axion 2.0.0**, which is **prepared but not yet published**. The latest
-> published GitHub release is still **v1.0.0**. Do not run the v2.0.0 release
-> URLs until the release page shows v2.0.0; use the offline candidate path
-> below to test a local build or the prepared artifact before release.
+## Installation details
 
-## Install
+### Portable installer and signed release downloads
 
-### One-file installer (prepared for v2.0.0; not yet published)
+Run `./install.sh` from a checkout to install locally, or run
+`./install.sh --bundle axion-install.sh` to produce a file you can copy to a
+server for offline installation with `bash ./axion-install.sh`.
 
-Axion 2.0 makes `install.sh` the entire user-facing installer. One downloaded
+`--bundle FILE` looks for the pinned release archives in `dist/` first, then
+beside `install.sh`. It verifies the signature, archive contents and digests,
+and includes each available CPU architecture from the selected directory.
+The portable script verifies the matching archive again on the server.
+Without release archives, a checkout builds with `cargo build --release --locked`.
+Use `--build --bundle FILE` to package your latest source changes or
+`--no-build --bundle FILE` to require signed archives. Choose a new output
+filename each time. A local build has a checksum but no release signature.
+Transfer installers only over a trusted channel.
+
+When run alone without bundled or local artifacts, the small release
 script contains the pinned release version and embedded release public key,
 resolves `linux-x86_64` or `linux-aarch64`, downloads `manifest.json`,
 `manifest.json.sig`, `SHA256SUMS` and the release archive, verifies the Ed25519
 signature and version/architecture/size/SHA-256, validates archive members and
-the ELF binary, then installs. It never builds Rust on your host unless you
-explicitly use the source-development path.
+the ELF binary, then installs.
 
-Once v2.0.0 is published (check that the release page exists first), the
-pinned workflow is:
+To keep a local copy of the installer and check its checksum, run the
+following in an empty folder.
 
 ```bash
-# Prepared for the v2.0.0 release. Only run after the release is published.
-curl -fsSL -o install.sh \
-  https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh
-# Verify the downloaded script against the release SHA256SUMS:
-gh release download v2.0.0 --pattern install.sh --pattern SHA256SUMS
+gh release download v2.0.0 --repo braydos-h/Axion --pattern install.sh --pattern SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 sudo bash ./install.sh
 ```
@@ -82,12 +115,11 @@ The installer fails non-zero before changing the system on a bad signature,
 digest, version, architecture, filename, size, unsafe archive member or
 non-ELF/wrong-architecture binary.
 
-### Test a local candidate now (offline, no network)
+### Install from local files
 
-Use the exact offline command to exercise a local binary or release archive
-before publication (release manifest signatures do not apply to an explicit
-`--binary`, but ELF/architecture, `--version` and SHA-256 are still checked and
-logged):
+Use the offline command for a local binary or signed release archive. With
+`--binary`, the installer checks the ELF architecture and version and records
+the binary's SHA-256.
 
 ```bash
 sudo bash ./install.sh --offline --binary ./axion
@@ -910,7 +942,7 @@ includes no invented line-rate results.
 - [docs/DEMOS.md](docs/DEMOS.md) - Live Demo architecture, API, security and hosting.
 - [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) - optional Pi-hole v6 integration, configuration, correlation, security.
 - [docs/WIREGUARD.md](docs/WIREGUARD.md) - optional built-in WireGuard ingress, client configs, capture, NAT.
-- [docs/RELEASE_NOTES_v2.0.0.md](docs/RELEASE_NOTES_v2.0.0.md) - prepared 2.0.0 release notes (not published).
+- [docs/RELEASE_NOTES_v2.0.0.md](docs/RELEASE_NOTES_v2.0.0.md) - Axion 2.0.0 release notes.
 - [CHANGELOG.md](CHANGELOG.md) - release history.
 
 ## License

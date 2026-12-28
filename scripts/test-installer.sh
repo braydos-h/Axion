@@ -4,8 +4,8 @@
 # Runs on Linux and on Git Bash/MSYS with --destdir staging (no root needed).
 # It exercises: bash -n, standalone --help/--version, --dry-run, offline
 # --binary staging, config/unit/token assertions, repeat run/backup, archive
-# manifest signature/digest/unsafe-member rejection, rollback snapshot restore,
-# api-only profile and uninstall/purge behavior.
+# manifest signature/digest/unsafe-member rejection, auto-discovery, bundled
+# installs, mocked downloads, rollback, api-only and uninstall/purge behavior.
 #
 # NOT covered here (require a real Linux host with live systemd, root, real
 # ELF binaries and network): live install/start, service user permissions,
@@ -34,7 +34,7 @@ assert_fails() { local desc="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$de
 
 require_commands() {
   local c missing=()
-  for c in bash awk sed tar sha256sum openssl chmod cp mkdir mktemp; do
+  for c in bash awk sed base64 tar sha256sum openssl chmod cp cmp mkdir mktemp; do
     command -v "$c" >/dev/null 2>&1 || missing+=("$c")
   done
   if [[ "${#missing[@]}" -gt 0 ]]; then
@@ -74,7 +74,7 @@ copy_standalone "$STANDALONE"
 check "--help exits 0 in an empty directory" bash -c "cd '$STANDALONE' && bash ./install.sh --help >/dev/null"
 HELP_OUT="$WORK/help.txt"
 bash "$STANDALONE/install.sh" --help > "$HELP_OUT" 2>&1
-for flag in --offline --binary --archive --manifest --release-key --version --profile --destdir --prefix --config --force-config --build --no-build --no-systemd --no-enable --start --no-start --update --repair --rollback --status --diagnostics --uninstall --purge --yes --non-interactive --dry-run --interface; do
+for flag in --offline --binary --archive --bundle --manifest --release-key --version --profile --destdir --prefix --config --force-config --build --no-build --no-systemd --no-enable --start --no-start --update --repair --rollback --status --diagnostics --uninstall --purge --yes --non-interactive --dry-run --interface; do
   assert_contains "$HELP_OUT" "$flag" "--help documents $flag"
 done
 VER_OUT="$WORK/version.txt"
@@ -210,6 +210,73 @@ if [[ "$HOST_ARCH" == "x86_64" || "$HOST_ARCH" == "amd64" || "$HOST_ARCH" == "aa
   assert_file "$ARCHIVE_ROOT/usr/local/bin/axion" "offline archive installs staged binary"
   assert_file "$ARCHIVE_ROOT/etc/axion/axion.toml" "offline archive installs config"
 
+  echo "# 6a. auto-discovery, simulated release download and portable installer"
+  CHECKOUT="$WORK/checkout"
+  DIST="$CHECKOUT/dist"
+  MOCKS="$WORK/mock-tools"
+  copy_standalone "$CHECKOUT"
+  mkdir -p "$CHECKOUT/src" "$DIST" "$MOCKS" "$WORK/portable"
+  printf '[package]\nname = "axion"\nversion = "2.0.0"\n' > "$CHECKOUT/Cargo.toml"
+  touch "$CHECKOUT/src/main.rs" "$CHECKOUT/Cargo.lock"
+  cp "$ARCHIVE" "$MANIFEST" "$MANIFEST.sig" "$DIST/"
+  (cd "$DIST" && sha256sum "$ARCHIVE_NAME" > SHA256SUMS)
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$MOCKS/cargo"
+  cat > "$MOCKS/curl" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+[[ -n "${MOCK_RELEASE:-}" ]] || exit 1
+while (( $# )); do
+  case "$1" in
+    -o) output="$2"; shift ;;
+    https://github.com/braydos-h/Axion/releases/download/v2.0.0/*) asset="${1##*/}" ;;
+  esac
+  shift
+done
+cp -- "$MOCK_RELEASE/$asset" "$output"
+EOF
+  chmod +x "$MOCKS/cargo" "$MOCKS/curl"
+  TEST_ENV=(env PATH="$MOCKS:$PATH" MOCK_RELEASE="" AXION_INSTALLER_TEST_BINARY=1)
+  GOOD_KEY=(--release-key "$KEYS/release-key.pub")
+  BAD_KEY=(--release-key "$OTHER_KEYS/release-key.pub")
+  STAGE=(--interface lo --yes --destdir)
+  check "auto prefers signed dist over cargo" "${TEST_ENV[@]}" bash "$CHECKOUT/install.sh" \
+    "${GOOD_KEY[@]}" "${STAGE[@]}" "$WORK/auto-root"
+  check "offline auto discovers signed dist" "${TEST_ENV[@]}" bash "$CHECKOUT/install.sh" \
+    --offline "${GOOD_KEY[@]}" "${STAGE[@]}" "$WORK/auto-offline"
+  assert_fails "auto rejects untrusted dist" "${TEST_ENV[@]}" bash "$CHECKOUT/install.sh" \
+    "${BAD_KEY[@]}" "${STAGE[@]}" "$WORK/untrusted-dist"
+  check "standalone installs a verified download" "${TEST_ENV[@]}" MOCK_RELEASE="$DIST" \
+    bash "$STANDALONE/install.sh" "${GOOD_KEY[@]}" "${STAGE[@]}" "$WORK/download-root"
+  assert_file "$WORK/download-root/usr/local/bin/axion" "downloaded binary installed"
+
+  BUNDLE="$WORK/portable/axion-install.sh"
+  assert_fails "bundle rejects install-time profile choices" "${TEST_ENV[@]}" bash "$CHECKOUT/install.sh" \
+    --bundle "$BUNDLE" --profile api-only "${GOOD_KEY[@]}"
+  assert_fails "bundle rejects invalid signing key" "${TEST_ENV[@]}" bash "$CHECKOUT/install.sh" \
+    --bundle "$BUNDLE" "${BAD_KEY[@]}"
+  check "bundle dry-run checks the archive" "${TEST_ENV[@]}" bash "$CHECKOUT/install.sh" \
+    --bundle "$BUNDLE" --dry-run "${GOOD_KEY[@]}"
+  check "bundle dry-run leaves no output" test ! -e "$BUNDLE"
+  check "bundle signed local release" "${TEST_ENV[@]}" bash "$CHECKOUT/install.sh" \
+    --bundle "$BUNDLE" "${GOOD_KEY[@]}"
+  check "portable script is executable" test -x "$BUNDLE"
+  assert_fails "bundle refuses to overwrite an existing file" "${TEST_ENV[@]}" bash "$CHECKOUT/install.sh" \
+    --bundle "$BUNDLE" "${GOOD_KEY[@]}"
+  mv "$CHECKOUT" "$WORK/original-checkout"
+  check "portable script installs by itself offline" "${TEST_ENV[@]}" "$BUNDLE" \
+    --offline "${GOOD_KEY[@]}" "${STAGE[@]}" "$WORK/bundle-root"
+  check "bundled binary matches signed fixture" cmp -s "$FAKE1" "$WORK/bundle-root/usr/local/bin/axion"
+  assert_fails "portable script rechecks signature at install time" "${TEST_ENV[@]}" "$BUNDLE" \
+    --offline "${BAD_KEY[@]}" "${STAGE[@]}" "$WORK/untrusted-bundle"
+  sed '$d' "$BUNDLE" > "$WORK/truncated.sh"
+  assert_fails "portable script rejects truncated payload" "${TEST_ENV[@]}" bash "$WORK/truncated.sh" \
+    --offline "${GOOD_KEY[@]}" "${STAGE[@]}" "$WORK/truncated-root"
+  check "truncated bundle leaves no install" test ! -e "$WORK/truncated-root/usr/local/bin/axion"
+  mkdir "$WORK/unsigned"
+  cp "$ARCHIVE" "$WORK/unsigned/"
+  check "dry-run previews missing metadata without curl" "${TEST_ENV[@]}" bash "$STANDALONE/install.sh" \
+    --dry-run --archive "$WORK/unsigned/$ARCHIVE_NAME" "${STAGE[@]}" "$WORK/missing-manifest"
+
   BAD_SIG_ROOT="$WORK/bad-sig-root"
   SIG_LOG="$WORK/badsig.log"
   if AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --offline --archive "$ARCHIVE" --manifest "$MANIFEST" --release-key "$OTHER_KEYS/release-key.pub" --destdir "$BAD_SIG_ROOT" --interface lo --yes > "$SIG_LOG" 2>&1; then
@@ -265,6 +332,11 @@ AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --offline --binary "
 assert_contains "$API_ROOT/etc/axion/axion.toml" 'setup_wizard = true' "api-only bootstrap enables browser setup"
 assert_contains "$API_ROOT/etc/axion/axion.toml" 'backend = "none"' "api-only bootstrap has backend none explicitly"
 if [[ -e "$API_ROOT/etc/axion/axion.token" ]]; then fail "bootstrap config should not have token copy"; else pass "bootstrap has no management token yet"; fi
+sed -i 's/127\.0\.0\.1:8787/127.0.0.1:18879/' "$API_ROOT/etc/axion/axion.toml"
+AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --offline --binary "$FAKE1" \
+  --destdir "$API_ROOT" --profile monitor --interface lo --force-config --yes > "$WORK/switch.log" 2>&1
+assert_contains "$API_ROOT/etc/axion/axion.toml" 'bind = "127.0.0.1:18879"' "profile switch keeps private dashboard URL"
+assert_file "$API_ROOT/etc/axion/axion.token" "switching to Quick Monitor creates a token"
 ENF_ROOT="$WORK/enforce-root"
 ENF_CFG="$WORK/enforce.toml"
 cat > "$ENF_CFG" <<'EOF'

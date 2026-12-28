@@ -10,6 +10,14 @@ must work on its own in an empty directory.
 
 ## One-file install (user-facing)
 
+For offline installation, run `./install.sh --bundle axion-install.sh` in a checkout
+on Linux or WSL. Copy the resulting file to the server and run
+`sudo bash ./axion-install.sh`. The [installation guide](../README.md#install-axion)
+covers the signed and local build paths.
+
+The [quick start](../README.md#install-axion) shows the one-command install
+from GitHub. To keep a local copy of the installer, download it separately.
+
 ```bash
 curl -fsSL -o install.sh \
   https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh
@@ -48,9 +56,11 @@ sudo bash ./install.sh --offline \
   --manifest ./manifest.json --release-key ./release-key.pub
 ```
 
-`--offline` never touches the network. It accepts `--binary FILE`,
-`--archive FILE` (which requires a signed `manifest.json`/`.sig`) or a sibling
-prebuilt binary/archive. `--destdir DIR` stages files under a temporary root
+`--offline` prevents downloads. It accepts a portable installer, `--binary FILE`,
+`--archive FILE` (which requires a signed `manifest.json`/`.sig`), local
+artifacts or a source build with cached Cargo dependencies. A live install
+still contacts the local API to check readiness.
+`--destdir DIR` stages files under a temporary root
 without root or systemd, which is how CI exercises the installer on a real
 release archive in a disposable directory.
 
@@ -260,7 +270,8 @@ Keep this in sync with `install.sh --help`:
 |---|---|
 | `--profile monitor\|api-only` | Quick Monitor generated config (default) or bootstrap browser setup (`api-only`/`bootstrap`) |
 | `--interface IFACE` | Capture interface override for generated configs |
-| `--offline` | Never use network; requires local `--binary`/`--archive`/sibling artifact |
+| `--bundle FILE` | Package local signed release archives or build this checkout into a self-contained installer. Pass install options on the destination host. |
+| `--offline` | Skip downloads and require local artifacts or cached build dependencies |
 | `--binary FILE` | Explicit local binary (ELF/arch/version/SHA-256 verified; no manifest signature) |
 | `--archive FILE` | Local archive verified against signed manifest + trusted key |
 | `--manifest FILE`, `--release-key FILE` | Local manifest/signature and Ed25519 public key override |

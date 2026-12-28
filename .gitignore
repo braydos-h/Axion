@@ -1,6 +1,7 @@
 # Rust
 /target
 /dist
+/axion-install.sh
 *.profraw
 *.profdata
 

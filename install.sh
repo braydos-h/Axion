@@ -3,11 +3,9 @@
 # Status/card and parser globals are intentionally tracked across functions.
 # Axion 2.0 standalone installer.
 #
-# One file is the entire user-facing installer. Run `sudo bash ./install.sh`
-# in an empty directory: it resolves a pinned release, verifies the signed
-# manifest and SHA-256 digest before extracting, installs the binary, config,
-# systemd unit and man page, and defaults to a private Quick Monitor setup on
-# 127.0.0.1:8787 with blocking off. Run `./install.sh --help` for options.
+# Run ./install.sh in the checkout, or create a portable installer with
+# ./install.sh --bundle axion-install.sh and take just that file to the host.
+# The default Quick Monitor setup is private on 127.0.0.1:8787, blocking off.
 #
 # This script never installs OS packages, never installs nftables/NFQUEUE
 # rules, never exposes the dashboard publicly and never prints management
@@ -31,6 +29,10 @@ BINARY_FILE=""
 ARCHIVE_FILE=""
 MANIFEST_FILE=""
 RELEASE_KEY_FILE=""
+BUNDLE_OUT=""
+# Set by create_bundle only in the generated, self-contained copy.
+BUNDLE_VERSION=""
+BUNDLE_BINARY_SHA=""
 CONFIG_SRC=""
 FORCE_CONFIG=0
 USE_SYSTEMD=1
@@ -47,7 +49,7 @@ PROFILE_EXPLICIT=0
 INTERFACE_OPT=""
 ACTION=""
 PURGE=0
-TARGET_VERSION="${AXION_VERSION:-$DEFAULT_RELEASE_VERSION}"
+TARGET_VERSION="${AXION_VERSION:-${BUNDLE_VERSION:-$DEFAULT_RELEASE_VERSION}}"
 TARGET_VERSION="${TARGET_VERSION#v}"
 VERSION_PINNED=0
 if [[ -n "${AXION_VERSION:-}" ]]; then
@@ -265,31 +267,36 @@ require_cmd() {
 
 print_version_info() {
   printf 'Axion installer %s (install.sh)\n' "$INSTALLER_VERSION"
-  printf 'default target release: v%s\n' "$DEFAULT_RELEASE_VERSION"
+  printf 'default target release: v%s\n' "${BUNDLE_VERSION:-$DEFAULT_RELEASE_VERSION}"
   printf 'release channel: %s/releases\n' "$REPO_URL"
   printf 'supported targets: linux-x86_64, linux-aarch64\n'
-  printf 'usage: sudo bash ./install.sh [--yes] [--version VERSION] [--offline --binary FILE]\n'
+  printf 'usage: sudo bash ./%q [--yes] [--version VERSION] [--offline --binary FILE]\n' "${SCRIPT_PATH##*/}"
 }
 
 usage() {
+  if [[ -n "$BUNDLE_VERSION" ]]; then
+    printf 'Portable installer for Axion %s. Run bash ./%q to begin.\n\n' "$BUNDLE_VERSION" "${SCRIPT_PATH##*/}"
+  fi
   cat <<'AXION_USAGE_EOF'
 Axion 2.0 standalone installer (install.sh)
 
-Installs Axion on Linux (x86_64 or aarch64). Run it alone in an empty
-directory:
+Install Axion and its built-in dashboard on Linux (x86_64 or aarch64).
 
-  curl -fsSL -o install.sh https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh
-  sudo bash ./install.sh
+  ./install.sh --dry-run             Preview the installation
+  ./install.sh                       Install or manage Axion (prompts for sudo)
+  sudo bash ./install.sh --status    Check the service and dashboard
 
-(Verify install.sh against the release SHA256SUMS first; see docs/RELEASING.md.)
+To install on another Linux machine, run this in the checkout on Linux/WSL:
 
-By default the script downloads the pinned release archive
-  https://github.com/braydos-h/Axion/releases/download/v<version>/axion-v<version>-linux-<arch>.tar.gz
-plus manifest.json, manifest.json.sig and SHA256SUMS, verifies the Ed25519
-manifest signature with the embedded release key (or --release-key FILE),
-checks version/architecture/filename/size/SHA-256 before extracting, verifies
-the archive members and ELF binary, then installs. In a source checkout it
-builds with cargo when available (--build/--no-build control this).
+  ./install.sh --bundle axion-install.sh
+  # Copy just axion-install.sh to the server, then run there:
+  sudo bash ./axion-install.sh
+
+The installer prefers bundled or local signed archives (beside the script
+or in dist/). A source checkout can build with Cargo. A standalone script
+without local assets downloads the pinned GitHub release when published.
+All release archives require a signed manifest and matching SHA-256.
+Obtain the installer itself from a trusted source.
 
 Fresh install default: Quick Monitor. It picks a capture interface, writes a
 real config with general.mode="monitor", dry_run=false, setup_wizard=false,
@@ -308,9 +315,12 @@ Options:
                        setup_wizard=true and capture.backend="none" so setup
                        can finish in the browser on 127.0.0.1:8787.
   --interface IFACE    Capture interface (validate against the host).
-  --offline            Never use the network. Requires --binary FILE,
-                       --archive FILE (with a signed manifest) or a sibling
-                       prebuilt binary/archive.
+  --bundle FILE        Create one portable installer, without installing.
+                       Uses local signed releases or builds this checkout for
+                       the current CPU with Rust 1.95+ and a C linker.
+                       Use --build to force a fresh local build.
+  --offline            No downloads. Use a bundle, local binary, signed
+                       archive or a checkout with cached Cargo dependencies.
   --binary FILE        Install this local binary. Release manifest signature
                        verification does not apply to an explicit local binary;
                        ELF/architecture, --version and SHA-256 are still checked
@@ -402,7 +412,7 @@ parse_args() {
   local args=() arg
   for arg in "$@"; do
     case "$arg" in
-      --prefix=*|--binary=*|--archive=*|--manifest=*|--release-key=*|--interface=*|--profile=*|--destdir=*|--config=*)
+      --prefix=*|--binary=*|--archive=*|--manifest=*|--release-key=*|--interface=*|--profile=*|--destdir=*|--config=*|--bundle=*)
         args+=("${arg%%=*}" "${arg#*=}")
         ;;
       --version=*)
@@ -433,6 +443,10 @@ parse_args() {
       --binary)
         [[ $# -ge 2 && -n "$2" ]] || die "--binary requires a file"
         BINARY_FILE="$2"; shift 2 ;;
+      --bundle)
+        [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || die "--bundle requires an output filename"
+        set_action bundle
+        BUNDLE_OUT="$2"; shift 2 ;;
       --archive)
         [[ $# -ge 2 && -n "$2" ]] || die "--archive requires a file"
         ARCHIVE_FILE="$2"; shift 2 ;;
@@ -501,6 +515,12 @@ parse_args() {
   fi
   if [[ "$BUILD_MODE" == "always" && -n "$ARCHIVE_FILE" ]]; then
     die "--build and --archive cannot be combined"
+  fi
+  if [[ "$ACTION" == bundle && -n "$BINARY_FILE$ARCHIVE_FILE$MANIFEST_FILE$CONFIG_SRC$DESTDIR" ]]; then
+    die "--bundle uses signed archives beside install.sh or in dist/, or builds this source checkout. Run it separately from install options."
+  fi
+  if [[ "$ACTION" == bundle && ( -n "$PROFILE$INTERFACE_OPT" || "$START_MODE" != auto || "$USE_SYSTEMD" != 1 || "$ENABLE_SERVICE" != 1 || "$FORCE_CONFIG" != 0 || "$PREFIX" != "$DEFAULT_PREFIX" ) ]]; then
+    die "Pass setup choices such as --profile or --no-start when running the portable installer. --bundle packages Axion only."
   fi
   valid_version "$TARGET_VERSION" || die "invalid target version: $TARGET_VERSION (expected X.Y.Z)"
 }
@@ -770,7 +790,9 @@ preflight_environment() {
     fi
   fi
 
-  if systemd_live; then
+  if [[ -n "$DESTDIR" ]]; then
+    INIT_SYSTEM="skipped (staged installation)"
+  elif systemd_live; then
     INIT_SYSTEM="systemd (live)"
   elif [[ "$UNAME_S" == "Linux" ]] && command -v systemctl >/dev/null 2>&1; then
     INIT_SYSTEM="systemd installed but not running (container/chroot?)"
@@ -852,6 +874,7 @@ interface_exists() {
 
 interface_kind() {
   local name="$1" detail=""
+  if [[ "$name" == lo ]]; then echo "loopback"; return; fi
   if command -v ip >/dev/null 2>&1; then
     detail="$(ip -d link show dev "$name" 2>/dev/null || true)"
     case "$detail" in
@@ -936,7 +959,7 @@ port_in_use() {
   local port="$1" hex
   if command -v ss >/dev/null 2>&1; then
     if ss -ltnH >/dev/null 2>&1; then
-      if ss -ltnH 2>/dev/null | awk -v p=":$port" 'index($4, p) == length($4) - length(p) + 1 {found=1} END {exit !found}'; then
+      if ss -ltnH 2>/dev/null | awk -v p="$port" '{n=split($4,a,":"); if (a[n] == p) found=1} END {exit !found}'; then
         return 0
       fi
       return 1
@@ -971,7 +994,7 @@ is_loopback_bind() {
   host="$(bind_host_part "$bind")"
   port="$(bind_port_part "$bind")"
   [[ "$port" =~ ^[0-9]+$ ]] || return 1
-  [[ "$port" -ge 1 && "$port" -le 65535 ]] || return 1
+  [[ "${#port}" -le 5 ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || return 1
   case "$host" in
     127.0.0.1|localhost|::1) return 0 ;;
     *) return 1 ;;
@@ -982,6 +1005,7 @@ normalize_bind() {
   local bind="$1" host port
   host="$(bind_host_part "$bind")"
   port="$(bind_port_part "$bind")"
+  if [[ "$port" =~ ^[0-9]{1,5}$ ]]; then port=$((10#$port)); fi
   if [[ "$host" == "localhost" ]]; then host="127.0.0.1"; fi
   if [[ "$host" == "::1" ]]; then printf '[::1]:%s' "$port"; else printf '%s:%s' "$host" "$port"; fi
 }
@@ -1005,7 +1029,19 @@ console_url_for_bind() {
 }
 
 choose_default_api_bind() {
-  local port=8787 candidate=0 p
+  local port=8787 candidate=0 p existing_bind
+  # When changing profiles, the current dashboard can hold the port until
+  # systemd restarts it. Keep that URL only if it is private.
+  if [[ "$STATE_KIND" == existing && "$FORCE_CONFIG" == 1 ]]; then
+    existing_bind="$(toml_get "$CONFIG_FILE" api bind)"
+    if is_loopback_bind "$existing_bind"; then
+      if ! port_in_use "$(bind_port_part "$existing_bind")" || \
+          { systemd_live && systemctl is-active --quiet axion.service; }; then
+        PLAN_API_BIND="$existing_bind"
+        return 0
+      fi
+    fi
+  fi
   if ! port_in_use "$port"; then
     candidate="$port"
   else
@@ -1340,13 +1376,13 @@ AXION_EMBEDDED_MAN_EOF
 }
 
 prepare_template_files() {
-  if [[ -f "$SCRIPT_DIR/packaging/axion.service" ]]; then
+  if [[ -z "$BUNDLE_VERSION" && -f "$SCRIPT_DIR/packaging/axion.service" ]]; then
     UNIT_TEMPLATE_FILE="$SCRIPT_DIR/packaging/axion.service"
   else
     UNIT_TEMPLATE_FILE="$TMP_DIR/embedded-axion.service"
     emit_embedded_unit > "$UNIT_TEMPLATE_FILE"
   fi
-  if [[ -f "$SCRIPT_DIR/packaging/axion.1" ]]; then
+  if [[ -z "$BUNDLE_VERSION" && -f "$SCRIPT_DIR/packaging/axion.1" ]]; then
     MAN_SOURCE_FILE="$SCRIPT_DIR/packaging/axion.1"
   else
     MAN_SOURCE_FILE="$TMP_DIR/embedded-axion.1"
@@ -1356,7 +1392,7 @@ prepare_template_files() {
 
 write_bootstrap_config() {
   local out="$1"
-  if [[ -f "$SCRIPT_DIR/config/axion.bootstrap.toml" ]]; then
+  if [[ -z "$BUNDLE_VERSION" && -f "$SCRIPT_DIR/config/axion.bootstrap.toml" ]]; then
     cp -- "$SCRIPT_DIR/config/axion.bootstrap.toml" "$out"
   else
     emit_embedded_bootstrap > "$out"
@@ -1414,7 +1450,7 @@ verify_manifest_signature() {
   if ! openssl pkeyutl -verify -pubin -inkey "$key" -rawin -in "$manifest" -sigfile "$sig" >/dev/null 2>&1; then
     die "manifest signature verification FAILED: $sig does not match the trusted release key. Refusing to extract or install (no changes were made)."
   fi
-  log "manifest signature verified ($(basename -- "$manifest"))"
+  if [[ "$INTERACTIVE" == 0 ]]; then log "manifest signature verified ($(basename -- "$manifest"))"; fi
 }
 
 json_string_field() {
@@ -1523,7 +1559,11 @@ verify_release_manifest_and_archive() {
   elif [[ "$require_checksums" == 1 ]]; then
     die "SHA256SUMS is required for release archive verification"
   fi
-  log "manifest checks passed: version $m_version, arch $ARCH, file $e_file, sha256 $actual_sha"
+  if [[ "$INTERACTIVE" == 1 ]]; then
+    log "Verified the signed Axion $m_version archive for $ARCH."
+  else
+    log "manifest checks passed: version $m_version, arch $ARCH, file $e_file, sha256 $actual_sha"
+  fi
 }
 
 validate_archive_members() {
@@ -1649,24 +1689,27 @@ validate_config_with_binary() {
   if [[ "$rc" -ne 0 ]]; then
     die "configuration validation failed with $bin: $out"
   fi
-  log "config validated: $cfg"
+  if [[ "$cfg" != "$TMP_DIR/"* ]]; then log "config validated: $cfg"; fi
 }
 
 run_build() {
   if ! [[ -f "$SCRIPT_DIR/Cargo.toml" && -f "$SCRIPT_DIR/src/main.rs" ]]; then
     die "--build requires a source checkout (Cargo.toml and src/main.rs not found in $SCRIPT_DIR)"
   fi
-  require_cmd cargo "Install Rust 1.95+ or use a prebuilt binary/archive instead of --build."
+  [[ -n "$(find_cargo_cmd)" ]] || die "Building requires Cargo (Rust 1.95+) and a C linker. You can also run a portable installer made on a build machine."
   log "building release binary from source (cargo build --release --locked)..."
-  local build_args=(build --release --locked)
+  # Force the output location so a custom Cargo target-dir can't make us
+  # pick up a stale binary. Respect an explicit CARGO_TARGET_DIR (e.g. WSL).
+  local target_dir="${CARGO_TARGET_DIR:-$SCRIPT_DIR/target}"
+  if [[ "$target_dir" != /* ]]; then target_dir="$SCRIPT_DIR/$target_dir"; fi
+  BUILT_BINARY="$target_dir/release/axion"
+  local build_args=(build --release --locked --target-dir "$target_dir")
   if [[ "$OFFLINE" == 1 ]]; then build_args+=(--offline); fi
-  local extra=""
-  if [[ "$OFFLINE" == 1 ]]; then extra=" --offline"; fi
   if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]] \
       && command -v sudo >/dev/null 2>&1 && id -u "$SUDO_USER" >/dev/null 2>&1; then
     log "building as $SUDO_USER to keep target/ owned by your user"
-    (cd -- "$SCRIPT_DIR" && sudo -u "$SUDO_USER" -H bash -lc \
-      "export PATH=\"\$HOME/.cargo/bin:\$PATH\"; cargo build --release --locked${extra}") \
+    (cd -- "$SCRIPT_DIR" && sudo -u "$SUDO_USER" -H bash -c \
+      'export PATH="$HOME/.cargo/bin:$PATH"; exec cargo "$@"' bash "${build_args[@]}") \
       || die "cargo build failed (Rust 1.95+ and a C linker are required)"
   else
     (cd -- "$SCRIPT_DIR" && cargo "${build_args[@]}") \
@@ -1685,7 +1728,7 @@ cargo_package_version() {
 find_cargo_cmd() {
   if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]] \
       && command -v sudo >/dev/null 2>&1 && id -u "$SUDO_USER" >/dev/null 2>&1; then
-    sudo -u "$SUDO_USER" -H bash -lc 'export PATH="$HOME/.cargo/bin:$PATH"; command -v cargo' 2>/dev/null || true
+    sudo -u "$SUDO_USER" -H bash -c 'export PATH="$HOME/.cargo/bin:$PATH"; command -v cargo' 2>/dev/null || true
   else
     command -v cargo 2>/dev/null || true
   fi
@@ -1707,13 +1750,13 @@ download_release_assets() {
   local url rc
   for asset in "$archive_name" "manifest.json" "manifest.json.sig" "SHA256SUMS"; do
     url="${base}/${asset}"
-    log "downloading ${url}"
+    log "downloading ${url}" >&2
     set +e
     curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 600 -o "${dl}/${asset}" "$url"
     rc=$?
     set -e
     if [[ "$rc" -ne 0 ]]; then
-      die "download failed: $url (check that release v$version exists and the network is reachable, or use --offline --binary FILE / --archive FILE)"
+      die "Could not download $url. Check that v$version is published and reachable. For an unpublished version run ./install.sh --bundle axion-install.sh in a source checkout on Linux or WSL, then copy axion-install.sh to this host."
     fi
   done
   printf '%s' "$dl/$archive_name"
@@ -1741,6 +1784,12 @@ resolve_local_archive() {
     sig="${manifest}.sig"
   elif [[ "$OFFLINE" == 1 ]]; then
     die "offline archive verification requires a signed manifest: pass --manifest FILE (with .sig) or place manifest.json and manifest.json.sig beside the archive (or use --offline --binary FILE)"
+  elif [[ "$DRY_RUN" == 1 ]]; then
+    RESOLVED_DRY_PLAN="download"
+    RESOLVED_SOURCE="local archive $archive (signature and checksums still needed)"
+    RESOLVED_VERSION="$TARGET_VERSION"
+    log "dry-run: would download the signed manifest and checksums for v$TARGET_VERSION to verify $archive"
+    return 0
   else
     # Local archive while online without a sibling manifest: fetch the release
     # manifest/signature/checksums for the pinned version and verify against it.
@@ -1822,6 +1871,124 @@ resolve_download_release() {
   RESOLVED_SOURCE="release v${TARGET_VERSION} archive ${expected_name} (signed manifest + SHA256SUMS verified)"
 }
 
+# Portable installers store base64 as comments after the script. Decode only
+# the selected CPU's files, never source or unpack an unverified outer tar.
+local_release_dir() {
+  local dir arch
+  for dir in "$SCRIPT_DIR/dist" "$SCRIPT_DIR"; do
+    for arch in "$@"; do
+      if [[ -f "$dir/axion-v$TARGET_VERSION-linux-$arch.tar.gz" ]]; then
+        printf '%s' "$dir"
+        return 0
+      fi
+    done
+  done
+}
+
+create_bundle() {
+  [[ -z "$BUNDLE_VERSION" ]] || die "Run --bundle from the original checkout."
+  [[ ! -e "$BUNDLE_OUT" && ! -L "$BUNDLE_OUT" ]] || die "File already exists: $BUNDLE_OUT. Choose a new name."
+  require_cmd base64
+  local dir="" key="$RELEASE_KEY_FILE" asset output sha="" version="$TARGET_VERSION"
+  local files=() arches=()
+  if [[ "$BUILD_MODE" != always ]]; then
+    dir="$(local_release_dir x86_64 aarch64)"
+  fi
+  if [[ -n "$dir" ]]; then
+    if [[ -z "$key" ]]; then
+      key="$TMP_DIR/release-key.pub"
+      write_embedded_pubkey "$key"
+    fi
+    files=(manifest.json manifest.json.sig)
+    [[ ! -f "$dir/SHA256SUMS" ]] || files+=(SHA256SUMS)
+    for ARCH in x86_64 aarch64; do
+      asset="axion-v$version-linux-$ARCH.tar.gz"
+      [[ -f "$dir/$asset" ]] || continue
+      verify_release_manifest_and_archive "$dir/manifest.json" "$dir/manifest.json.sig" \
+        "$key" "$dir/$asset" "$dir/SHA256SUMS" 0
+      validate_archive_members "$dir/$asset"
+      files+=("$asset")
+      arches+=("$ARCH")
+    done
+  else
+    if [[ "$BUILD_MODE" == never || -n "$key" ]] || ! is_source_checkout; then
+      die "No v$version release archive found beside install.sh or in dist/. Provide signed release files or run --bundle in a source checkout with Cargo."
+    fi
+    [[ "$(uname -s)" == Linux ]] || die "Build portable binaries on Linux or in WSL."
+    ARCH="$(detect_arch)"
+    arches=("$ARCH")
+    version="$(cargo_package_version)"
+    valid_version "$version" || die "Cannot read the Axion version from Cargo.toml."
+    [[ "$VERSION_PINNED" == 0 || "$version" == "$TARGET_VERSION" ]] || die "Checkout v$version does not match requested v$TARGET_VERSION."
+    log "Packaging a local build for Linux $ARCH only (no release signature)."
+    if [[ "$DRY_RUN" != 1 ]]; then
+      require_cmd gzip
+      run_build
+      verify_binary "$BUILT_BINARY" "$version" "local build"
+      sha="$RESOLVED_BINARY_SHA256"
+      dir="$TMP_DIR"
+      files=("axion-$ARCH.gz")
+      gzip -cn -- "$BUILT_BINARY" > "$dir/${files[0]}"
+    fi
+  fi
+  if [[ "$DRY_RUN" == 1 ]]; then
+    log "dry-run: would create $BUNDLE_OUT for Axion $version"
+    return 0
+  fi
+
+  output="$(mktemp "$(dirname -- "$BUNDLE_OUT")/.axion-bundle.XXXXXX")" || die "Cannot write $BUNDLE_OUT"
+  TMP_PATHS+=("$output")
+  {
+    sed -e "s/^BUNDLE_VERSION=\"\"$/BUNDLE_VERSION=\"$version\"/" \
+        -e "s/^BUNDLE_BINARY_SHA=\"\"$/BUNDLE_BINARY_SHA=\"$sha\"/" "$SCRIPT_PATH"
+    printf '\nexit 0\n'
+    for asset in "${files[@]}"; do
+      printf '# asset %s\n' "$asset"
+      base64 < "$dir/$asset" | sed 's/^/# /'
+      printf '# end\n'
+    done
+  } > "$output"
+  chmod 755 -- "$output"
+  ln -T -- "$output" "$BUNDLE_OUT" || die "Cannot create $BUNDLE_OUT. Choose a new filename on a writable filesystem."
+  log "Portable installer ready: $BUNDLE_OUT ($(bytes_to_mib "$(file_size_bytes "$output")") MiB, Linux ${arches[*]})"
+  if [[ -n "$RELEASE_KEY_FILE" ]]; then
+    log "Use the same trusted public key on the server: sudo bash ./$(basename -- "$BUNDLE_OUT") --release-key PATH_TO_PUBLIC_KEY"
+  else
+    log "Copy only this file to the server and run: sudo bash ./$(basename -- "$BUNDLE_OUT")"
+  fi
+}
+
+unpack_asset() {
+  local name="$1"
+  awk -v name="$name" '
+    $0 == "# asset " name { found = 1; next }
+    found && $0 == "# end" { done = 1; exit }
+    found { print substr($0, 3) }
+    END { if (!done) exit 1 }
+  ' "$SCRIPT_PATH" | base64 -d > "$TMP_DIR/$name" || die "Missing or damaged bundle entry $name. Check the CPU architecture and copy the installer again."
+}
+
+resolve_bundle() {
+  local name="axion-v$BUNDLE_VERSION-linux-$ARCH.tar.gz"
+  require_cmd base64
+  [[ -z "$MANIFEST_FILE" ]] || die "A portable installer uses its own manifest. Use --archive to specify another release."
+  if [[ -n "$BUNDLE_BINARY_SHA" ]]; then
+    [[ -z "$RELEASE_KEY_FILE" ]] || die "This bundle contains a local build without a release signature."
+    require_cmd gzip
+    unpack_asset "axion-$ARCH.gz"
+    gzip -dc -- "$TMP_DIR/axion-$ARCH.gz" > "$TMP_DIR/axion" || die "Damaged local build in bundle."
+    [[ "$(sha256_file "$TMP_DIR/axion")" == "$BUNDLE_BINARY_SHA" ]] || die "Bundled binary SHA-256 mismatch."
+    chmod 700 "$TMP_DIR/axion"
+    resolve_binary_only "$TMP_DIR/axion" "$BUNDLE_VERSION" "bundled build" "bundled local build (no release signature)"
+  else
+    unpack_asset manifest.json
+    unpack_asset manifest.json.sig
+    if grep -qxF '# asset SHA256SUMS' "$SCRIPT_PATH"; then unpack_asset SHA256SUMS; fi
+    unpack_asset "$name"
+    resolve_local_archive "$TMP_DIR/$name"
+  fi
+}
+
 resolve_artifact() {
   RESOLVED_BINARY=""
   RESOLVED_ARCHIVE=""
@@ -1854,6 +2021,24 @@ resolve_artifact() {
   if [[ -n "$ARCHIVE_FILE" ]]; then
     resolve_local_archive "$ARCHIVE_FILE"
     return 0
+  fi
+
+  if [[ "$BUILD_MODE" != always ]]; then
+    if [[ "$ACTION" == repair && -x "$BIN_FILE" && "$VERSION_PINNED" == 0 ]]; then
+      resolve_binary_only "$BIN_FILE" "" "installed binary" "existing installed binary (repair)"
+      return 0
+    fi
+    if [[ -n "$BUNDLE_VERSION" ]]; then
+      [[ "$TARGET_VERSION" == "$BUNDLE_VERSION" ]] || die "This installer contains v$BUNDLE_VERSION. Use the standard install.sh for v$TARGET_VERSION."
+      resolve_bundle
+      return 0
+    fi
+    local release_dir
+    release_dir="$(local_release_dir "$ARCH")"
+    if [[ -n "$release_dir" ]]; then
+      resolve_local_archive "$release_dir/axion-v$TARGET_VERSION-linux-$ARCH.tar.gz"
+      return 0
+    fi
   fi
 
   local build_wanted=0 cargo_cmd=""
@@ -1897,7 +2082,7 @@ resolve_artifact() {
       return 0
     fi
     run_build
-    local built="$SCRIPT_DIR/target/release/axion"
+    local built="$BUILT_BINARY"
     [[ -x "$built" ]] || die "cargo build finished but $built is missing"
     verify_binary "$built" "$expected" "built binary"
     RESOLVED_BINARY="$built"
@@ -1911,59 +2096,19 @@ resolve_artifact() {
   local local_bin="" expected_local=""
   if [[ "$VERSION_PINNED" == 1 ]]; then expected_local="$TARGET_VERSION"; fi
 
-  if [[ "$BUILD_MODE" == "auto" ]] && [[ -x "$SCRIPT_DIR/target/release/axion" ]] && is_source_checkout; then
-    if [[ "$DRY_RUN" == 1 ]]; then
-      verify_binary "$SCRIPT_DIR/target/release/axion" "$expected_local" "existing built binary"
-      RESOLVED_BINARY="$SCRIPT_DIR/target/release/axion"
-      RESOLVED_VERSION="$VERIFIED_BINARY_VERSION"
-      RESOLVED_SOURCE="existing target/release/axion"
-      RESOLVED_SIZE="$(file_size_bytes "$RESOLVED_BINARY")"
-      return 0
-    fi
-    local_bin="$SCRIPT_DIR/target/release/axion"
-  elif [[ "$BUILD_MODE" == "never" && -x "$SCRIPT_DIR/target/release/axion" ]]; then
+  if [[ -x "$SCRIPT_DIR/target/release/axion" ]] && { [[ "$BUILD_MODE" == never ]] || is_source_checkout; }; then
     local_bin="$SCRIPT_DIR/target/release/axion"
   else
     local_bin="$(sibling_prebuilt_binary)"
   fi
 
-  if [[ -z "$local_bin" && "$OFFLINE" == 0 && "$BUILD_MODE" == "never" && -x "$SCRIPT_DIR/target/release/axion" ]]; then
-    local_bin="$SCRIPT_DIR/target/release/axion"
-  fi
-
   if [[ -n "$local_bin" ]]; then
-    if [[ "$DRY_RUN" == 1 ]]; then
-      verify_binary "$local_bin" "$expected_local" "prebuilt binary"
-      RESOLVED_BINARY="$local_bin"
-      RESOLVED_VERSION="$VERIFIED_BINARY_VERSION"
-      RESOLVED_SOURCE="prebuilt sibling binary $(basename -- "$local_bin") (SHA-256 $RESOLVED_BINARY_SHA256)"
-      RESOLVED_SIZE="$(file_size_bytes "$local_bin")"
-      return 0
-    fi
-    verify_binary "$local_bin" "$expected_local" "prebuilt binary"
-    RESOLVED_BINARY="$local_bin"
-    RESOLVED_VERSION="$VERIFIED_BINARY_VERSION"
-    RESOLVED_SOURCE="sibling prebuilt binary $local_bin (SHA-256 $RESOLVED_BINARY_SHA256)"
+    resolve_binary_only "$local_bin" "$expected_local" "prebuilt binary" "local binary $local_bin (no release signature)"
     RESOLVED_SIZE="$(file_size_bytes "$local_bin")"
     return 0
   fi
 
-  if [[ "$ACTION" == "repair" && -x "$BIN_FILE" && "$VERSION_PINNED" == 0 ]]; then
-    log "repair: reusing installed binary $BIN_FILE"
-    verify_binary "$BIN_FILE" "" "installed binary"
-    RESOLVED_BINARY="$BIN_FILE"
-    RESOLVED_VERSION="$VERIFIED_BINARY_VERSION"
-    RESOLVED_SOURCE="existing installed binary (repair)"
-    RESOLVED_SIZE="$(file_size_bytes "$BIN_FILE")"
-    return 0
-  fi
-
   if [[ "$OFFLINE" == 1 ]]; then
-    local sibling_archive="$SCRIPT_DIR/axion-v${TARGET_VERSION}-linux-${ARCH}.tar.gz"
-    if [[ -f "$sibling_archive" ]]; then
-      resolve_local_archive "$sibling_archive"
-      return 0
-    fi
     die "--offline: no local binary or archive available. Pass --binary FILE or --archive FILE (with signed manifest), or place a prebuilt axion binary beside install.sh."
   fi
 
@@ -2128,7 +2273,7 @@ blocking_description() {
 card_token_hint() {
   local profile="$1" has_token="$2"
   if [[ "$has_token" == 1 ]]; then
-    printf 'sudo cat /etc/axion/axion.token (root-only copy, mode 0600; the token is never printed or placed in URLs)'
+    printf 'sudo cat /etc/axion/axion.token  (keep this token private)'
   elif [[ "$profile" == "api-only" || "$profile" == "existing" ]]; then
     printf 'browser setup is enabled on loopback while setup_wizard=true; no management token yet'
   else
@@ -2137,8 +2282,15 @@ card_token_hint() {
 }
 
 ssh_forward_lines() {
-  local bind="$1" port host host_display
+  local bind="$1" port host host_display address
+  [[ -z "$DESTDIR" ]] || return 0
   host="$(hostname 2>/dev/null || echo your-server)"
+  if [[ -n "${SSH_CONNECTION:-}" ]]; then
+    read -r _ _ address _ <<< "$SSH_CONNECTION"
+    if [[ "$address" =~ ^[[:xdigit:].:]+$ ]]; then
+      host="${SUDO_USER:-$(id -un)}@$address"
+    fi
+  fi
   port="$(bind_port_part "$bind")"
   host_display="$(bind_host_part "$bind")"
   case "$host_display" in
@@ -2170,6 +2322,29 @@ print_plan_summary() {
   fi
   ssh_forward_lines "$PLAN_API_BIND"
 
+  if [[ "$INTERACTIVE" == 1 && "$DRY_RUN" == 0 && "$ACTION" == install && -z "$DESTDIR" && "$PLAN_PROFILE" != supplied ]]; then
+    section "Install Axion $RESOLVED_VERSION"
+    if [[ "$PLAN_PROFILE" == monitor ]]; then
+      echo "  Quick Monitor watches $PLAN_INTERFACE ($SELECTED_INTERFACE_REASON)."
+      echo "  Blocking is off. No firewall rules will change."
+      echo "  The installer will create a private dashboard token."
+    else
+      echo "  Browser setup leaves capture off until you finish the wizard."
+    fi
+    echo
+    echo "  Dashboard   $url (private to this host)"
+    echo "  Disk space  $footprint"
+    if [[ "$USE_SYSTEMD" == 1 ]] && systemd_live; then
+      local start="start now" boot="enable at boot"
+      [[ "$START_MODE" != never ]] || start="leave stopped"
+      [[ "$ENABLE_SERVICE" == 1 ]] || boot="leave boot settings unchanged"
+      echo "  Service     $start, $boot"
+    else
+      echo "  Service     manual start (systemd unavailable or disabled)"
+    fi
+    return 0
+  fi
+
   section "Plan"
   echo "  action:      ${ACTION:-install}"
   echo "  artifact:    ${RESOLVED_SOURCE:-$RESOLVED_DRY_PLAN}"
@@ -2195,7 +2370,9 @@ print_plan_summary() {
   echo "  blocking:    $(blocking_description "$PLAN_MODE" "$PLAN_PROFILE")"
   echo "  dashboard:   $url (loopback only; never exposed publicly)"
   echo "  access:      $token_hint"
-  if [[ -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]]; then
+  if [[ -n "$DESTDIR" ]]; then
+    echo "  staging:     $DESTDIR (no service will be started)"
+  elif [[ -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]]; then
     echo "  remote SSH:  $CARD_SSH_FORWARD"
     echo "               $CARD_SSH_ALT"
   else
@@ -2231,14 +2408,19 @@ confirm_default_yes() {
 advanced_menu() {
   echo
   echo "Advanced setup"
-  echo "  1) Passive monitor (Quick Monitor: real config, selected interface, loopback API)"
-  echo "  2) Browser setup (bootstrap config, backend=\"none\", finish in the browser)"
+  echo "  1) Quick Monitor  Watch one interface with blocking off"
+  echo "  2) Browser setup  Set up capture later in the dashboard"
   local reply=""
-  prompt_read reply "Profile [1]: " || reply=""
-  case "$reply" in
-    2|api-only|browser|bootstrap) PROFILE="api-only"; PROFILE_EXPLICIT=1 ;;
-    *) PROFILE="monitor"; PROFILE_EXPLICIT=1 ;;
-  esac
+  while true; do
+    prompt_read reply "Profile [1] or C to cancel: " || reply="C"
+    case "${reply:-1}" in
+      1|monitor|quick) PROFILE="monitor"; break ;;
+      2|api-only|browser|bootstrap) PROFILE="api-only"; break ;;
+      c|C) log "cancelled"; exit 0 ;;
+      *) echo "  Enter 1, 2 or C." ;;
+    esac
+  done
+  PROFILE_EXPLICIT=1
 
   if [[ "$PROFILE" == "monitor" ]]; then
     if [[ "${#IFACE_CANDIDATES[@]}" -gt 0 ]]; then
@@ -2252,7 +2434,7 @@ advanced_menu() {
     local current="$SELECTED_INTERFACE"
     if [[ -z "$current" && "${#IFACE_CANDIDATES[@]}" -gt 0 ]]; then current="${IFACE_CANDIDATES[0]}"; fi
     while true; do
-      prompt_read reply "Capture interface [${current:-none}]: " || reply=""
+      prompt_read reply "Capture interface [${current:-none}]: " || exit 0
       reply="${reply:-$current}"
       if [[ -z "$reply" ]]; then
         echo "  An interface is required for monitor mode (or choose profile 2 for browser setup)."
@@ -2274,7 +2456,8 @@ advanced_menu() {
 
   local current_bind="${PLAN_API_BIND:-127.0.0.1:8787}"
   while true; do
-    prompt_read reply "Loopback API bind [${current_bind}]: " || reply=""
+    prompt_read reply "Private dashboard address [$current_bind]: " || exit 0
+    if [[ "$reply" =~ ^[0-9]{1,5}$ ]]; then reply="127.0.0.1:$reply"; fi
     reply="${reply:-$current_bind}"
     reply="$(normalize_bind "$reply" 2>/dev/null || true)"
     if [[ -z "$reply" ]] || ! is_loopback_bind "$reply"; then
@@ -2304,11 +2487,10 @@ consent_and_finalize_plan() {
     if [[ "$STATE_KIND" == "fresh" && -z "$PROFILE" ]]; then
       PROFILE="monitor"
     fi
-    validate_plan_config
     return 0
   fi
 
-  if [[ "$PLAN_PROFILE" == "existing" || "$ACTION" != "install" ]]; then
+  if [[ "$PLAN_PROFILE" == "existing" || "$PLAN_PROFILE" == supplied || "$ACTION" != "install" ]]; then
     print_plan_summary
     echo
     if ! confirm_default_yes "Proceed with ${ACTION}? [Y/n]: "; then
@@ -2334,18 +2516,17 @@ consent_and_finalize_plan() {
   while true; do
     print_plan_summary
     echo
-    echo "  ${BOLD}[Q] Quick Monitor (recommended)${RESET}   [A] Advanced   [C] Cancel"
-    if ! prompt_read reply "Choose [Q]: "; then reply="C"; fi
+    echo "  ${BOLD}[Enter] Install Quick Monitor${RESET}    [A] Customize    [C] Cancel"
+    if ! prompt_read reply "  Your choice: "; then reply="C"; fi
     case "${reply:-Q}" in
       q|Q|y|Y|yes|YES)
         PROFILE="monitor"
-        build_config_plan
-        validate_plan_config
         return 0 ;;
       a|A|advanced|Advanced)
         advanced_menu
         build_config_plan
         validate_plan_config
+        print_plan_summary
         echo
         if confirm_default_yes "Proceed with these settings? [Y/n]: "; then
           return 0
@@ -2356,7 +2537,7 @@ consent_and_finalize_plan() {
         log "cancelled; no changes made"
         exit 0 ;;
       *)
-        echo "  Please enter Q, A or C."
+        echo "  Press Enter to install or type A or C."
         ;;
     esac
   done
@@ -2502,7 +2683,6 @@ group_exists() {
 
 ensure_service_user() {
   [[ -z "$DESTDIR" ]] || return 0
-  [[ "$USE_SYSTEMD" == 1 ]] || return 0
   if ! group_exists; then
     groupadd --system axion || die "failed to create system group axion"
     log "created system group axion"
@@ -3067,7 +3247,11 @@ populate_card_from_files() {
     CARD_RESTART_PENDING="n/a (staged)"
   elif [[ "$context" == "not-started" ]]; then
     CARD_READINESS="not verified (service was not started/restarted)"
-    CARD_NEXT_ACTION="Start/restart axion.service with: sudo systemctl start axion (or re-run with --start), then open the console."
+    if [[ "$USE_SYSTEMD" == 1 ]] && systemd_live; then
+      CARD_NEXT_ACTION="Start the service with sudo systemctl start axion, then open the dashboard."
+    else
+      CARD_NEXT_ACTION="Start manually with sudo $INSTALLED_BIN --config $INSTALLED_CONFIG_FILE start"
+    fi
   elif [[ "$context" == "dry-run" ]]; then
     CARD_READINESS="not checked (dry run; no changes made)"
     CARD_RESTART_PENDING="n/a (dry run)"
@@ -3102,13 +3286,9 @@ print_status_card() {
   echo "  ------------------------------------------------------------"
   [[ -n "$CARD_PROFILE" ]] && echo "  Installation: $CARD_PROFILE${DESTDIR:+ (staged under $DESTDIR)}"
   [[ -n "$CARD_SERVICE" ]] && echo "  Service:      $CARD_SERVICE"
-  echo "  Console URL:  $CARD_CONSOLE_URL"
-  [[ -n "$CARD_SSH_FORWARD" ]] && echo "  SSH forward:  $CARD_SSH_FORWARD"
-  [[ -n "$CARD_SSH_ALT" ]] && echo "                alt if local port busy: $CARD_SSH_ALT"
-  echo "  Access:       $CARD_TOKEN_HINT"
   echo "  Mode:         configured=$CARD_CONFIGURED_MODE effective=$CARD_EFFECTIVE_MODE restart_pending=$CARD_RESTART_PENDING"
   echo "  Blocking:     $CARD_BLOCKING"
-  echo "  Interface:    $CARD_INTERFACE"
+  echo "  Interface:    ${CARD_INTERFACE:-none}"
   echo "  Backend:      $CARD_BACKEND"
   if [[ -n "$CARD_READY" ]]; then
     echo "  Readiness:    $CARD_READINESS (ready=$CARD_READY)"
@@ -3123,6 +3303,16 @@ print_status_card() {
     echo "  Traffic test: $CARD_TEST"
   fi
   echo "  Config:       $CARD_CONFIG_PATH"
+  if [[ -z "$DESTDIR" ]]; then
+    echo
+    echo "  Console URL:  $CARD_CONSOLE_URL"
+    echo "  Access:       $CARD_TOKEN_HINT"
+    if [[ -n "$CARD_SSH_FORWARD" ]]; then
+      echo "  SSH forward:  $CARD_SSH_FORWARD"
+      echo "  If the local port is busy, use a different local port."
+      echo "  $CARD_SSH_ALT"
+    fi
+  fi
   if [[ -n "$CARD_NEXT_ACTION" ]]; then
     echo "  Next action:  $CARD_NEXT_ACTION"
   fi
@@ -3218,6 +3408,7 @@ run_post_install_verification() {
   CARD_TOKEN_HINT="$(card_token_hint "$PLAN_PROFILE" "$PLAN_CONFIG_HAS_TOKEN")"
   PREREADY_NOTES=""
   apply_readiness_to_card
+  ssh_forward_lines "$PLAN_API_BIND"
   if [[ "$PLAN_MODE" == "enforce" ]]; then
     CARD_BLOCKING="ON in configuration (mode=enforce); effective=$READY_EFFECTIVE_MODE; installer did not install nftables/NFQUEUE rules"
   fi
@@ -3300,6 +3491,7 @@ execute_install() {
 
   sync_token_copy "$CONFIG_FILE"
 
+  ensure_dir "$MAN_DIR" 0755 "root:root"
   install_atomic "$MAN_SOURCE_FILE" "$MAN_FILE" 0644 "root:root"
   INSTALLED_MAN_THIS_RUN=1
   log "installed man page: $MAN_FILE"
@@ -3400,11 +3592,6 @@ execute_install() {
     echo "                 Setup writes /etc/axion/axion.toml and will not expose the console publicly."
     echo
   fi
-  if [[ -z "$DESTDIR" && -x "$SCRIPT_DIR/scripts/install-nfqueue.sh" ]]; then
-    echo "  Optional inline enforcement (not installed; changes firewall rules; see docs/DEPLOYMENT.md):"
-    echo "    sudo $SCRIPT_DIR/scripts/install-nfqueue.sh fail-open 0"
-    echo
-  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -3456,8 +3643,10 @@ print_preflight_summary() {
 
 interactive_repeat_menu() {
   section "Existing installation detected"
+  local planned_bind="$PLAN_API_BIND"
+  if [[ -f "$CONFIG_FILE" ]]; then parse_plan_from_config "$CONFIG_FILE"; fi
   populate_card_from_files "installed"
-  if [[ "$PLAN_API_BIND" != "" ]]; then parse_plan_from_config "$CONFIG_FILE" 2>/dev/null || true; fi
+  PLAN_API_BIND="$planned_bind"
   CARD_CONFIGURED_MODE="$PLAN_MODE"
   CARD_INTERFACE="$PLAN_INTERFACE"
   CARD_BACKEND="$PLAN_BACKEND"
@@ -3569,6 +3758,9 @@ run_install_flow() {
   consent_and_finalize_plan
 
   decide_start_policy
+  if [[ "$DO_START" == 1 ]] && systemd_live; then
+    require_cmd curl "Install curl so Axion can check the local service before completing setup."
+  fi
 
   # Generate and validate the systemd unit before swapping files.
   local unit_out=""
@@ -4027,15 +4219,30 @@ do_uninstall() {
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd -P)"
 
 main() {
   parse_args "$@"
   init_colors
   finalize_paths
+  if [[ "$EUID" != 0 && "$INTERACTIVE" == 1 && "$DRY_RUN" == 0 && -z "$DESTDIR" ]]; then
+    case "$ACTION" in
+      status|diagnostics|bundle) ;;
+      *)
+        require_cmd sudo "Run the installer as root or use --dry-run for a preview."
+        log "Axion needs administrator access to manage the system service. You can review the plan before installation."
+        local defaults=(--prefix "${PREFIX:-/}")
+        if [[ "$VERSION_PINNED" == 1 ]]; then defaults+=(--version "$TARGET_VERSION"); fi
+        exec sudo -- bash "$SCRIPT_PATH" "${defaults[@]}" "$@" ;;
+    esac
+  fi
   init_temp_and_traps
 
   case "$ACTION" in
+    bundle)
+      create_bundle
+      return 0 ;;
     status)
       do_status
       return 0 ;;

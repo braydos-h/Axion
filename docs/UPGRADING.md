@@ -2,17 +2,11 @@
 
 ## Upgrading to Axion 2.0
 
-> **Publication status:** Axion 2.0.0 is prepared but not yet published in this
-> repository snapshot; the latest published release remains v1.0.0. Use the
-> offline candidate commands below before publication and only run the v2.0.0
-> download URLs after the release page shows v2.0.0.
-
 Axion 2.0 makes `install.sh` the entire user-facing installer. Download one
 file and run it; no Git clone, Rust toolchain, Node.js, TOML editing or
 interface name is required.
 
 ```bash
-# Prepared for v2.0.0. Only run after the v2.0.0 release is published.
 curl -fsSL -o install.sh \
   https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh
 sudo bash ./install.sh

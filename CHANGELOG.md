@@ -6,10 +6,7 @@ All notable changes to Axion are documented here. The format follows
 
 ## [2.0.0] - 2026-12-28
 
-**Prepared, not published.** The source tree, installer defaults, docs and
-prepared release artifacts are version 2.0.0, but no v2.0.0 tag, push or GitHub
-release has been created. The latest published release remains v1.0.0. See
-[docs/RELEASE_NOTES_v2.0.0.md](docs/RELEASE_NOTES_v2.0.0.md).
+See the [v2.0.0 release notes](docs/RELEASE_NOTES_v2.0.0.md).
 
 ### Added
 
@@ -293,9 +290,7 @@ release has been created. The latest published release remains v1.0.0. See
   direction-aware bypass.
 - Site download/console/docs pages updated for rule expiry/time-limited
   exceptions, Overview first-screen answer cards, derived small-VPS profile,
-  real two-VPS lab quality import and backup-path/installer hardening; release
-  snapshot remains honestly v1.0.0 (latest published) with a prepared v2.0.0
-  one-file installer/offline candidate callout.
+  real two-VPS lab quality import and backup-path/installer hardening.
 
 ### Security
 

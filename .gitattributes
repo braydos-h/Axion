@@ -3,6 +3,8 @@
 * text=auto
 .gitattributes text eol=lf
 install.sh text eol=lf
+/web/index.html text eol=lf
+/src/api/web/index.html text eol=lf
 *.sh text eol=lf
 *.py text eol=lf
 *.rs text eol=lf

@@ -1,10 +1,5 @@
 # Axion v2.0.0 - Verified Install, Structured Evidence and Real-Traffic Lab
 
-**Release status:** prepared, not published. No v2.0.0 tag, push or GitHub
-release was created for this snapshot. The latest published release remains
-v1.0.0. The one-file command and release URLs for v2.0.0 must not be treated as
-live until the GitHub release is published.
-
 ## Highlights
 
 - **One-file verified installer**: `install.sh` is a standalone release asset
@@ -140,15 +135,13 @@ live until the GitHub release is published.
   `tests/console-e2e.mjs`), shellcheck in CI, and strict
   `AXION_REQUIRE_PRIVILEGED_TESTS=1` failure-on-skip mode.
 
-## Install and verify (v2.0.0 is prepared, not yet published)
+## Install and verify
 
-After the v2.0.0 release is published, the one-file flow is:
+Use the [one-command installer](../README.md#install-axion) or download a
+copy and check its checksum in an empty folder.
 
 ```bash
-curl -fsSL -o install.sh \
-  https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh
-# Verify the script against the release checksum manifest:
-gh release download v2.0.0 --pattern install.sh --pattern SHA256SUMS
+gh release download v2.0.0 --repo braydos-h/Axion --pattern install.sh --pattern SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 sudo bash ./install.sh
 ```
@@ -166,7 +159,7 @@ openssl pkeyutl -verify -pubin -inkey packaging/release-key.pub -rawin \
   -in manifest.json -sigfile manifest.json.sig
 ```
 
-Before publication, test the local candidate without network access:
+To install from local files without downloads:
 
 ```bash
 sudo bash ./install.sh --offline --binary ./axion

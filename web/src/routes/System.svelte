@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    Activity,
     CheckCircle2,
     Download,
     FileText,
+    MemoryStick,
     RefreshCw,
     RotateCcw,
     Save,
@@ -16,8 +18,10 @@
   import { router } from '../lib/router.svelte';
   import { toasts } from '../lib/toasts.svelte';
   import Modal from '../lib/Modal.svelte';
-  import type { ValidationIssue } from '../lib/types';
-  import { formatBytes, formatDateTime, formatTime } from '../lib/format';
+  import type { Readiness, ValidationIssue } from '../lib/types';
+  import { formatBytes, formatDateTime, formatNumber, formatTime } from '../lib/format';
+  import { isDegradedVisibility, readinessStateMeta } from '../lib/readiness';
+  import { buildVpsProfile } from '../lib/vps';
 
   interface ConfigPayload {
     version: number;
@@ -90,6 +94,8 @@
   let auditAction = $state('');
   let auditLoading = $state(false);
   let about = $state<About | null>(null);
+  let readiness = $state<Readiness | null>(null);
+  let readinessError = $state<string | null>(null);
 
   async function loadConfig() {
     try {
@@ -148,19 +154,33 @@
     }
   }
 
+  async function loadReadiness() {
+    try {
+      readiness = await apiFetch<Readiness>('/api/v1/readiness');
+      readinessError = null;
+    } catch (err) {
+      readinessError = err instanceof Error ? err.message : 'Unable to load readiness';
+    }
+  }
+
   function switchTab(next: TabId) {
     tab = next;
     router.setQuery({ tab: next === 'config' ? undefined : next });
     if (next === 'logs') void loadLogs();
     if (next === 'audit') void loadAudit();
     if (next === 'backups') void loadBackups();
-    if (next === 'diagnostics') void loadAbout();
+    if (next === 'diagnostics') {
+      void loadAbout();
+      void loadReadiness();
+    }
   }
 
   onMount(() => {
     switchTab(tab);
     void loadConfig();
     void loadAbout();
+    void loadReadiness();
+    void status.refresh();
   });
 
   $effect(() => {
@@ -263,6 +283,58 @@
 
   const canEditConfig = $derived(session.canManage && !!config?.writable);
   const levelClass = (level: string) => level === 'ERROR' ? 'danger' : level === 'WARN' ? 'warn' : level === 'INFO' ? 'info' : '';
+
+  const liveMetrics = $derived(status.data?.metrics ?? null);
+  const configGeneral = $derived(config?.config?.general ?? null);
+  const configCapture = $derived(config?.config?.capture ?? null);
+  const configTelemetry = $derived(config?.config?.telemetry ?? null);
+  const readinessMeta = $derived(readiness ? readinessStateMeta(readiness.state) : null);
+  const degraded = $derived(
+    isDegradedVisibility(readiness) ||
+      (liveMetrics
+        ? (liveMetrics.capture_drops ?? 0) +
+            (liveMetrics.queue_drops ?? 0) +
+            (liveMetrics.enforcement_errors ?? 0) +
+            (liveMetrics.budget_exhaustions ?? 0) +
+            (liveMetrics.parser_truncations ?? 0) +
+            (liveMetrics.reassembly_truncations ?? 0) >
+          0
+        : false),
+  );
+  const vpsProfile = $derived.by(() =>
+    buildVpsProfile({
+      memoryBytes: liveMetrics?.memory_bytes ?? null,
+      activeFlows: status.data?.active_flows ?? liveMetrics?.active_flows ?? null,
+      maxFlows: typeof configGeneral?.max_flows === 'number' ? configGeneral.max_flows : null,
+      maxReassemblyBytes:
+        typeof configGeneral?.max_reassembly_bytes === 'number'
+          ? configGeneral.max_reassembly_bytes
+          : null,
+      queueCapacity:
+        typeof configCapture?.queue_capacity === 'number' ? configCapture.queue_capacity : null,
+      eventCapacity:
+        typeof configGeneral?.event_capacity === 'number' ? configGeneral.event_capacity : null,
+      maxFragmentBytes:
+        typeof configGeneral?.max_fragment_bytes === 'number'
+          ? configGeneral.max_fragment_bytes
+          : null,
+      maxFragmentSets:
+        typeof configGeneral?.max_fragment_sets === 'number' ? configGeneral.max_fragment_sets : null,
+      historySeconds:
+        typeof configTelemetry?.history_seconds === 'number' ? configTelemetry.history_seconds : null,
+      captureDrops: readiness?.capture_drops ?? liveMetrics?.capture_drops ?? 0,
+      queueDrops: readiness?.queue_drops ?? liveMetrics?.queue_drops ?? 0,
+      enforcementErrors: readiness?.enforcement_errors ?? liveMetrics?.enforcement_errors ?? 0,
+      budgetExhaustions: readiness?.budget_exhaustions ?? liveMetrics?.budget_exhaustions ?? 0,
+      parserTruncations: readiness?.parser_truncations ?? liveMetrics?.parser_truncations ?? 0,
+      reassemblyTruncations:
+        readiness?.reassembly_truncations ?? liveMetrics?.reassembly_truncations ?? 0,
+      flowExpirations: readiness?.flow_expirations ?? liveMetrics?.flow_expirations ?? 0,
+      ambiguities: readiness?.ambiguities ?? liveMetrics?.ambiguities ?? 0,
+      flowReuses: liveMetrics?.flow_reuses ?? 0,
+      state: readiness?.state ?? null,
+    }),
+  );
 </script>
 
 <div class="page-header">
@@ -271,11 +343,22 @@
     <p>Configuration, logs, audit trail, backups and a redacted support bundle. Secrets never leave the host except through your own configuration edits.</p>
   </div>
   <div class="page-actions">
-    <button class="btn" onclick={() => { void loadConfig(); if (tab === 'logs') void loadLogs(); if (tab === 'audit') void loadAudit(); if (tab === 'backups') void loadBackups(); if (tab === 'diagnostics') void loadAbout(); }}>
+    <button class="btn" onclick={() => { void loadConfig(); void loadReadiness(); void status.refresh(); if (tab === 'logs') void loadLogs(); if (tab === 'audit') void loadAudit(); if (tab === 'backups') void loadBackups(); if (tab === 'diagnostics') { void loadAbout(); void loadReadiness(); } }}>
       <RefreshCw size={14} /> Refresh
     </button>
   </div>
 </div>
+
+{#if degraded}
+  <div class="notice warn" style="margin-bottom: 14px" role="status">
+    <TriangleAlert size={15} />
+    <div class="grow">
+      <strong>Degraded visibility.</strong>
+      {vpsProfile.degradedReasons.length > 0 ? vpsProfile.degradedReasons.join(' · ') : 'Dropped or truncated samples reduce visibility.'}
+      Classifications and policy previews can miss traffic. Review the small-VPS profile in <a href="#/system?tab=diagnostics">About &amp; diagnostics</a> and the data path in <a href="#/capture">Capture &amp; Enforcement</a>.
+    </div>
+  </div>
+{/if}
 
 <div class="tabs" role="tablist" aria-label="System sections">
   {#each tabs as item (item.id)}
@@ -446,6 +529,94 @@
     </div>
   </section>
 {:else if tab === 'diagnostics'}
+  <section class="panel mt-16" aria-labelledby="vps-profile-title">
+    <div class="panel-head wrap-head">
+      <div>
+        <h3 id="vps-profile-title">Small-VPS profile &amp; memory pressure</h3>
+        <div class="sub">Derived from readiness and live runtime metrics: RSS, flow table use, bounded buffer budgets, drops, expirations and saturation counters.</div>
+      </div>
+      <div class="row wrap">
+        {#if readinessMeta}<span class="badge {readinessMeta.tone}">{readinessMeta.label}</span>{/if}
+        <span class="badge {vpsProfile.memoryTone === 'danger' ? 'danger' : vpsProfile.memoryTone === 'warn' ? 'warn' : 'ok'}">{vpsProfile.memoryLabel}</span>
+        <button class="btn small ghost" type="button" onclick={() => { void loadReadiness(); void status.refresh(); }}><RefreshCw size={13} /> Refresh</button>
+      </div>
+    </div>
+    <div class="panel-body stack">
+      {#if readinessError}
+        <div class="notice warn small"><TriangleAlert size={14} /><span>Readiness unavailable: {readinessError}</span></div>
+      {/if}
+      {#if vpsProfile.degradedVisibility || degraded}
+        <div class="notice {vpsProfile.severity === 'danger' ? 'danger' : 'warn'}" role="status">
+          <TriangleAlert size={15} />
+          <div class="grow">
+            <strong>Degraded visibility warning.</strong>
+            {#if vpsProfile.degradedReasons.length > 0}
+              {vpsProfile.degradedReasons.join(' · ')}.
+            {:else}
+              Readiness reports degraded visibility.
+            {/if}
+            Saturation or dropped samples mean some traffic was not inspected; reduce load, narrow the capture scope, or raise bounded limits deliberately.
+          </div>
+        </div>
+      {/if}
+      <div class="grid three">
+        <div class="card">
+          <div class="kpi-label"><MemoryStick size={13} /> Current RSS</div>
+          <div class="kpi-value" style="font-size: 20px">{formatBytes(liveMetrics?.memory_bytes)}</div>
+          <div class="kpi-sub">{vpsProfile.memoryLabel} · {formatNumber(status.data?.active_flows ?? liveMetrics?.active_flows)} active flow(s)</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><Activity size={13} /> Flow table use</div>
+          <div class="kpi-value" style="font-size: 20px">
+            {vpsProfile.flowUtilization !== null ? `${(vpsProfile.flowUtilization * 100).toFixed(1)}%` : '—'}
+          </div>
+          <div class="kpi-sub">
+            {formatNumber(status.data?.active_flows ?? liveMetrics?.active_flows)} of {configGeneral?.max_flows !== undefined ? formatNumber(configGeneral.max_flows) : '—'} configured max_flows
+          </div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Derived reassembly budget</div>
+          <div class="kpi-value" style="font-size: 20px">{formatBytes(vpsProfile.reassemblyBudgetUpperBoundBytes)}</div>
+          <div class="kpi-sub">worst-case upper bound (max_flows × max_reassembly_bytes × 2 directions)</div>
+        </div>
+      </div>
+      <div class="grid two">
+        <div class="card">
+          <div class="kpi-label">Drops, budget &amp; expiration counters</div>
+          <dl class="kv mt-8">
+            <dt>Capture / queue drops</dt><dd class="mono">{readiness?.capture_drops ?? liveMetrics?.capture_drops ?? 0} / {readiness?.queue_drops ?? liveMetrics?.queue_drops ?? 0}</dd>
+            <dt>Enforcement errors</dt><dd class="mono">{readiness?.enforcement_errors ?? liveMetrics?.enforcement_errors ?? 0}</dd>
+            <dt>Budget exhaustions</dt><dd class="mono">{readiness?.budget_exhaustions ?? liveMetrics?.budget_exhaustions ?? 0}</dd>
+            <dt>Parser / reassembly truncations</dt><dd class="mono">{readiness?.parser_truncations ?? liveMetrics?.parser_truncations ?? 0} / {readiness?.reassembly_truncations ?? liveMetrics?.reassembly_truncations ?? 0}</dd>
+            <dt>Flow expirations / ambiguities</dt><dd class="mono">{readiness?.flow_expirations ?? liveMetrics?.flow_expirations ?? 0} / {readiness?.ambiguities ?? liveMetrics?.ambiguities ?? 0}</dd>
+            <dt>Flow table reuses / finalized</dt><dd class="mono">{liveMetrics?.flow_reuses ?? 0} / {readiness?.finalized_flows ?? liveMetrics?.finalized_flows ?? 0}</dd>
+          </dl>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Bounded limits &amp; budget note</div>
+          <dl class="kv mt-8">
+            <dt>max_flows</dt><dd class="mono">{configGeneral?.max_flows ?? '—'}</dd>
+            <dt>max_reassembly_bytes</dt><dd class="mono">{configGeneral?.max_reassembly_bytes !== undefined ? formatBytes(configGeneral.max_reassembly_bytes) : '—'}</dd>
+            <dt>queue_capacity</dt><dd class="mono">{configCapture?.queue_capacity ?? '—'}</dd>
+            <dt>event_capacity</dt><dd class="mono">{configGeneral?.event_capacity ?? '—'}</dd>
+            <dt>fragment budget</dt><dd class="mono">{configGeneral?.max_fragment_sets ?? '—'} sets · {configGeneral?.max_fragment_bytes !== undefined ? formatBytes(configGeneral.max_fragment_bytes) : '—'}</dd>
+            <dt>rate history</dt><dd class="mono">{configTelemetry?.history_seconds ?? '—'} s</dd>
+          </dl>
+        </div>
+      </div>
+      <div class="stack tight">
+        {#each vpsProfile.notes as note}
+          <div class="notice small"><span>{note}</span></div>
+        {/each}
+      </div>
+      {#if readiness}
+        <div class="small muted">
+          Readiness: <span class="mono">{readiness.state}</span> · next action: {readiness.next_action}
+        </div>
+      {/if}
+    </div>
+  </section>
+
   <div class="grid two mt-16">
     <section class="panel">
       <div class="panel-head"><h3>About this build</h3></div>
@@ -492,3 +663,7 @@
     </div>
   </Modal>
 {/if}
+
+<style>
+  .wrap-head { flex-wrap: wrap; }
+</style>

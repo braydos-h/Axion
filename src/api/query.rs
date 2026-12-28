@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::config::Mode;
 use crate::flow::{Direction, FlowSnapshot};
 use crate::packet::IpProtocol;
 use crate::rules::{DecisionTrace, RuleContext};
@@ -138,10 +139,36 @@ pub(crate) fn status_value(
     let policy = engine.rules().snapshot();
     let capture = runtime.map(|rt| rt.capture_state());
     let enforcement = runtime.map(|rt| rt.enforcement_state());
+    let configured_mode = policy.config.general.mode.to_string();
+    let effective_mode = engine.mode().to_string();
+    let configured_dry_run = policy.config.general.dry_run;
+    let effective_dry_run = engine.dry_run();
+    let mut restart_pending = Vec::new();
+    if configured_mode != effective_mode {
+        restart_pending.push(format!(
+            "configured mode {configured_mode} differs from effective mode {effective_mode}"
+        ));
+    }
+    if configured_dry_run != effective_dry_run {
+        restart_pending.push(format!(
+            "configured dry_run {configured_dry_run} differs from effective dry_run {effective_dry_run}"
+        ));
+    }
+    if policy.config.general.mode == Mode::Enforce && !engine.can_enforce() {
+        restart_pending.push(
+            "configured enforce mode requires the inline NFQUEUE backend (restart with enforcement)"
+                .to_string(),
+        );
+    }
     let mut body = json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "mode": engine.mode().to_string(),
-        "dry_run": engine.dry_run(),
+        "mode": effective_mode,
+        "mode_configured": configured_mode,
+        "mode_effective": effective_mode,
+        "dry_run": effective_dry_run,
+        "dry_run_configured": configured_dry_run,
+        "restart_pending": !restart_pending.is_empty(),
+        "restart_pending_reasons": restart_pending,
         "enforcement_active": engine.enforcement_active(),
         "can_enforce": engine.can_enforce(),
         "backend": engine.backend(),
@@ -164,6 +191,7 @@ pub(crate) fn status_value(
             "uptime_seconds": metrics.uptime_seconds,
             "packets_total": metrics.packets_total,
             "bytes_total": metrics.bytes_total,
+            "last_packet_ms": metrics.last_packet_ms,
             "allowed_packets": metrics.allowed_packets,
             "dropped_packets": metrics.dropped_packets,
             "parse_errors": metrics.parse_errors,
@@ -174,6 +202,13 @@ pub(crate) fn status_value(
             "detections_total": metrics.detections_total,
             "blocked_flows": metrics.blocked_flows,
             "active_flows": metrics.active_flows,
+            "parser_truncations": metrics.parser_truncations,
+            "reassembly_truncations": metrics.reassembly_truncations,
+            "flow_expirations": metrics.flow_expirations,
+            "ambiguities": metrics.ambiguities,
+            "budget_exhaustions": metrics.budget_exhaustions,
+            "finalized_flows": metrics.finalized_flows,
+            "flow_reuses": metrics.flow_reuses,
             "pps": metrics.pps,
             "bps": metrics.bps,
             "cpu_percent": metrics.cpu_percent,
@@ -486,6 +521,7 @@ pub(crate) fn rule_context_from_flow_direction<'a>(
             .copied()
             .unwrap_or(0.0),
         findings: &flow.findings,
+        now_ms: flow.last_seen_ms,
     })
 }
 

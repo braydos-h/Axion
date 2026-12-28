@@ -63,6 +63,7 @@ pub struct Metrics {
     started_ms: u64,
     packets_total: AtomicU64,
     bytes_total: AtomicU64,
+    last_packet_ms: AtomicU64,
     allowed_packets: AtomicU64,
     dropped_packets: AtomicU64,
     parse_errors: AtomicU64,
@@ -96,6 +97,7 @@ impl Metrics {
             started_ms: now,
             packets_total: AtomicU64::new(0),
             bytes_total: AtomicU64::new(0),
+            last_packet_ms: AtomicU64::new(0),
             allowed_packets: AtomicU64::new(0),
             dropped_packets: AtomicU64::new(0),
             parse_errors: AtomicU64::new(0),
@@ -132,6 +134,19 @@ impl Metrics {
         self.packets_total.fetch_add(1, Ordering::Relaxed);
         self.bytes_total
             .fetch_add(wire_len as u64, Ordering::Relaxed);
+    }
+
+    pub fn record_packet_at(&self, wire_len: usize, ts_ms: u64) {
+        self.record_packet(wire_len);
+        if ts_ms != 0 {
+            self.last_packet_ms.store(ts_ms, Ordering::Relaxed);
+        }
+    }
+
+    pub fn note_packet_at(&self, ts_ms: u64) {
+        if ts_ms != 0 {
+            self.last_packet_ms.store(ts_ms, Ordering::Relaxed);
+        }
     }
 
     pub fn record_verdict(&self, blocked: bool) {
@@ -258,6 +273,10 @@ impl Metrics {
             uptime_seconds: self.started.elapsed().as_secs(),
             packets_total: self.packets_total.load(Ordering::Relaxed),
             bytes_total: self.bytes_total.load(Ordering::Relaxed),
+            last_packet_ms: match self.last_packet_ms.load(Ordering::Relaxed) {
+                0 => None,
+                value => Some(value),
+            },
             allowed_packets: self.allowed_packets.load(Ordering::Relaxed),
             dropped_packets: self.dropped_packets.load(Ordering::Relaxed),
             parse_errors: self.parse_errors.load(Ordering::Relaxed),
@@ -290,6 +309,7 @@ pub struct MetricsSnapshot {
     pub uptime_seconds: u64,
     pub packets_total: u64,
     pub bytes_total: u64,
+    pub last_packet_ms: Option<u64>,
     pub allowed_packets: u64,
     pub dropped_packets: u64,
     pub parse_errors: u64,

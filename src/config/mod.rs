@@ -71,6 +71,54 @@ pub struct Config {
     pub wireguard: WireGuardConfig,
     pub integrations: IntegrationsConfig,
     pub rules: Vec<RuleConfig>,
+    /// Explicit, time-bound endpoint enrollment/deny policies. Kept separate
+    /// from protocol detection: denying a verified endpoint earns no
+    /// protocol-detection credit.
+    #[serde(default)]
+    pub endpoint_policies: Vec<EndpointPolicyConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EndpointPolicyConfig {
+    pub id: String,
+    pub description: String,
+    pub enabled: bool,
+    /// Deny action (`drop` or `reject`). Endpoint policies never create protocol findings.
+    pub action: Action,
+    pub dst_cidrs: Vec<String>,
+    /// Empty means every destination port on the enrolled endpoint.
+    pub dst_ports: Vec<u16>,
+    /// Optional source scope; empty means any client.
+    pub src_cidrs: Vec<String>,
+    /// Enrollment provenance (who/what created this policy).
+    pub source: String,
+    pub owner: String,
+    pub scope: String,
+    pub created_ms: u64,
+    /// Absolute expiry in Unix milliseconds (capture clock during replay).
+    pub expires_ms: Option<u64>,
+    pub reason: String,
+}
+
+impl Default for EndpointPolicyConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            description: String::new(),
+            enabled: true,
+            action: Action::Drop,
+            dst_cidrs: Vec::new(),
+            dst_ports: Vec::new(),
+            src_cidrs: Vec::new(),
+            source: "operator".to_string(),
+            owner: "operator".to_string(),
+            scope: "dedicated-endpoint".to_string(),
+            created_ms: 0,
+            expires_ms: None,
+            reason: "operator-supplied endpoint policy".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -920,6 +968,77 @@ impl Config {
                 if let Err(err) = cidr.parse::<ipnet::IpNet>() {
                     push(&mut issues, field, format!("invalid CIDR {cidr:?}: {err}"));
                 }
+            }
+        }
+        let mut endpoint_ids = std::collections::HashSet::new();
+        for (index, policy) in self.endpoint_policies.iter().enumerate() {
+            let base = format!("endpoint_policies[{index}]");
+            if policy.id.trim().is_empty()
+                || policy.id.len() > 64
+                || !policy
+                    .id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                push(
+                    &mut issues,
+                    format!("{base}.id"),
+                    "must be 1-64 ASCII letters, digits, '-', '_' or '.'",
+                );
+            } else if !endpoint_ids.insert(policy.id.clone()) {
+                push(
+                    &mut issues,
+                    format!("{base}.id"),
+                    format!("duplicate endpoint policy id {:?}", policy.id),
+                );
+            }
+            if policy.dst_cidrs.is_empty() {
+                push(
+                    &mut issues,
+                    format!("{base}.dst_cidrs"),
+                    "at least one destination CIDR is required",
+                );
+            }
+            for cidr in policy
+                .dst_cidrs
+                .iter()
+                .chain(policy.src_cidrs.iter())
+            {
+                if let Err(err) = cidr.parse::<ipnet::IpNet>() {
+                    push(
+                        &mut issues,
+                        format!("{base}.dst_cidrs"),
+                        format!("invalid CIDR {cidr:?}: {err}"),
+                    );
+                }
+            }
+            for field in ["source", "owner", "scope"] {
+                let value = match field {
+                    "source" => &policy.source,
+                    "owner" => &policy.owner,
+                    _ => &policy.scope,
+                };
+                if value.trim().is_empty() || value.len() > 128 {
+                    push(
+                        &mut issues,
+                        format!("{base}.{field}"),
+                        "must be 1-128 non-empty characters",
+                    );
+                }
+            }
+            if !matches!(policy.action, Action::Drop | Action::Reject) {
+                push(
+                    &mut issues,
+                    format!("{base}.action"),
+                    "endpoint policies may only drop or reject",
+                );
+            }
+            if policy.dst_ports.iter().any(|p| *p == 0) {
+                push(
+                    &mut issues,
+                    format!("{base}.dst_ports"),
+                    "ports must be in [1, 65535]",
+                );
             }
         }
         let mut names = std::collections::HashSet::new();

@@ -272,17 +272,19 @@ impl Engine {
         data: &[u8],
         timestamp: Option<SystemTime>,
     ) -> ProcessingResult {
-        self.telemetry.metrics.record_packet(data.len());
+        let now = self.packet_now_ms(timestamp);
+        self.telemetry.metrics.record_packet_at(data.len(), now);
         let outcome = packet::parse_link_frame(link_type, data, timestamp);
-        let (result, event) = self.handle_outcome(outcome, data.len());
+        let (result, event) = self.handle_outcome(outcome, data.len(), now);
         self.finish(result, event)
     }
 
     /// Process a raw L3 packet, as delivered by NFQUEUE.
     pub fn process_l3_frame(&self, data: &[u8], timestamp: Option<SystemTime>) -> ProcessingResult {
-        self.telemetry.metrics.record_packet(data.len());
+        let now = self.packet_now_ms(timestamp);
+        self.telemetry.metrics.record_packet_at(data.len(), now);
         let outcome = packet::parse_l3(data, timestamp);
-        let (result, event) = self.handle_outcome(outcome, data.len());
+        let (result, event) = self.handle_outcome(outcome, data.len(), now);
         self.finish(result, event)
     }
 
@@ -324,18 +326,18 @@ impl Engine {
         &self,
         outcome: ParseOutcome<'_>,
         wire_len: usize,
+        now: u64,
     ) -> (ProcessingResult, Option<DetectionEvent>) {
         match outcome {
-            ParseOutcome::Packet(packet) => self.process_packet(&packet, wire_len),
+            ParseOutcome::Packet(packet) => self.process_packet(&packet, wire_len, now),
             ParseOutcome::Fragment(fragment) => {
-                let fragment_now = self.packet_now_ms(fragment.timestamp);
                 let complete = {
                     let mut cache = self.fragments.lock();
-                    cache.insert(&fragment, self.instant_for_ms(fragment_now))
+                    cache.insert(&fragment, self.instant_for_ms(now))
                 };
                 if let Some(reassembled) = complete {
                     if let ParseOutcome::Packet(packet) = packet::parse_reassembled(&reassembled) {
-                        return self.process_packet(&packet, wire_len);
+                        return self.process_packet(&packet, wire_len, now);
                     }
                 }
                 (ProcessingResult::allow("fragment pending"), None)
@@ -355,6 +357,7 @@ impl Engine {
         &self,
         packet: &PacketView<'_>,
         wire_len: usize,
+        now: u64,
     ) -> (ProcessingResult, Option<DetectionEvent>) {
         let policy = self.rules.snapshot();
         if self.is_bypassed(
@@ -367,7 +370,6 @@ impl Engine {
             return (ProcessingResult::allow("management/allowlist bypass"), None);
         }
 
-        let now = self.packet_now_ms(packet.timestamp);
         let (entry, _created) = self.flows.get_or_create(packet, now);
         let mut state = entry.state.lock();
         entry.touch(now);
@@ -500,6 +502,7 @@ impl Engine {
                 .as_ref()
                 .map(|a| a.obfuscation_score)
                 .unwrap_or(0.0),
+            now_ms: now,
         });
 
         let enforcement = self.enforcement_active();

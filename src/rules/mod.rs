@@ -12,7 +12,7 @@ use ipnet::IpNet;
 use parking_lot::Mutex;
 use serde::Serialize;
 
-use crate::config::{Action, Config, DirectionMatch, RuleConfig};
+use crate::config::{Action, Config, DirectionMatch, EndpointPolicyConfig, RuleConfig};
 use crate::dpi::{Finding, CAT_OBFUSCATION, CAT_PROXY, CAT_PROXY_TRANSPORT};
 use crate::flow::Direction;
 use crate::packet::IpProtocol;
@@ -176,9 +176,25 @@ fn trace_step(
 }
 
 #[derive(Debug, Clone)]
+struct CompiledEndpointPolicy {
+    id: String,
+    action: Action,
+    dst_cidrs: Vec<IpNet>,
+    dst_ports: Vec<u16>,
+    src_cidrs: Vec<IpNet>,
+    source: String,
+    owner: String,
+    scope: String,
+    expires_ms: Option<u64>,
+    reason: String,
+    enabled: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct Rules {
     rules: Vec<CompiledRule>,
     views: Vec<RuleConfig>,
+    endpoint_policies: Vec<CompiledEndpointPolicy>,
     allow_rules_first: bool,
     default_action: Action,
     allowlist: Vec<IpNet>,
@@ -208,6 +224,8 @@ pub struct RuleContext<'a> {
     /// Structured findings for this flow. Protocol/category/confidence rule
     /// matching is evaluated against a single finding from this slice.
     pub findings: &'a [Finding],
+    /// Flow/capture clock in Unix milliseconds for time-bound policies.
+    pub now_ms: u64,
 }
 
 /// Result of matching a compiled rule against a flow context.
@@ -232,9 +250,14 @@ impl Rules {
             rules.push(compile_rule(rule)?);
         }
         rules.sort_by_key(|a| std::cmp::Reverse(a.priority));
+        let mut endpoint_policies = Vec::with_capacity(config.endpoint_policies.len());
+        for policy in &config.endpoint_policies {
+            endpoint_policies.push(compile_endpoint_policy(policy)?);
+        }
         Ok(Self {
             rules,
             views: config.rules.clone(),
+            endpoint_policies,
             allow_rules_first: config.policy.allow_overrides,
             default_action: config.policy.default_action,
             allowlist,
@@ -307,38 +330,83 @@ impl Rules {
             };
         }
 
-        let mut evaluate = |rule: &CompiledRule, reason: &str| -> Option<Decision> {
-            let matched = rule.matches(ctx);
-            let matched_finding = match &matched {
-                RuleMatch::Finding(finding) => Some(*finding),
-                RuleMatch::Legacy | RuleMatch::No => None,
-            };
-            let matched_bool = !matches!(matched, RuleMatch::No);
-            trace_step_finding(
-                &mut trace,
-                &rule.name,
-                rule.priority,
-                rule.action,
-                matched_bool,
-                reason,
-                "rule",
-                matched_finding,
-            );
-            if matched_bool {
-                if record_hits {
-                    rule.stats.hit();
-                }
-                Some(decision_for(rule, reason, matched_finding))
-            } else {
-                None
-            }
-        };
-
         if self.allow_rules_first {
             for rule in self.rules.iter().filter(|r| r.action == Action::Allow) {
-                if let Some(decision) = evaluate(rule, "ALLOW rule matched") {
+                if let Some(decision) = evaluate_rule(
+                    rule,
+                    ctx,
+                    &mut trace,
+                    record_hits,
+                    "ALLOW rule matched",
+                ) {
                     return decision;
                 }
+            }
+        }
+        // Operator-supplied endpoint policies (explicit deny of enrolled
+        // endpoints, with expiry). These are separate from protocol findings.
+        for policy in &self.endpoint_policies {
+            let expired = policy
+                .expires_ms
+                .is_some_and(|expires| ctx.now_ms > expires);
+            let src_ok = policy.src_cidrs.is_empty()
+                || policy.src_cidrs.iter().any(|net| net.contains(&ctx.src));
+            let dst_ok = policy.dst_cidrs.iter().any(|net| net.contains(&ctx.dst));
+            let port_ok = policy.dst_ports.is_empty() || policy.dst_ports.contains(&ctx.dst_port);
+            let matched = policy.enabled && !expired && src_ok && dst_ok && port_ok;
+            let trace_reason = if !policy.enabled {
+                "endpoint policy disabled"
+            } else if expired {
+                "endpoint policy expired"
+            } else if matched {
+                "enrolled endpoint matched"
+            } else {
+                "destination/source/port did not match enrolled endpoint"
+            };
+            if let Some(steps) = trace.as_deref_mut() {
+                steps.push(RuleTraceStep {
+                    rule: format!("endpoint:{}", policy.id),
+                    priority: i32::MAX - 1,
+                    action: policy.action,
+                    matched,
+                    reason: format!(
+                        "{trace_reason}; scope={} owner={} source={}",
+                        policy.scope, policy.owner, policy.source
+                    ),
+                    source: "endpoint_policy".to_string(),
+                    finding_protocol: None,
+                    finding_confidence: None,
+                    finding_stage: None,
+                    finding_direction: None,
+                    evidence: vec![policy.reason.clone()],
+                    limitation: Some(
+                        "Endpoint policy denies an explicitly enrolled address; it is not protocol detection."
+                            .to_string(),
+                    ),
+                });
+            }
+            if matched {
+                return Decision {
+                    action: policy.action,
+                    matched_rule: Some(format!("endpoint:{}", policy.id)),
+                    reason: format!(
+                        "enrolled endpoint policy {} ({}) denied {}:{}; scope={} owner={} source={}",
+                        policy.id,
+                        policy.reason,
+                        ctx.dst,
+                        ctx.dst_port,
+                        policy.scope,
+                        policy.owner,
+                        policy.source
+                    ),
+                    log: true,
+                    matched_protocol: None,
+                    matched_confidence: None,
+                    reason_codes: vec![
+                        "endpoint_policy".to_string(),
+                        "no_protocol_detection_credit".to_string(),
+                    ],
+                };
             }
         }
         for rule in self
@@ -346,11 +414,11 @@ impl Rules {
             .iter()
             .filter(|r| !self.allow_rules_first || r.action != Action::Allow)
         {
-            if let Some(decision) = evaluate(rule, "rule matched") {
+            if let Some(decision) = evaluate_rule(rule, ctx, &mut trace, record_hits, "rule matched")
+            {
                 return decision;
             }
         }
-        drop(evaluate);
 
         if self.detection_enabled {
             // Default automatic action requires positive, eligible direct-proxy
@@ -520,6 +588,39 @@ impl Rules {
     }
 }
 
+fn evaluate_rule(
+    rule: &CompiledRule,
+    ctx: &RuleContext<'_>,
+    trace: &mut Option<&mut Vec<RuleTraceStep>>,
+    record_hits: bool,
+    reason: &str,
+) -> Option<Decision> {
+    let matched = rule.matches(ctx);
+    let matched_finding = match &matched {
+        RuleMatch::Finding(finding) => Some(*finding),
+        RuleMatch::Legacy | RuleMatch::No => None,
+    };
+    let matched_bool = !matches!(matched, RuleMatch::No);
+    trace_step_finding(
+        trace,
+        &rule.name,
+        rule.priority,
+        rule.action,
+        matched_bool,
+        reason,
+        "rule",
+        matched_finding,
+    );
+    if matched_bool {
+        if record_hits {
+            rule.stats.hit();
+        }
+        Some(decision_for(rule, reason, matched_finding))
+    } else {
+        None
+    }
+}
+
 fn decision_for(rule: &CompiledRule, reason: &str, finding: Option<&Finding>) -> Decision {
     let mut reason_codes = vec!["rule_match".to_string()];
     if let Some(finding) = finding {
@@ -678,6 +779,28 @@ fn compile_rule(rule: &RuleConfig) -> Result<CompiledRule> {
             min_duration_ms: m.min_duration_ms,
         },
         stats: Arc::new(RuleStats::default()),
+    })
+}
+
+fn compile_endpoint_policy(policy: &EndpointPolicyConfig) -> Result<CompiledEndpointPolicy> {
+    Ok(CompiledEndpointPolicy {
+        id: policy.id.clone(),
+        action: policy.action,
+        dst_cidrs: parse_nets(
+            &policy.dst_cidrs,
+            &format!("endpoint policy {} dst_cidrs", policy.id),
+        )?,
+        dst_ports: policy.dst_ports.clone(),
+        src_cidrs: parse_nets(
+            &policy.src_cidrs,
+            &format!("endpoint policy {} src_cidrs", policy.id),
+        )?,
+        source: policy.source.clone(),
+        owner: policy.owner.clone(),
+        scope: policy.scope.clone(),
+        expires_ms: policy.expires_ms,
+        reason: policy.reason.clone(),
+        enabled: policy.enabled,
     })
 }
 
@@ -854,6 +977,7 @@ mod tests {
             proxy_transport_score: 0.0,
             obfuscation_score: 0.0,
             findings: &[],
+            now_ms: 1_700_000_000_000,
         }
     }
 
@@ -1192,6 +1316,61 @@ mod tests {
         assert_eq!(high.hits, 1);
         let low = stats.iter().find(|s| s.name == "low").unwrap();
         assert_eq!(low.hits, 0);
+    }
+
+    #[test]
+    fn endpoint_policy_denies_enrolled_endpoint_and_expires() {
+        let cfg = Config {
+            endpoint_policies: vec![EndpointPolicyConfig {
+                id: "lab-endpoint-1".into(),
+                description: "lab verified endpoint".into(),
+                action: Action::Drop,
+                dst_cidrs: vec!["198.51.100.77/32".into()],
+                dst_ports: vec![443],
+                src_cidrs: vec!["192.0.2.0/24".into()],
+                source: "lab-enrollment".into(),
+                owner: "lab-owner".into(),
+                scope: "private-lab".into(),
+                created_ms: 1_700_000_000_000,
+                expires_ms: Some(1_700_000_100_000),
+                reason: "dedicated-lab-endpoint".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rules = Rules::from_config(&cfg).unwrap();
+        let protocols = vec![];
+        let categories = std::collections::BTreeMap::new();
+        let mut c = ctx(&protocols, &categories, None);
+        c.dst = "198.51.100.77".parse().unwrap();
+        c.dst_port = 443;
+        let d = rules.evaluate(&c);
+        assert_eq!(d.action, Action::Drop);
+        assert_eq!(d.matched_rule.as_deref(), Some("endpoint:lab-endpoint-1"));
+        assert!(d.reason_codes.contains(&"no_protocol_detection_credit".to_string()));
+        assert_eq!(d.matched_protocol, None);
+        // Expired policy no longer denies (and does not trigger builtin).
+        c.now_ms = 1_700_000_200_000;
+        assert_eq!(rules.evaluate(&c).action, Action::Allow);
+        // Other port / other source unaffected.
+        c.now_ms = 1_700_000_050_000;
+        c.dst_port = 8443;
+        assert_eq!(rules.evaluate(&c).action, Action::Allow);
+        c.dst_port = 443;
+        c.src = "203.0.113.10".parse().unwrap();
+        assert_eq!(rules.evaluate(&c).action, Action::Allow);
+        // Explicit allow rule still wins.
+        let mut allow = MatchConfig::default();
+        allow.dst_cidrs = vec!["198.51.100.77/32".into()];
+        let mut cfg2 = cfg.clone();
+        cfg2.rules = vec![rule("allow-endpoint-owner", 1, Action::Allow, allow)];
+        let rules2 = Rules::from_config(&cfg2).unwrap();
+        c.src = "192.0.2.10".parse().unwrap();
+        let d = rules2.evaluate(&c);
+        assert_eq!(d.action, Action::Allow);
+        assert_eq!(d.matched_rule.as_deref(), Some("allow-endpoint-owner"));
+        let trace = rules2.evaluate_with_trace(&c);
+        assert!(trace.steps.iter().any(|s| s.rule == "allow-endpoint-owner" && s.matched));
     }
 
     #[test]

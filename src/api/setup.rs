@@ -204,7 +204,16 @@ async fn setup_apply(
             "interface must be 1-15 ASCII letters, digits, '.', '_' or '-'",
         ));
     }
-    let backend = request.backend.unwrap_or(CaptureBackend::Auto);
+    let current_backend = state.engine.config().capture.backend;
+    // Never inherit the bootstrap "none" backend as an implicit choice: an
+    // omitted backend defaults to Auto; API-only must be selected explicitly.
+    let backend = request.backend.unwrap_or_else(|| {
+        if current_backend == CaptureBackend::None {
+            CaptureBackend::Auto
+        } else {
+            current_backend
+        }
+    });
     let promiscuous = request.promiscuous.unwrap_or(true);
     let mode = request.mode.unwrap_or(Mode::Monitor);
     let dry_run = request.dry_run.unwrap_or(false);

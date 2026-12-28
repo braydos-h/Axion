@@ -897,7 +897,10 @@ fn demo_only_mutation(method: &Method, path: &str) -> bool {
 fn is_read_only_post(path: &str) -> bool {
     matches!(
         path,
-        "/api/v1/config/validate" | "/api/v1/rules/lint" | "/api/v1/rules/simulate"
+        "/api/v1/config/validate"
+            | "/api/v1/rules/lint"
+            | "/api/v1/rules/simulate"
+            | "/api/v1/readiness/test"
     )
 }
 

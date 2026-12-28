@@ -37,7 +37,7 @@ artifacts stored on the Linux filesystem.
 | Shell scripts | `bash -n` and `shellcheck install.sh scripts/*.sh` passed |
 | Installer tests (`scripts/test-installer.sh`) | 93 passed, 0 failed (standalone offline staging, archive signature/digest rejection, rollback, symlink/ownership hardening, setuid/world-write stripping, purge behavior) |
 | Live WSL systemd lifecycle | actual install (systemd active, loopback-only `127.0.0.1:8787`, config `0770 root:axion`, binary `0755`, token `0600`, readiness/visibility probe), API config PUT (backup + hot apply), update preserving config, rollback restoring/restarting, uninstall/purge removing user/config/state/installer snapshots, cleanup verified |
-| Signed release packaging (pre-final dry run; final re-run pending docs commit) | x86_64/aarch64 archives built, Ed25519 manifest signed and verified with `packaging/release-key.pub`, `SHA256SUMS` verified, archive smoke tests and standalone offline archive install into a temp `--destdir` passed with token never printed |
+| Signed release packaging + archive live WSL test | final x86_64/aarch64 archives built and hashed, Ed25519 `manifest.json`/`.sig` signed with the external release key and verified against `packaging/release-key.pub`, `SHA256SUMS` verified, archive smoke tests (`axion --version`, `config example`, `doctor --json`, arm ELF check) passed, standalone offline archive install into a temp `--destdir` passed with token never printed, and live WSL systemd archive install (signed-manifest verification, active service, loopback-only `127.0.0.1:8787`, readiness/visibility probe, config writable, embedded console, `--uninstall --purge` cleanup) passed. Exact hashes and source commit are in `lab/reports/release-v2.0.0/release-info.txt`; files are under git-ignored `dist/` and committed evidence `lab/reports/release-v2.0.0/` |
 | Real-traffic two-VPS lab | see below; final candidate full run recorded in `lab/reports/` and `lab/coverage.md` |
 
 ### Real-traffic two-VPS evidence
@@ -231,7 +231,10 @@ machine-readable variants are in `lab/scenarios.json`.
   release/signing materials in `/tmp` are removed; no production VPS service
   or firewall state was changed; `lab/run.py` cleanup removed run directories
   and verified host routes/nft/ssh/xray state after each run.
-- Before publishing: commit final docs/site changes, re-run all gates, rebuild
-  final archives/manifest/checksums from the final commit, verify offline/live
-  archive install, then owner can tag `v2.0.0` and run the Release workflow
-  (which signs the manifest, smoke-tests the archive and publishes assets).
+- Before publishing: final docs/site/lab/release evidence is committed on
+  `feat/axion-2.0`, all local gates and both VPS lab runs passed, and final
+  archives/manifest/checksums were rebuilt from the final source commit and
+  verified offline/live. The owner can review the branch, tag `v2.0.0`, push,
+  open/merge the PR and run the Release workflow (which re-checks, signs the
+  manifest, smoke-tests the archive and publishes the assets). No tag, push,
+  PR or publication was performed by this agent.

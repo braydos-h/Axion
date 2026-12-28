@@ -84,6 +84,7 @@ fn rules_benchmark(c: &mut Criterion) {
         proxy_transport_score: 0.0,
         obfuscation_score: 0.0,
         findings: &[],
+        now_ms: 1_700_000_000_000,
     };
     c.bench_function("rules_10_priority_match", |b| {
         b.iter(|| black_box(rules.evaluate(black_box(&ctx))))

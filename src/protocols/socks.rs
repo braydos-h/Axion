@@ -45,14 +45,7 @@ pub fn parse_socks(data: &[u8], tcp: bool) -> Option<SocksInfo> {
 
 /// Parse a server-side SOCKS reply without a client stream.
 pub fn parse_socks_reply(data: &[u8]) -> Option<SocksInfo> {
-    if data.is_empty() {
-        return None;
-    }
-    match data[0] {
-        5 => parse_socks5_server(data),
-        0 | 4 => parse_socks4_server(data),
-        _ => None,
-    }
+    parse_server(data)
 }
 
 /// Parse both directions and correlate greeting/method/auth/reply stages when
@@ -70,13 +63,14 @@ pub fn parse_socks_pair(client: &[u8], server: &[u8]) -> Option<SocksInfo> {
     let server_info = parse_server(server);
     match (client_info, server_info) {
         (Some(mut info), Some(reply)) => {
-            if info.version == 5 && reply.stage == "method_selection" {
+            if info.version == 5 {
                 if let Some(method) = reply.selected_method {
                     info.selected_method = Some(method);
                     if method == 0xff {
                         info.stage = "method_refused".to_string();
                         info.auth_outcome = Some("refused".to_string());
                         info.incomplete = false;
+                        return Some(info);
                     } else if method == 0 {
                         info.stage = "method_no_auth".to_string();
                         info.incomplete = true;
@@ -87,36 +81,39 @@ pub fn parse_socks_pair(client: &[u8], server: &[u8]) -> Option<SocksInfo> {
                         info.stage = format!("method_selected_{method}");
                     }
                 }
-                return Some(info);
-            }
-            if info.version == 5 && reply.stage == "auth_reply" {
-                let ok = reply.reply_code == Some(0);
-                info.auth_outcome = Some(if ok { "success" } else { "failure" }.to_string());
-                if ok {
-                    info.stage = "auth_success".to_string();
-                    info.incomplete = true;
-                } else {
-                    info.stage = "auth_failure".to_string();
-                    info.incomplete = false;
-                }
-                return Some(info);
-            }
-            if info.version == 5 && reply.stage == "reply" && reply.reply_code.is_some() {
-                info.reply_code = reply.reply_code;
-                info.reply_name = reply.reply_name.clone();
-                if info.request_complete {
-                    if reply.reply_code == Some(0) {
-                        info.stage = match info.command {
-                            Some(2) => "bind_established".to_string(),
-                            Some(3) => "udp_associate_established".to_string(),
-                            _ => "connect_established".to_string(),
-                        };
-                    } else {
-                        info.stage = "request_refused".to_string();
+                if let Some(auth) = &reply.auth_outcome {
+                    info.auth_outcome = Some(auth.clone());
+                    if auth == "failure" {
+                        info.stage = "auth_failure".to_string();
+                        info.incomplete = false;
+                        return Some(info);
                     }
-                    info.incomplete = false;
-                } else {
-                    info.stage = reply.stage;
+                    if auth == "success" {
+                        info.stage = "auth_success".to_string();
+                        info.incomplete = true;
+                    }
+                }
+                if reply.stage == "reply" && reply.reply_code.is_some() {
+                    info.reply_code = reply.reply_code;
+                    info.reply_name = reply.reply_name.clone();
+                    if info.request_complete {
+                        if reply.reply_code == Some(0) {
+                            info.stage = match info.command {
+                                Some(2) => "bind_established".to_string(),
+                                Some(3) => "udp_associate_established".to_string(),
+                                _ => "connect_established".to_string(),
+                            };
+                        } else {
+                            info.stage = "request_refused".to_string();
+                        }
+                        info.incomplete = false;
+                    } else {
+                        info.stage = reply.stage.clone();
+                    }
+                    return Some(info);
+                }
+                if reply.stage == "method_selection" || reply.stage == "auth_reply" {
+                    return Some(info);
                 }
             }
             if info.version == 4 && reply.reply_code.is_some() {
@@ -138,58 +135,8 @@ pub fn parse_socks_pair(client: &[u8], server: &[u8]) -> Option<SocksInfo> {
     }
 }
 
-fn parse_server(data: &[u8]) -> Option<SocksInfo> {
-    if data.is_empty() {
-        return None;
-    }
-    match data[0] {
-        5 => parse_socks5_server(data),
-        1 => {
-            // RFC 1929 status reply: VER=1, STATUS!=0xff, reserved.
-            if data.len() >= 2 {
-                let status = data[1];
-                Some(SocksInfo {
-                    version: 5,
-                    stage: "auth_reply".to_string(),
-                    reply_code: Some(status),
-                    reply_name: Some(if status == 0 { "success" } else { "failure" }.to_string()),
-                    auth_outcome: Some(if status == 0 { "success" } else { "failure" }.to_string()),
-                    incomplete: false,
-                    ..Default::default()
-                })
-            } else {
-                None
-            }
-        }
-        0 | 4 => parse_socks4_server(data),
-        _ => None,
-    }
-}
-
-fn parse_socks5_server(data: &[u8]) -> Option<SocksInfo> {
-    if data.len() < 2 || data[0] != 5 {
-        return None;
-    }
-    // A method-selection reply is exactly two bytes (or a prefix of the next
-    // server flight). Reply code is byte 1.
-    if data.len() < 4 {
-        if data.len() == 2 {
-            return Some(SocksInfo {
-                version: 5, // method selection, not a request reply
-                stage: "method_selection".to_string(),
-                selected_method: Some(data[1]),
-                incomplete: false,
-                ..Default::default()
-            });
-        }
-        return None;
-    }
-    // Full request reply: VER, REP, RSV, ATYP, BND.ADDR, BND.PORT.
-    let rep = data[1];
-    if data[2] != 0 || rep > 8 {
-        return None;
-    }
-    let name = match rep {
+fn socks5_reply_name(rep: u8) -> &'static str {
+    match rep {
         0 => "succeeded",
         1 => "general_failure",
         2 => "not_allowed",
@@ -200,18 +147,103 @@ fn parse_socks5_server(data: &[u8]) -> Option<SocksInfo> {
         7 => "command_not_supported",
         8 => "address_type_not_supported",
         _ => "unknown",
-    };
-    let (address, port, _) = parse_address(&data[3..])?;
-    Some(SocksInfo {
+    }
+}
+
+/// Parse one or more concatenated server-side SOCKS5 frames (method selection,
+/// RFC 1929 auth reply, request reply). Returns the cumulative state.
+fn parse_server(data: &[u8]) -> Option<SocksInfo> {
+    if data.is_empty() {
+        return None;
+    }
+    if data[0] == 0 || data[0] == 4 {
+        return parse_socks4_server(data);
+    }
+    if data[0] != 5 && data[0] != 1 {
+        return None;
+    }
+    let mut offset = 0usize;
+    let mut result = SocksInfo {
         version: 5,
-        stage: "reply".to_string(),
-        address: Some(address),
-        port: Some(port),
-        reply_code: Some(rep),
-        reply_name: Some(name.to_string()),
-        incomplete: false,
         ..Default::default()
-    })
+    };
+    let mut saw = false;
+    while offset < data.len() {
+        let rest = &data[offset..];
+        match rest[0] {
+            5 => {
+                if rest.len() < 2 {
+                    result.stage = "reply".to_string();
+                    result.incomplete = true;
+                    saw = true;
+                    break;
+                }
+                // Full request reply requires RSV=0 and a valid ATYP/address.
+                if rest.len() >= 4 && rest[2] == 0 && rest[1] <= 8 {
+                    if let Some((address, _atype, port, consumed)) =
+                        parse_address_typed(&rest[3..])
+                    {
+                        result.reply_code = Some(rest[1]);
+                        result.reply_name = Some(socks5_reply_name(rest[1]).to_string());
+                        result.address = Some(address);
+                        result.port = Some(port);
+                        result.stage = "reply".to_string();
+                        result.incomplete = false;
+                        saw = true;
+                        offset += 3 + consumed;
+                        break;
+                    }
+                }
+                // Method selection: exactly two bytes before the next server
+                // frame (auth reply/reply), or a partial full reply header.
+                if rest.len() == 2
+                    || (rest.len() >= 3 && rest[2] != 0)
+                    || rest[1] > 8
+                {
+                    result.selected_method = Some(rest[1]);
+                    result.stage = "method_selection".to_string();
+                    result.incomplete = false;
+                    saw = true;
+                    offset += 2;
+                    if rest.len() == 2 {
+                        break;
+                    }
+                    continue;
+                }
+                result.stage = "reply".to_string();
+                result.incomplete = true;
+                result.truncated = true;
+                saw = true;
+                break;
+            }
+            1 => {
+                // RFC 1929 username/password status reply.
+                if rest.len() < 2 {
+                    result.stage = "auth_reply".to_string();
+                    result.incomplete = true;
+                    saw = true;
+                    break;
+                }
+                let status = rest[1];
+                result.reply_code = Some(status);
+                result.reply_name =
+                    Some(if status == 0 { "success" } else { "failure" }.to_string());
+                result.auth_outcome =
+                    Some(if status == 0 { "success" } else { "failure" }.to_string());
+                result.stage = "auth_reply".to_string();
+                result.incomplete = false;
+                saw = true;
+                offset += 2;
+                continue;
+            }
+            _ => break,
+        }
+    }
+    if saw {
+        Some(result)
+    } else {
+        None
+    }
 }
 
 fn parse_socks5_client(data: &[u8]) -> Option<SocksInfo> {
@@ -427,10 +459,6 @@ fn parse_socks5_udp(data: &[u8]) -> Option<SocksInfo> {
         incomplete: false,
         ..Default::default()
     })
-}
-
-fn parse_address(buf: &[u8]) -> Option<(String, u16, usize)> {
-    parse_address_typed(buf).map(|(addr, _, port, consumed)| (addr, port, consumed))
 }
 
 fn parse_address_typed(buf: &[u8]) -> Option<(String, String, u16, usize)> {

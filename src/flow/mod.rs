@@ -542,6 +542,9 @@ impl FlowState {
                 .map(|d| d.action.to_string())
                 .unwrap_or_else(|| "allow".to_string()),
             matched_rule: decision.and_then(|d| d.matched_rule.clone()),
+            matched_protocol: decision.and_then(|d| d.matched_protocol.clone()),
+            matched_confidence: decision.and_then(|d| d.matched_confidence),
+            reason_codes: decision.map(|d| d.reason_codes.clone()).unwrap_or_default(),
             blocked: self.blocked,
             closed: self.is_terminated(),
             dns_correlations: Vec::new(),
@@ -623,6 +626,12 @@ pub struct FlowSnapshot {
     pub evidence: Vec<String>,
     pub action: String,
     pub matched_rule: Option<String>,
+    #[serde(default)]
+    pub matched_protocol: Option<String>,
+    #[serde(default)]
+    pub matched_confidence: Option<f32>,
+    #[serde(default)]
+    pub reason_codes: Vec<String>,
     pub blocked: bool,
     pub closed: bool,
     #[serde(default)]
@@ -770,12 +779,19 @@ impl FlowTable {
     /// Emit a final record for every active flow (EOF / shutdown) without
     /// losing the bounded active table view used by the console.
     pub fn finalize_active(&self, now_ms: u64, reason: &str) -> usize {
-        let entries: Vec<Arc<FlowEntry>> = self
+        // Sort by flow id so replay output is deterministic regardless of
+        // DashMap shard/hash iteration order.
+        let mut entries: Vec<(u64, Arc<FlowEntry>)> = self
             .flows
             .iter()
-            .map(|entry| Arc::clone(entry.value()))
+            .map(|entry| {
+                let id = entry.value().state.lock().id;
+                (id, Arc::clone(entry.value()))
+            })
             .collect();
-        for entry in &entries {
+        entries.sort_by_key(|(id, _)| *id);
+        let count = entries.len();
+        for (_, entry) in &entries {
             let snapshot = entry.state.lock().snapshot(now_ms);
             self.record_final(FinalFlowRecord {
                 findings: snapshot.findings.clone(),
@@ -783,7 +799,7 @@ impl FlowTable {
                 reason: reason.to_string(),
             });
         }
-        entries.len()
+        count
     }
 
     pub fn active_flows(&self) -> usize {
@@ -799,7 +815,7 @@ impl FlowTable {
     }
 
     pub fn gc(&self, now_ms: u64, idle_timeout_ms: u64) -> usize {
-        let mut expired: Vec<(FlowKey, bool)> = Vec::new();
+        let mut expired: Vec<(u64, FlowKey, bool)> = Vec::new();
         for entry in self.flows.iter() {
             let timeout = if entry.value().terminated() {
                 2_000
@@ -807,11 +823,13 @@ impl FlowTable {
                 idle_timeout_ms
             };
             if now_ms.saturating_sub(entry.value().last_seen()) >= timeout {
-                expired.push((*entry.key(), entry.value().terminated()));
+                let id = entry.value().state.lock().id;
+                expired.push((id, *entry.key(), entry.value().terminated()));
             }
         }
+        expired.sort_by_key(|(id, _, _)| *id);
         let mut removed = 0usize;
-        for (key, terminated) in expired {
+        for (_id, key, terminated) in expired {
             if let Some((_, entry)) = self.flows.remove(&key) {
                 let snapshot = entry.state.lock().snapshot(now_ms);
                 self.record_final(FinalFlowRecord {
@@ -836,8 +854,15 @@ impl FlowTable {
         let oldest = self
             .flows
             .iter()
-            .min_by_key(|entry| entry.value().last_seen())
-            .map(|entry| *entry.key());
+            .map(|entry| {
+                (
+                    entry.value().last_seen(),
+                    entry.value().state.lock().id,
+                    *entry.key(),
+                )
+            })
+            .min_by_key(|(last_seen, id, _)| (*last_seen, *id))
+            .map(|(_, _, key)| key);
         if let Some(key) = oldest {
             if let Some((_, entry)) = self.flows.remove(&key) {
                 let snapshot = entry.state.lock().snapshot(entry.last_seen());

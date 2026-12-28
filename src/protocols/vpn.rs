@@ -107,9 +107,6 @@ pub fn detect_openvpn(data: &[u8], transport: Transport) -> Option<VpnObservatio
         let declared = u16::from_be_bytes([data[0], data[1]]) as usize;
         if declared == data.len() - 2 && declared >= 14 {
             &data[2..]
-        } else if data.len() >= 14 {
-            // Some capture points strip the TCP framing length.
-            data
         } else {
             return None;
         }
@@ -139,7 +136,11 @@ pub fn detect_openvpn(data: &[u8], transport: Transport) -> Option<VpnObservatio
     }
     let session_ok = if payload.len() >= 9 {
         let session = &payload[1..9];
-        !session.iter().all(|b| *b == 0) && !session.iter().all(|b| *b == 0xff)
+        let not_uniform = !session.iter().all(|b| *b == 0) && !session.iter().all(|b| *b == 0xff);
+        // Reject all-printable session ids (e.g. HTTP text) — OpenVPN session
+        // ids are random bytes.
+        let not_text = !session.iter().all(|b| (0x20..=0x7e).contains(b));
+        not_uniform && not_text
     } else {
         false
     };
@@ -147,7 +148,12 @@ pub fn detect_openvpn(data: &[u8], transport: Transport) -> Option<VpnObservatio
         return None;
     }
     let is_control = (1..=5).contains(&opcode) || (7..=8).contains(&opcode) || opcode == 10;
-    if is_control && payload.len() > 4096 {
+    if is_control && !(10..=4096).contains(&payload.len()) {
+        return None;
+    }
+    // Hard reset (V2/V3) base size is exactly 14 bytes plus optional tls-auth
+    // HMAC (16/20/32/48/64 bytes). Keep the structural window bounded.
+    if matches!(opcode, 1 | 2 | 7 | 8 | 10) && payload.len() > 14 + 64 {
         return None;
     }
     Some(VpnObservation {

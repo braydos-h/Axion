@@ -518,14 +518,15 @@ mod tests {
         let info = parse_socks(&greeting, true).unwrap();
         assert_eq!(info.stage, "greeting");
         assert!(info.incomplete);
-        let partial_req = [5, 1, 0, 1, 93, 184, 216];
+        // Greeting followed by a truncated CONNECT request.
+        let partial_req = [5, 1, 0, 5, 1, 0, 1, 93, 184, 216];
         let info = parse_socks(&partial_req, true).unwrap();
         assert_eq!(info.stage, "request_incomplete");
         assert!(info.incomplete);
         assert!(!info.request_complete);
         // Complete the 4-byte address + port.
         let mut full = partial_req.to_vec();
-        full.extend_from_slice(&[34, 56, 1, 187]);
+        full.extend_from_slice(&[34, 1, 187]);
         let info = parse_socks(&full, true).unwrap();
         assert_eq!(info.stage, "request");
         assert_eq!(info.address.as_deref(), Some("93.184.216.34"));

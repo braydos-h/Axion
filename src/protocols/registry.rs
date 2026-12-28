@@ -327,9 +327,12 @@ mod tests {
                 assert_eq!(spec.category, "proxy", "{}", spec.id);
                 assert_eq!(spec.evidence_strength, "deterministic_parser", "{}", spec.id);
             }
-            assert_ne!(spec.id, "tls");
-            assert_ne!(spec.id, "quic");
-            assert_ne!(spec.id, "websocket-transport");
+            if matches!(
+                spec.id,
+                "tls" | "quic" | "websocket-transport" | "reality-suspected" | "xtls-suspected"
+            ) {
+                assert!(!spec.auto_action_eligible, "{}", spec.id);
+            }
         }
     }
 }

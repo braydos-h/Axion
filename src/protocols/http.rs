@@ -159,13 +159,15 @@ pub fn parse_http(data: &[u8]) -> Option<HttpInfo> {
         }
     }
 
-    let mut complete = false;
+    // A trailing single CRLF/LF after the last header is not a terminator; the
+    // blank line requires two line endings (\r\n\r\n or \n\n).
+    let complete = text.windows(4).any(|w| w == b"\r\n\r\n")
+        || text.windows(2).any(|w| w == b"\n\n");
     let mut header_bytes = first.len() + 1;
     for raw in lines.take(MAX_HEADERS + 1) {
         let line = trim_cr(raw);
         header_bytes = header_bytes.saturating_add(raw.len() + 1);
         if line.is_empty() {
-            complete = true;
             break;
         }
         if info.header_count >= MAX_HEADERS {

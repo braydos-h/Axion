@@ -57,14 +57,29 @@
   let visibilityChecking = $state(false);
   let visibilityResult = $state<ReadinessTestResult | null>(null);
   let visibilityError = $state<string | null>(null);
+  let impact = $state<{
+    window_ms: number;
+    sampled_flows: number;
+    would_drop: number;
+    heuristic_generation: number;
+    caveat: string;
+  } | null>(null);
+  let impactError = $state<string | null>(null);
 
   async function load(silent = false, manual = false) {
     if (status.paused && !manual) return;
     if (!silent) loading = true;
     try {
-      const [overviewResult, readinessResult] = await Promise.allSettled([
+      const [overviewResult, readinessResult, impactResult] = await Promise.allSettled([
         apiFetch<StatusData>('/api/v1/overview'),
         apiFetch<Readiness>('/api/v1/readiness'),
+        apiFetch<{
+          window_ms: number;
+          sampled_flows: number;
+          would_drop: number;
+          heuristic_generation: number;
+          caveat: string;
+        }>('/api/v1/enforcement/impact'),
       ]);
       if (overviewResult.status === 'fulfilled') {
         data = overviewResult.value;
@@ -80,6 +95,12 @@
       } else {
         const err = readinessResult.reason;
         readinessError = err instanceof Error ? err.message : 'Unable to load readiness';
+      }
+      if (impactResult.status === 'fulfilled') {
+        impact = impactResult.value;
+        impactError = null;
+      } else {
+        impactError = impactResult.reason instanceof Error ? impactResult.reason.message : 'blocking impact preview unavailable';
       }
     } finally {
       loading = false;
@@ -109,6 +130,12 @@
       visibilityChecking = false;
     }
     await loadReadinessOnly();
+    const target = document.getElementById('visibility-result');
+    if (target) {
+      const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+      target.focus({ preventScroll: true });
+    }
   }
 
   onMount(() => {
@@ -154,6 +181,19 @@
   const piholeTopDomains = $derived(
     (pihole?.top_domains ?? []).map((item) => ({ label: item.name, value: item.count })),
   );
+  const recentDetections = $derived(
+    (data?.recent_events ?? []).slice(0, 4).map((event) => ({
+      id: event.id,
+      flowId: event.flow_id,
+      action: event.action,
+      confidence: event.confidence,
+      protocols: (event.protocols ?? []).slice(0, 3),
+      label: event.matched_protocol ?? event.findings?.[0]?.protocol ?? event.protocols?.[0] ?? event.transport,
+      target: event.sni ?? event.dns_names?.[0] ?? event.dst,
+      matchedRule: event.matched_rule,
+    })),
+  );
+  const topProtocols = $derived(protocols.slice(0, 5));
 
   const stateMeta = $derived(readiness ? readinessStateMeta(readiness.state) : null);
   const observedScope = $derived(readiness?.observed_scope ?? null);
@@ -399,6 +439,86 @@
     </div>
   {/if}
 
+  <section class="first-answers" aria-label="Three questions this console answers">
+    <article class="card answer-card">
+      <div class="kpi-label"><Activity size={13} /> Am I seeing traffic?</div>
+      <div class="answer-headline">
+        {#if stateMeta}<span class="badge {stateMeta.tone}">{stateMeta.label}</span>{/if}
+        <strong class="mono">{formatNumber(counters.packets)} packets</strong>
+      </div>
+      <p class="small muted">
+        {#if counters.lastPacketMs}
+          Last packet {formatLastPacket({ last_packet_ms: counters.lastPacketMs, last_packet_age_ms: counters.lastPacketAgeMs })} on <span class="mono">{readiness?.interface ?? data.backend}</span>.
+        {:else if readiness?.state === 'api_only'}
+          API-only mode: no capture interface is configured, so no traffic is inspected.
+        {:else}
+          No packet has reached the engine yet. Run the visibility check below or confirm traffic passes this host.
+        {/if}
+      </p>
+      <div class="row wrap">
+        <a class="btn small ghost" href="#/capture">Capture scope <ArrowUpRight size={13} /></a>
+        {#if observedScope && !observedScope.gateway && readiness?.state !== 'api_only'}
+          <span class="badge warn">host not forwarding</span>
+        {/if}
+      </div>
+    </article>
+
+    <article class="card answer-card">
+      <div class="kpi-label"><Wifi size={13} /> What was detected?</div>
+      {#if topProtocols.length > 0}
+        <div class="row wrap answer-headline">
+          {#each topProtocols as entry}<span class="pill">{entry.label} <span class="mono">{formatNumber(entry.value)}</span></span>{/each}
+        </div>
+      {:else}
+        <strong class="answer-headline">No classified protocols yet</strong>
+      {/if}
+      {#if recentDetections.length > 0}
+        <ul class="stack tight small answer-list">
+          {#each recentDetections as item (item.id)}
+            <li>
+              <button class="link-button" type="button" onclick={() => openFlow(item.flowId)}>
+                <span class="mono">#{item.flowId}</span> {item.label} → {item.target}
+              </button>
+              <span class="pill {item.action}">{item.action}</span>
+              <span class="muted mono">{percent(item.confidence, 0)}</span>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="small muted">{emptyEventsText}</p>
+      {/if}
+      <div class="row wrap">
+        <a class="btn small ghost" href="#/detections">Detections <ArrowUpRight size={13} /></a>
+        <a class="btn small ghost" href="#/flows">Flows <ArrowUpRight size={13} /></a>
+      </div>
+    </article>
+
+    <article class="card answer-card">
+      <div class="kpi-label"><Shield size={13} /> What would happen if I enabled blocking?</div>
+      {#if impact}
+        <div class="answer-headline">
+          <strong>{formatNumber(impact.would_drop)} of {formatNumber(impact.sampled_flows)}</strong>
+          <span class="small muted">retained flows evaluate to drop/reject</span>
+        </div>
+        <p class="small muted">
+          {impact.caveat}
+          {#if impact.heuristic_generation > 0} · {impact.heuristic_generation} heuristic-only flow{impact.heuristic_generation === 1 ? '' : 's'} never auto-block without an explicit rule.{/if}
+        </p>
+      {:else}
+        <strong class="answer-headline">Impact preview unavailable</strong>
+        <p class="small muted">{impactError ?? 'Open Policies to simulate a draft against observed flows.'}</p>
+      {/if}
+      <p class="small muted">
+        Current effective mode: <strong>{effectiveModeText}</strong>
+        {#if (data.mode_effective ?? data.mode) === 'monitor'} — blocking is off.{/if}
+      </p>
+      <div class="row wrap">
+        <a class="btn small primary" href="#/policies">Preview policies <ArrowUpRight size={13} /></a>
+        <a class="btn small ghost" href="#/capture">Enforcement controls</a>
+      </div>
+    </article>
+  </section>
+
   <section class="panel" style="margin-bottom: 16px" aria-labelledby="visibility-check-title">
     <div class="panel-head wrap-head">
       <div>
@@ -424,6 +544,36 @@
           <div class="grow">Readiness unavailable: {readinessError} <button class="btn small" type="button" onclick={() => void loadReadinessOnly()}>Retry</button></div>
         </div>
       {/if}
+      <div id="visibility-result" tabindex="-1" aria-live="polite">
+        {#if visibilityError}
+          <div class="notice danger small" role="alert"><TriangleAlert size={14} /><span>{visibilityError}</span></div>
+        {/if}
+        {#if visibilityView}
+          <div class="notice {visibilityView.tone}" role="status">
+            <div class="grow">
+              <strong>{visibilityView.title}</strong>
+              <div class="mt-4">{visibilityView.detail}</div>
+              {#if visibilityResult}
+                <div class="mono small mt-4">
+                  traversed={String(visibilityResult.traversed ?? false)}
+                  · packets_delta={visibilityResult.packets_delta ?? '—'}
+                  · bytes_delta={visibilityResult.bytes_delta ?? '—'}
+                  · datagrams_sent={visibilityResult.datagrams_sent ?? '—'}
+                  {#if visibilityResult.destination} · destination={visibilityResult.destination}{/if}
+                </div>
+              {/if}
+              {#if visibilityView.guidedCheck && visibilityView.recovery.length > 0}
+                <div class="small mt-4"><strong>Guided check:</strong> {visibilityView.guidedCheck}</div>
+              {/if}
+              {#if visibilityView.recovery.length > 0}
+                <ul class="stack tight small mt-8">
+                  {#each visibilityView.recovery as tip}<li>› {tip}</li>{/each}
+                </ul>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </div>
       {#if readiness}
         <div class="vis-grid">
           <div class="card">
@@ -525,7 +675,12 @@
           <Shield size={15} />
           <div class="grow">
             <strong>What would happen if I enabled blocking?</strong>
-            Run a policy simulation over retained flows in Policies — it writes nothing. Current effective mode is {effectiveModeText}
+            {#if impact}
+              {formatNumber(impact.would_drop)} of {formatNumber(impact.sampled_flows)} retained flows currently evaluate to a blocking action over the last {Math.round(impact.window_ms / 1000)}s window.
+            {:else}
+              Impact preview unavailable; run a policy simulation in Policies over retained flows or a fixture — it writes nothing.
+            {/if}
+            Current effective mode is {effectiveModeText}
             {#if (data.mode_effective ?? data.mode) === 'monitor'} (blocking is off){/if}.
           </div>
           <a class="btn small ghost" href="#/policies">Open Policies <ArrowUpRight size={13} /></a>
@@ -543,34 +698,6 @@
         <div class="row muted"><span class="spinner"></span> Loading readiness…</div>
       {/if}
 
-      {#if visibilityError}
-        <div class="notice danger small"><TriangleAlert size={14} /><span>{visibilityError}</span></div>
-      {/if}
-      {#if visibilityView}
-        <div class="notice {visibilityView.tone}" role="status">
-          <div class="grow">
-            <strong>{visibilityView.title}</strong>
-            <div class="mt-4">{visibilityView.detail}</div>
-            {#if visibilityResult}
-              <div class="mono small mt-4">
-                traversed={String(visibilityResult.traversed ?? false)}
-                · packets_delta={visibilityResult.packets_delta ?? '—'}
-                · bytes_delta={visibilityResult.bytes_delta ?? '—'}
-                · datagrams_sent={visibilityResult.datagrams_sent ?? '—'}
-                {#if visibilityResult.destination} · destination={visibilityResult.destination}{/if}
-              </div>
-            {/if}
-            {#if visibilityView.guidedCheck && visibilityView.recovery.length > 0}
-              <div class="small mt-4"><strong>Guided check:</strong> {visibilityView.guidedCheck}</div>
-            {/if}
-            {#if visibilityView.recovery.length > 0}
-              <ul class="stack tight small mt-8">
-                {#each visibilityView.recovery as tip}<li>› {tip}</li>{/each}
-              </ul>
-            {/if}
-          </div>
-        </div>
-      {/if}
     </div>
   </section>
 
@@ -839,6 +966,45 @@
 {/if}
 
 <style>
+  .first-answers {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .answer-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .answer-headline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .answer-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .answer-list li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .link-button {
+    border: 0;
+    background: none;
+    color: inherit;
+    padding: 0;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .link-button:hover { text-decoration: underline; }
   .vis-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -859,5 +1025,6 @@
   .mt-4 { margin-top: 4px; }
   @media (max-width: 1180px) {
     .vis-grid { grid-template-columns: minmax(0, 1fr); }
+    .first-answers { grid-template-columns: minmax(0, 1fr); }
   }
 </style>

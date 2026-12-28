@@ -60,6 +60,21 @@
   const findings = $derived(flow?.findings ?? []);
   const transitions = $derived(flow?.action_transitions ?? []);
   const registry = $derived<ProtocolRegistryEntry[]>(catalog?.protocol_registry ?? []);
+  const strongestFinding = $derived.by(() => {
+    if (findings.length === 0) return null;
+    if (matchedProtocol) {
+      const matched = findings.find((finding) => finding.protocol === matchedProtocol);
+      if (matched) return matched;
+    }
+    return [...findings].sort((a, b) => b.confidence - a.confidence)[0];
+  });
+  const stageTimeline = $derived(
+    [...findings].sort((a, b) => {
+      const at = a.time_first_seen_ms ?? Number.MAX_SAFE_INTEGER;
+      const bt = b.time_first_seen_ms ?? Number.MAX_SAFE_INTEGER;
+      return at - bt || b.confidence - a.confidence;
+    }),
+  );
   const matchedProtocol = $derived.by(() => {
     if (decision?.matched_protocol) return decision.matched_protocol;
     const step = trace?.steps.find((entry) => entry.matched && entry.finding_protocol);
@@ -209,6 +224,37 @@
         <div class="small muted">
           UDP retention: {flow.datagrams_retained ?? 0} datagram(s) retained · {flow.datagrams_dropped ?? 0} dropped · {flow.datagrams_truncated ?? 0} truncated (bounded per-direction window).
         </div>
+      {/if}
+      <div class="section-title" style="margin-top: 10px">Handshake stage timeline</div>
+      {#if stageTimeline.length === 0}
+        <div class="small muted">No structured findings recorded for handshake stages.</div>
+      {:else}
+        <ol class="timeline">
+          {#each stageTimeline as finding, index (`${finding.protocol}-${finding.handshake_stage ?? 'stage'}-${index}`)}
+            <li class="timeline-row">
+              <span class="mono small muted nowrap">{elapsed(finding.time_first_seen_ms)}</span>
+              <span class="pill">{finding.protocol}</span>
+              <div class="grow">
+                <div class="small">
+                  <span class="mono">{finding.handshake_stage ?? 'metadata'}</span>
+                  {#if finding.direction}<span class="muted"> · {finding.direction.replaceAll('_', ' ')}</span>{/if}
+                  {#if finding.observed_layer}<span class="muted"> · {finding.observed_layer}</span>{/if}
+                  <span class="mono"> · {percent(finding.confidence, 1)}</span>
+                  {#if strongestFinding && finding.protocol === strongestFinding.protocol && finding.handshake_stage === strongestFinding.handshake_stage && finding.confidence === strongestFinding.confidence}
+                    <span class="badge accent" style="margin-left: 4px">strongest evidence</span>
+                  {/if}
+                  {#if finding.auto_action_eligible}<span class="badge warn" style="margin-left: 4px">action eligible</span>{/if}
+                </div>
+                {#if finding.evidence.length > 0}
+                  <div class="small muted">{finding.evidence.slice(0, 2).join(' · ')}</div>
+                {/if}
+                {#if finding.limitation}
+                  <div class="small muted">Hidden / limit: {finding.limitation}</div>
+                {/if}
+              </div>
+            </li>
+          {/each}
+        </ol>
       {/if}
       {#if transitions.length === 0}
         <div class="small muted">No action transitions were recorded for this flow.</div>

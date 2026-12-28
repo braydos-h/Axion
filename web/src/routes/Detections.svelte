@@ -12,7 +12,7 @@
     TriangleAlert,
     Upload,
   } from '@lucide/svelte';
-  import { apiFetch } from '../lib/session.svelte';
+  import { apiFetch, session } from '../lib/session.svelte';
   import { status } from '../lib/status.svelte';
   import { router } from '../lib/router.svelte';
   import { downloadFile } from '../lib/api';
@@ -52,6 +52,21 @@
     type FeedbackStatus,
   } from '../lib/feedback';
 
+  function msToLocalInput(ms: string | undefined): string {
+    if (!ms) return '';
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value <= 0) return '';
+    const date = new Date(value);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function localInputToMs(value: string): string {
+    if (!value) return '';
+    const ms = new Date(value).getTime();
+    return Number.isFinite(ms) ? String(ms) : '';
+  }
+
   function fromQuery(query: Record<string, string>) {
     return {
       q: query.q ?? '',
@@ -60,7 +75,10 @@
       category: query.category ?? '',
       rule: query.rule ?? '',
       min_confidence: query.min_confidence ?? '',
+      max_confidence: query.max_confidence ?? '',
       blocked: query.blocked ?? '',
+      since_ms: msToLocalInput(query.since_ms),
+      until_ms: msToLocalInput(query.until_ms),
     };
   }
 
@@ -73,6 +91,7 @@
   let detailEvent = $state<DetectionEvent | null>(null);
   let detailLoading = $state(false);
   let detailError = $state<string | null>(null);
+  let detailNonce = $state(0);
   let catalog = $state<Catalog | null>(null);
   let feedbackItems = $state<FalsePositiveFeedback[]>([]);
 
@@ -83,7 +102,7 @@
 
   function paramsFrom(query: Record<string, string>): URLSearchParams {
     const params = new URLSearchParams();
-    for (const key of ['q', 'action', 'protocol', 'category', 'rule', 'min_confidence', 'blocked']) {
+    for (const key of ['q', 'action', 'protocol', 'category', 'rule', 'min_confidence', 'max_confidence', 'blocked', 'since_ms', 'until_ms']) {
       if (query[key]) params.set(key, query[key]);
     }
     params.set('limit', query.limit ?? '200');
@@ -91,15 +110,21 @@
     return params;
   }
 
+  let loadGeneration = 0;
+
   async function load(silent = false) {
+    const generation = ++loadGeneration;
     if (!silent) loading = true;
     try {
-      response = await apiFetch<ListResponse<DetectionEvent>>(`/api/v1/events?${paramsFrom(router.route.query).toString()}`);
+      const next = await apiFetch<ListResponse<DetectionEvent>>(`/api/v1/events?${paramsFrom(router.route.query).toString()}`);
+      if (generation !== loadGeneration) return;
+      response = next;
       error = null;
     } catch (err) {
+      if (generation !== loadGeneration) return;
       error = err instanceof Error ? err.message : 'Unable to load detections';
     } finally {
-      loading = false;
+      if (generation === loadGeneration) loading = false;
     }
   }
 
@@ -125,6 +150,7 @@
 
   $effect(() => {
     const id = selectedId;
+    void detailNonce;
     detailEvent = null;
     detailError = null;
     if (!id) {
@@ -158,7 +184,9 @@
   }
 
   function apply(overrides: Record<string, string | number | undefined> = {}) {
-    const source = { ...filters, ...overrides };
+    const source: Record<string, string | number | undefined> = { ...filters, ...overrides };
+    if (typeof source.since_ms === 'string' && source.since_ms) source.since_ms = localInputToMs(source.since_ms);
+    if (typeof source.until_ms === 'string' && source.until_ms) source.until_ms = localInputToMs(source.until_ms);
     const query: Record<string, string> = {};
     for (const [key, value] of Object.entries(source)) {
       if (value !== '' && value !== undefined && value !== null) query[key] = String(value);
@@ -269,14 +297,26 @@
     feedbackItems = removeFeedback(id);
   }
 
+  function exportFeedback() {
+    const blob = new Blob([JSON.stringify({ exported_at_ms: Date.now(), local_only: true, items: feedbackItems }, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `axion-local-feedback-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  }
+
   function stop(event: Event) {
     event.stopPropagation();
   }
 
   const items = $derived(response?.items ?? []);
-  const selected = $derived(
-    selectedId ? detailEvent ?? items.find((event) => event.id === selectedId) ?? null : null,
-  );
+  const selected = $derived(selectedId ? detailEvent : null);
   const selectedFlagged = $derived(selected ? isEventFlagged(selected.id) : false);
   const registry = $derived<ProtocolRegistryEntry[]>(catalog?.protocol_registry ?? []);
   const total = $derived(response?.total ?? 0);
@@ -446,6 +486,9 @@
                         <td class="num">{formatQualityRatio(row.precision)}</td>
                         <td class="num">{formatQualityRatio(row.recall)}</td>
                       </tr>
+                      {#if row.note}
+                        <tr><td colspan="7" class="small muted">{row.note}</td></tr>
+                      {/if}
                     {/each}
                   </tbody>
                 </table>
@@ -471,6 +514,9 @@
                         <td class="num">{formatQualityRatio(row.precision)}</td>
                         <td class="num">{formatQualityRatio(row.recall)}</td>
                       </tr>
+                      {#if row.note}
+                        <tr><td colspan="7" class="small muted">{row.note}</td></tr>
+                      {/if}
                     {/each}
                   </tbody>
                 </table>
@@ -525,7 +571,10 @@
       <h3 id="local-feedback-title">Local false-positive feedback</h3>
       <div class="sub">Stored only in this browser's localStorage — never uploaded or sent to the server. Feedback is not ground truth unless you review and confirm it.</div>
     </div>
-    <span class="badge {pendingFeedback > 0 ? 'warn' : 'plain'}">{pendingFeedback} pending review · {feedbackItems.length} total</span>
+    <div class="row wrap">
+      <span class="badge {pendingFeedback > 0 ? 'warn' : 'plain'}">{pendingFeedback} pending review · {feedbackItems.length} total</span>
+      <button class="btn small" type="button" onclick={exportFeedback} disabled={feedbackItems.length === 0}><Download size={12} /> Export JSON</button>
+    </div>
   </div>
   <div class="panel-body stack">
     {#if feedbackItems.length === 0}
@@ -596,6 +645,9 @@
       <option value="false">Not enforced</option>
     </select>
     <input class="input small" style="width: 120px" placeholder="Min conf. 0–1" bind:value={filters.min_confidence} aria-label="Minimum confidence" />
+    <input class="input small" style="width: 120px" placeholder="Max conf. 0–1" bind:value={filters.max_confidence} aria-label="Maximum confidence" />
+    <input class="input small" style="width: 190px" type="datetime-local" bind:value={filters.since_ms} aria-label="Since (local time)" title="Only detections at or after this time" />
+    <input class="input small" style="width: 190px" type="datetime-local" bind:value={filters.until_ms} aria-label="Until (local time)" title="Only detections at or before this time" />
     <button class="btn primary small" type="submit"><Filter size={13} /> Apply</button>
     <button class="btn ghost small" type="button" onclick={reset}>Reset</button>
   </form>
@@ -612,7 +664,7 @@
           <tr><td colspan="9" class="empty-row">
             <EmptyState
               title={total === 0 ? 'No detections yet' : 'No detections match these filters'}
-              message={total === 0 ? 'Detections appear when the classifier scores a flow or a rule logs a decision. The Demo Lab is the fastest way to see this populate.' : 'Clear a filter or widen the confidence threshold.'}
+              message={total === 0 ? (session.demoEnabled ? 'Detections appear when the classifier scores a flow or a rule logs a decision. The Demo Lab is the fastest way to see this populate.' : 'Detections appear when the classifier scores a flow or a rule logs a decision. Inspect a capture in PCAP Lab or wait for captured traffic.') : 'Clear a filter or widen the confidence threshold.'}
             />
           </td></tr>
         {:else}
@@ -779,8 +831,10 @@
       </ul>
     {:else if detailLoading && !detailError}
       <div class="stack"><div class="skeleton" style="height: 34px"></div><div class="skeleton" style="height: 140px"></div></div>
+    {:else if detailError}
+      <div class="notice danger" role="alert">Could not load event detail: {detailError} <button class="btn small" type="button" onclick={() => (detailNonce += 1)}>Retry</button></div>
     {:else}
-      <div class="notice info">{detailError ?? 'This event is no longer in the bounded recent buffer.'} <a href="#/detections" onclick={closeEvent}>Return to the inbox</a>.</div>
+      <div class="notice info">This event is no longer in the bounded recent buffer. <a href="#/detections" onclick={closeEvent}>Return to the inbox</a>.</div>
     {/if}
   </Drawer>
 {/if}

@@ -152,6 +152,27 @@
 
   const stateMeta = $derived(readiness ? readinessStateMeta(readiness.state) : null);
   const visibilityView = $derived(visibilityResultView(visibilityResult));
+  const readyHeading = $derived.by(() => {
+    switch (readiness?.state) {
+      case 'enforcing':
+        return 'Axion is enforcing policy.';
+      case 'inline_dry_run':
+        return 'Axion is evaluating policy in dry-run.';
+      case 'degraded':
+        return 'Configuration saved — visibility degraded.';
+      case 'api_only':
+        return 'Axion is running API-only (no traffic inspected).';
+      case 'monitoring':
+        return 'Axion is monitoring.';
+      default:
+        return readiness?.ready ? 'Axion is monitoring.' : 'Configuration saved — checking readiness';
+    }
+  });
+
+  async function retrySignIn() {
+    if (!appliedToken) return;
+    loginAfterSetup = await session.login(appliedToken);
+  }
   const restartReasons = $derived.by(() => {
     if (result?.restart_required?.length) return result.restart_required;
     return restartPendingReasons(readiness);
@@ -467,7 +488,7 @@
           <div class="success-mark"><CheckCircle2 size={32} /></div>
           <div>
             <span class="eyebrow">Setup applied</span>
-            <h2>{readiness?.ready ? 'Axion is monitoring.' : 'Configuration saved — checking readiness'}</h2>
+            <h2>{readyHeading}</h2>
             <p class="muted">
               This status card is driven by <span class="code-inline">GET /api/v1/readiness</span>. A running API or saved config alone does not prove packets are reaching the engine.
             </p>
@@ -491,6 +512,7 @@
         {#if tokenEnabled && loginAfterSetup === false}
           <div class="notice warn">
             Setup is complete, but the console could not sign you in automatically. Use the management token you saved.
+            <button class="btn small" type="button" onclick={() => void retrySignIn()} disabled={!appliedToken}>Sign in with this token</button>
           </div>
         {:else if appliedTokenEnabled && loginAfterSetup}
           <div class="notice info">
@@ -895,7 +917,7 @@
             </label>
           {:else if step === 2}
             <div class="choice-grid">
-              <button class="choice {mode === 'monitor' ? 'selected' : ''}" type="button" onclick={() => (mode = 'monitor')}>
+              <button class="choice {mode === 'monitor' ? 'selected' : ''}" type="button" aria-pressed={mode === 'monitor'} onclick={() => (mode = 'monitor')}>
                 <span class="choice-icon"><ShieldCheck size={18} /></span>
                 <strong>Passive monitor</strong>
                 <span class="muted small">Observe and classify traffic. Never blocks packets.</span>
@@ -903,6 +925,7 @@
               <button
                 class="choice {mode === 'enforce' ? 'selected' : ''}"
                 type="button"
+                aria-pressed={mode === 'enforce'}
                 disabled={!!enforceBlocked}
                 onclick={() => (mode = 'enforce')}
               >
@@ -995,7 +1018,7 @@
                     <p class="muted small">Generate client configs and inspect decrypted tunnel traffic.</p>
                   </div>
                   <label class="switch">
-                    <input type="checkbox" bind:checked={wireguardEnabled} />
+                    <input type="checkbox" bind:checked={wireguardEnabled} aria-label="Enable WireGuard ingress" />
                     <span></span>
                   </label>
                 </div>
@@ -1023,7 +1046,7 @@
                     <p class="muted small">Optional read-only DNS analytics and DNS-to-flow correlation.</p>
                   </div>
                   <label class="switch">
-                    <input type="checkbox" bind:checked={piholeEnabled} />
+                    <input type="checkbox" bind:checked={piholeEnabled} aria-label="Enable Pi-hole DNS visibility" />
                     <span></span>
                   </label>
                 </div>
@@ -1292,8 +1315,8 @@
   .extra-head { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 10px; }
   .extra-head h3 { margin: 0 0 3px; font-size: 15px; }
   .extra-head > div { flex: 1; }
-  .switch { position: relative; width: 38px; height: 22px; flex: 0 0 38px; }
-  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch { position: relative; width: 44px; height: 26px; flex: 0 0 44px; }
+  .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
   .switch span {
     position: absolute;
     inset: 0;
@@ -1301,20 +1324,22 @@
     background: var(--line);
     cursor: pointer;
     transition: background 140ms ease;
+    pointer-events: none;
   }
   .switch span::after {
     content: '';
     position: absolute;
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
     border-radius: 50%;
     background: var(--panel);
-    top: 3px;
-    left: 3px;
+    top: 4px;
+    left: 4px;
     transition: transform 140ms ease;
   }
   .switch input:checked + span { background: var(--accent); }
-  .switch input:checked + span::after { transform: translateX(16px); }
+  .switch input:checked + span::after { transform: translateX(18px); }
+  .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
   .review-list {
     display: flex;
     flex-direction: column;

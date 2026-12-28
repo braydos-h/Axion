@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Download, Filter, RefreshCw, Search, X } from '@lucide/svelte';
-  import { apiFetch } from '../lib/session.svelte';
+  import { apiFetch, session } from '../lib/session.svelte';
   import { status } from '../lib/status.svelte';
   import { router } from '../lib/router.svelte';
   import { downloadFile } from '../lib/api';
@@ -20,15 +20,34 @@
     titleCase,
   } from '../lib/format';
 
+  function msToLocalInput(ms: string | undefined): string {
+    if (!ms) return '';
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value <= 0) return '';
+    const date = new Date(value);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function localInputToMs(value: string): string {
+    if (!value) return '';
+    const ms = new Date(value).getTime();
+    return Number.isFinite(ms) ? String(ms) : '';
+  }
+
   function fromQuery(query: Record<string, string>) {
     return {
       q: query.q ?? '',
       protocol: query.protocol ?? '',
       action: query.action ?? '',
       category: query.category ?? '',
+      blocked: query.blocked ?? '',
       ip: query.ip ?? '',
       port: query.port ?? '',
       min_confidence: query.min_confidence ?? '',
+      max_confidence: query.max_confidence ?? '',
+      since_ms: msToLocalInput(query.since_ms),
+      until_ms: msToLocalInput(query.until_ms),
       sort: query.sort ?? 'last_seen',
       order: query.order ?? 'desc',
     };
@@ -41,10 +60,11 @@
   let error = $state<string | null>(null);
   let flowParam = $derived(router.route.query.flow ? Number(router.route.query.flow) : null);
   let lastQueryKey = '';
+  let loadGeneration = 0;
 
   function buildParams(query: Record<string, string>): URLSearchParams {
     const params = new URLSearchParams();
-    for (const key of ['q', 'protocol', 'action', 'category', 'ip', 'port', 'min_confidence', 'sort', 'order']) {
+    for (const key of ['q', 'protocol', 'action', 'category', 'blocked', 'ip', 'port', 'min_confidence', 'max_confidence', 'since_ms', 'until_ms', 'sort', 'order']) {
       const value = query[key];
       if (value) params.set(key, value);
     }
@@ -55,17 +75,23 @@
 
   async function load(silent = false) {
     const query = router.route.query;
+    const generation = ++loadGeneration;
     if (!silent) loading = true;
     else refreshing = true;
     try {
       const params = buildParams(query);
-      response = await apiFetch<ListResponse<Flow>>(`/api/v1/flows?${params.toString()}`);
+      const next = await apiFetch<ListResponse<Flow>>(`/api/v1/flows?${params.toString()}`);
+      if (generation !== loadGeneration) return;
+      response = next;
       error = null;
     } catch (err) {
+      if (generation !== loadGeneration) return;
       error = err instanceof Error ? err.message : 'Unable to load flows';
     } finally {
-      loading = false;
-      refreshing = false;
+      if (generation === loadGeneration) {
+        loading = false;
+        refreshing = false;
+      }
     }
   }
 
@@ -94,7 +120,13 @@
 
   function applyFilters(overrides: Record<string, string | number | undefined> = {}) {
     const query: Record<string, string> = {};
-    const source = { ...filters, ...overrides };
+    const source: Record<string, string | number | undefined> = { ...filters, ...overrides };
+    if (typeof source.since_ms === 'string' && source.since_ms) {
+      source.since_ms = localInputToMs(source.since_ms);
+    }
+    if (typeof source.until_ms === 'string' && source.until_ms) {
+      source.until_ms = localInputToMs(source.until_ms);
+    }
     for (const [key, value] of Object.entries(source)) {
       if (value !== '' && value !== undefined && value !== null && value !== 'last_seen') {
         query[key] = String(value);
@@ -176,7 +208,7 @@
 </div>
 
 {#if error}
-  <div class="notice danger" style="margin-bottom: 14px"><span class="grow">{error}</span><button class="btn small" onclick={() => void load()}>Retry</button></div>
+  <div class="notice danger" role="alert" style="margin-bottom: 14px"><span class="grow">{error}</span><button class="btn small" onclick={() => void load()}>Retry</button></div>
 {/if}
 
 <section class="panel">
@@ -200,9 +232,17 @@
       {#each categoryFacet as category}<option value={category}>{titleCase(category)}</option>{/each}
       {#if filters.category && !categoryFacet.includes(filters.category)}<option value={filters.category}>{filters.category}</option>{/if}
     </select>
+    <select class="select small" bind:value={filters.blocked} aria-label="Blocked state" onchange={() => applyFilters()}>
+      <option value="">Any outcome</option>
+      <option value="true">Enforced drop</option>
+      <option value="false">Not enforced</option>
+    </select>
     <input class="input small" style="width: 140px" placeholder="IP or CIDR" bind:value={filters.ip} aria-label="IP or CIDR" />
     <input class="input small" style="width: 82px" placeholder="Port" bind:value={filters.port} aria-label="Port" inputmode="numeric" />
     <input class="input small" style="width: 118px" placeholder="Min conf. 0–1" bind:value={filters.min_confidence} aria-label="Minimum confidence" />
+    <input class="input small" style="width: 118px" placeholder="Max conf. 0–1" bind:value={filters.max_confidence} aria-label="Maximum confidence" />
+    <input class="input small" style="width: 190px" type="datetime-local" bind:value={filters.since_ms} aria-label="Since (local time)" title="Only flows last seen at or after this time" />
+    <input class="input small" style="width: 190px" type="datetime-local" bind:value={filters.until_ms} aria-label="Until (local time)" title="Only flows last seen at or before this time" />
     <select class="select small" bind:value={filters.sort} aria-label="Sort by" onchange={() => applyFilters()}>
       <option value="last_seen">Last seen</option>
       <option value="started">Started</option>
@@ -237,7 +277,7 @@
           <tr><td colspan="11" class="empty-row">
             <EmptyState
               title={total === 0 && !Object.values(router.route.query).length ? 'No flows yet' : 'No flows match these filters'}
-              message={total === 0 && !Object.values(router.route.query).length ? 'Start passive capture or replay a fixture in the Demo Lab. Flows appear here as packets are processed.' : 'Try a broader query or reset the filters.'}
+              message={total === 0 && !Object.values(router.route.query).length ? (session.demoEnabled ? 'Start passive capture or replay a fixture in the Demo Lab. Flows appear here as packets are processed.' : 'Start passive capture or inspect a capture with PCAP Lab. Flows appear here as packets are processed.') : 'Try a broader query or reset the filters.'}
             />
           </td></tr>
         {:else}

@@ -71,6 +71,75 @@ describe('detection quality summary parsing', () => {
     expect(socks?.counts.tp).toBe(95);
   });
 
+  it('parses the Axion two-VPS lab summary schema (hosts, baseline_comparison, regressions)', () => {
+    const raw = JSON.stringify({
+      run_id: 'run-1',
+      suite: 'full',
+      hosts: {
+        vps: {
+          status: 'completed',
+          case_count: 3724,
+          evaluations: {
+            binary_default_block: { tp: 400, fp: 1, tn: 3000, fn: 2 },
+            families: {
+              socks5: { total: 100, expected_protocol_present: 100, client_success: 100, origin_success: 95, unintended_block: 0, abstentions: 0 },
+              baseline_http: { total: 1500, expected_protocol_present: 1500, client_success: 1500, origin_success: 1500, unintended_block: 0, abstentions: 0 },
+            },
+          },
+        },
+        oracle: {
+          status: 'completed',
+          case_count: 3724,
+          evaluations: {
+            binary_default_block: { tp: 407, fp: 0, tn: 3314, fn: 0 },
+            families: {
+              socks5: { total: 100, expected_protocol_present: 100, client_success: 100, origin_success: 95, unintended_block: 0, abstentions: 0 },
+            },
+          },
+        },
+      },
+      baseline_comparison: {
+        confusion: {
+          baseline: { tp: 100, fp: 2, tn: 200, fn: 50 },
+          candidate: { tp: 150, fp: 1, tn: 250, fn: 10 },
+        },
+        families: {
+          socks5: {
+            baseline: { total: 20, expected_protocol_present: 10, client_success: 20, origin_success: 18, unintended_block: 0 },
+            candidate: { total: 20, expected_protocol_present: 20, client_success: 20, origin_success: 18, unintended_block: 0 },
+          },
+        },
+      },
+      regressions: [
+        { kind: 'expected_finding_missing', scenario: 'http_forward_absolute_get', family: 'http_proxy', reproduction: 'rerun smoke' },
+        { kind: 'unintended_auto_block', scenario: 'benign_origin_absolute_form', family: 'http_proxy_control', reproduction: 'rerun smoke' },
+      ],
+    });
+    const { summary, errors } = parseQualitySummary(raw);
+    expect(errors).toEqual([]);
+    expect(summary).not.toBeNull();
+    expect(summary?.source).toBe('lab');
+    expect(summary?.sourceLabel).toBe('Lab data');
+    expect(summary?.sourceRecognized).toBe(true);
+    expect(summary?.warnings.join(' ')).toContain('Axion two-VPS lab summary');
+    expect(summary?.warnings.join(' ')).toContain('inferred as lab');
+    expect(summary?.candidate.counts).toEqual({ tp: 150, fp: 1, tn: 250, fn: 10 });
+    expect(summary?.candidate.precision).toBeCloseTo(150 / 151);
+    expect(summary?.candidate.recall).toBeCloseTo(150 / 160);
+    expect(summary?.baseline.counts).toEqual({ tp: 100, fp: 2, tn: 200, fn: 50 });
+    expect(summary?.baseline.recall).toBeCloseTo(100 / 150);
+    const socks = summary?.candidateFamilies.find((row) => row.family === 'socks5');
+    expect(socks?.note).toContain('expected finding 200/200');
+    expect(socks?.note).toContain('origin ok 190');
+    expect(socks?.counts.tp).toBeNull();
+    expect(summary?.baselineFamilies).toHaveLength(1);
+    expect(summary?.baselineFamilies[0].note).toContain('expected finding 10/20');
+    expect(summary?.misses).toHaveLength(1);
+    expect(summary?.misses[0].label).toContain('http_forward_absolute_get');
+    expect(summary?.falseAlarms).toHaveLength(1);
+    expect(summary?.falseAlarms[0].label).toContain('benign_origin_absolute_form');
+  });
+
   it('preserves provided precision/recall/F1 and warns on unlabeled sources', () => {
     const { summary } = parseQualitySummary({
       candidate: { precision: 0.98, recall: 0.97, f1: 0.975 },

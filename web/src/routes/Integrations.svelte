@@ -191,6 +191,7 @@
       });
       password = '';
       clearPassword = false;
+      testResult = null;
       health = result.health;
       formInitialized = false;
       applyHealthForm(result.health);
@@ -471,15 +472,20 @@
             <button class="btn primary" type="submit" disabled={!canManage || saving}>
               {#if saving}<span class="spinner"></span>{:else}<Save size={14} />{/if} Save configuration
             </button>
-            <button class="btn" type="button" onclick={() => void testConnection()} disabled={!canManage || testing || !url.trim()}>
+            <button class="btn" type="button" onclick={() => void testConnection()} disabled={!canManage || testing || !url.trim() || formDirty} title={formDirty ? 'Save configuration before testing unsaved edits' : 'Test the saved Pi-hole connection'}>
               {#if testing}<span class="spinner"></span>{:else}<Plug size={14} />{/if} Test connection
             </button>
             <button class="btn" type="button" onclick={() => void refreshNow()} disabled={!canManage || refreshing || !health?.enabled}>
               {#if refreshing}<span class="spinner"></span>{:else}<RefreshCw size={14} />{/if} Sync now
             </button>
           </div>
-          {#if testResult}
-            <div class="notice {testResult.ok ? 'ok' : 'danger'} small">
+          {#if testResult && formDirty}
+            <div class="notice warn small" role="status">
+              <TriangleAlert size={14} />
+              <span>Settings changed since the last test. Save configuration, then test again.</span>
+            </div>
+          {:else if testResult}
+            <div class="notice {testResult.ok ? 'ok' : 'danger'} small" role={testResult.ok ? 'status' : 'alert'}>
               {#if testResult.ok}<CheckCircle2 size={14} />{:else}<TriangleAlert size={14} />{/if}
               <span>{testResult.message}{#if testResult.ok} · {testResult.latency_ms} ms · authenticated {testResult.authenticated ? 'yes' : 'no (passwordless)'}{/if}</span>
             </div>

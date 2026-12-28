@@ -51,6 +51,7 @@ class StatusStore {
         try {
           const data = JSON.parse((event as MessageEvent).data) as StatusData;
           this.apply(data);
+          this.connected = true;
         } catch {
           // ignore malformed frames; polling fallback will retry
         }
@@ -101,7 +102,8 @@ class StatusStore {
   apply(data: StatusData) {
     this.data = data;
     this.lastUpdate = Date.now();
-    this.connected = true;
+    // HTTP fallback polling updates freshness but must not masquerade as an
+    // open SSE stream; otherwise the poll timer would stop forever.
   }
 
   togglePause() {

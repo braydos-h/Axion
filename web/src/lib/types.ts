@@ -504,6 +504,7 @@ export interface Rule {
   priority: number;
   action: Action;
   log: boolean;
+  expires_ms?: number | null;
   match: MatchConfig;
   compiled?: boolean;
   hits?: number;
@@ -862,6 +863,26 @@ export interface ObservedScope {
   wireguard_tunnel: string | null;
 }
 
+export interface SmallVpsProfile {
+  memory_total_bytes: number;
+  memory_available_bytes: number;
+  memory_source: string;
+  configured_max_flows: number;
+  recommended_max_flows: number;
+  configured_max_reassembly_bytes: number;
+  recommended_max_reassembly_bytes: number;
+  configured_queue_capacity: number;
+  recommended_queue_capacity: number;
+  configured_event_capacity: number;
+  recommended_event_capacity: number;
+  configured_history_seconds: number;
+  recommended_history_seconds: number;
+  estimated_flow_working_set_bytes: number;
+  configured_worst_case_reassembly_bytes: number;
+  memory_budget_exceeded: boolean;
+  notes: string[];
+}
+
 export interface Readiness {
   version: string;
   ready: boolean;
@@ -897,6 +918,8 @@ export interface Readiness {
   flow_expirations: number;
   ambiguities: number;
   finalized_flows: number;
+  host_memory?: { total_bytes: number; available_bytes: number; source: string };
+  small_vps_profile?: SmallVpsProfile;
   observed_scope: ObservedScope;
   warnings: string[];
   checks: ReadinessCheck[];

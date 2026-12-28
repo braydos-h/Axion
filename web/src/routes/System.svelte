@@ -22,6 +22,7 @@
   import { formatBytes, formatDateTime, formatNumber, formatTime } from '../lib/format';
   import { isDegradedVisibility, readinessStateMeta } from '../lib/readiness';
   import { buildVpsProfile } from '../lib/vps';
+  import { detectConfigChanges } from '../lib/config';
 
   interface ConfigPayload {
     version: number;
@@ -84,6 +85,7 @@
   let validation = $state<{ valid: boolean; issues: ValidationIssue[] } | null>(null);
   let configBusy = $state<string | null>(null);
   let configError = $state<string | null>(null);
+  let confirmConfigApply = $state(false);
   let applyOutcome = $state<{ version: number; restart_required: string[]; backup: string | null } | null>(null);
   let backups = $state<BackupInfo[]>([]);
   let restoreTarget = $state<string | null>(null);
@@ -175,6 +177,19 @@
     }
   }
 
+  function onTabKey(event: KeyboardEvent, index: number) {
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (index + 1) % tabs.length;
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIndex = (index - 1 + tabs.length) % tabs.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = tabs.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const next = tabs[nextIndex].id;
+    switchTab(next);
+    document.getElementById(`system-tab-${next}`)?.focus();
+  }
+
   onMount(() => {
     switchTab(tab);
     void loadConfig();
@@ -210,8 +225,20 @@
     }
   }
 
+  const configRisk = $derived(detectConfigChanges(config?.raw ?? '', raw));
+
+  function requestApplyConfig() {
+    if (!config || !!configBusy) return;
+    if (!configRisk.changed) {
+      void applyConfig();
+      return;
+    }
+    confirmConfigApply = true;
+  }
+
   async function applyConfig() {
     if (!config) return;
+    confirmConfigApply = false;
     configBusy = 'apply';
     configError = null;
     try {
@@ -282,6 +309,7 @@
   }
 
   const canEditConfig = $derived(session.canManage && !!config?.writable);
+  const backendProfile = $derived(readiness?.small_vps_profile ?? null);
   const levelClass = (level: string) => level === 'ERROR' ? 'danger' : level === 'WARN' ? 'warn' : level === 'INFO' ? 'info' : '';
 
   const liveMetrics = $derived(status.data?.metrics ?? null);
@@ -361,11 +389,21 @@
 {/if}
 
 <div class="tabs" role="tablist" aria-label="System sections">
-  {#each tabs as item (item.id)}
-    <button role="tab" aria-selected={tab === item.id} class={tab === item.id ? 'active' : ''} onclick={() => switchTab(item.id)}>{item.label}</button>
+  {#each tabs as item, index (item.id)}
+    <button
+      id={`system-tab-${item.id}`}
+      role="tab"
+      aria-selected={tab === item.id}
+      aria-controls={`system-panel-${item.id}`}
+      tabindex={tab === item.id ? 0 : -1}
+      class={tab === item.id ? 'active' : ''}
+      onclick={() => switchTab(item.id)}
+      onkeydown={(event) => onTabKey(event, index)}
+    >{item.label}</button>
   {/each}
 </div>
 
+<div role="tabpanel" id={`system-panel-${tab}`} aria-labelledby={`system-tab-${tab}`} tabindex="0">
 {#if tab === 'config'}
   <div class="stack mt-16">
     {#if !session.canManage}
@@ -415,7 +453,7 @@
         <div class="row wrap">
           <button class="btn small" onclick={() => void validateConfig()} disabled={!config || !!configBusy}><CheckCircle2 size={13} /> Validate</button>
           <button class="btn small" onclick={() => void loadConfig()} disabled={!config || !!configBusy}><RotateCcw size={13} /> Reload from disk</button>
-          <button class="btn primary small" onclick={() => void applyConfig()} disabled={!canEditConfig || !!configBusy}>
+          <button class="btn primary small" onclick={requestApplyConfig} disabled={!canEditConfig || !!configBusy}>
             {#if configBusy === 'apply'}<span class="spinner"></span>{:else}<Save size={13} />{/if} Apply configuration
           </button>
         </div>
@@ -533,7 +571,7 @@
     <div class="panel-head wrap-head">
       <div>
         <h3 id="vps-profile-title">Small-VPS profile &amp; memory pressure</h3>
-        <div class="sub">Derived from readiness and live runtime metrics: RSS, flow table use, bounded buffer budgets, drops, expirations and saturation counters.</div>
+        <div class="sub">Derived from host memory (<span class="mono">/proc/meminfo</span>) and live runtime metrics: recommended limits from available memory, RSS, flow table use, bounded buffer budgets, drops, expirations and saturation counters.</div>
       </div>
       <div class="row wrap">
         {#if readinessMeta}<span class="badge {readinessMeta.tone}">{readinessMeta.label}</span>{/if}
@@ -563,7 +601,12 @@
         <div class="card">
           <div class="kpi-label"><MemoryStick size={13} /> Current RSS</div>
           <div class="kpi-value" style="font-size: 20px">{formatBytes(liveMetrics?.memory_bytes)}</div>
-          <div class="kpi-sub">{vpsProfile.memoryLabel} · {formatNumber(status.data?.active_flows ?? liveMetrics?.active_flows)} active flow(s)</div>
+          <div class="kpi-sub">
+            {vpsProfile.memoryLabel} · {formatNumber(status.data?.active_flows ?? liveMetrics?.active_flows)} active flow(s)
+            {#if backendProfile}
+              · host {formatBytes(backendProfile.memory_available_bytes)} available / {formatBytes(backendProfile.memory_total_bytes)} total
+            {/if}
+          </div>
         </div>
         <div class="card">
           <div class="kpi-label"><Activity size={13} /> Flow table use</div>
@@ -595,16 +638,21 @@
         <div class="card">
           <div class="kpi-label">Bounded limits &amp; budget note</div>
           <dl class="kv mt-8">
-            <dt>max_flows</dt><dd class="mono">{configGeneral?.max_flows ?? '—'}</dd>
-            <dt>max_reassembly_bytes</dt><dd class="mono">{configGeneral?.max_reassembly_bytes !== undefined ? formatBytes(configGeneral.max_reassembly_bytes) : '—'}</dd>
-            <dt>queue_capacity</dt><dd class="mono">{configCapture?.queue_capacity ?? '—'}</dd>
-            <dt>event_capacity</dt><dd class="mono">{configGeneral?.event_capacity ?? '—'}</dd>
+            <dt>max_flows</dt><dd class="mono">{configGeneral?.max_flows ?? '—'}{#if backendProfile} <span class="muted">(rec. {formatNumber(backendProfile.recommended_max_flows)})</span>{/if}</dd>
+            <dt>max_reassembly_bytes</dt><dd class="mono">{configGeneral?.max_reassembly_bytes !== undefined ? formatBytes(configGeneral.max_reassembly_bytes) : '—'}{#if backendProfile} <span class="muted">(rec. {formatBytes(backendProfile.recommended_max_reassembly_bytes)})</span>{/if}</dd>
+            <dt>queue_capacity</dt><dd class="mono">{configCapture?.queue_capacity ?? '—'}{#if backendProfile} <span class="muted">(rec. {formatNumber(backendProfile.recommended_queue_capacity)})</span>{/if}</dd>
+            <dt>event_capacity</dt><dd class="mono">{configGeneral?.event_capacity ?? '—'}{#if backendProfile} <span class="muted">(rec. {formatNumber(backendProfile.recommended_event_capacity)})</span>{/if}</dd>
             <dt>fragment budget</dt><dd class="mono">{configGeneral?.max_fragment_sets ?? '—'} sets · {configGeneral?.max_fragment_bytes !== undefined ? formatBytes(configGeneral.max_fragment_bytes) : '—'}</dd>
-            <dt>rate history</dt><dd class="mono">{configTelemetry?.history_seconds ?? '—'} s</dd>
+            <dt>rate history</dt><dd class="mono">{configTelemetry?.history_seconds ?? '—'} s{#if backendProfile} <span class="muted">(rec. {backendProfile.recommended_history_seconds} s)</span>{/if}</dd>
           </dl>
         </div>
       </div>
       <div class="stack tight">
+        {#if backendProfile}
+          {#each backendProfile.notes as note}
+            <div class="notice {backendProfile.memory_budget_exceeded ? 'warn' : 'info'} small"><span>{note}</span></div>
+          {/each}
+        {/if}
         {#each vpsProfile.notes as note}
           <div class="notice small"><span>{note}</span></div>
         {/each}
@@ -650,6 +698,44 @@
       </div>
     </section>
   </div>
+{/if}
+</div>
+
+{#if confirmConfigApply && config}
+  <Modal title="Apply raw configuration?" onclose={() => (confirmConfigApply = false)}>
+    <div class="stack">
+      {#if configRisk.warnings.length > 0}
+        <div class="notice warn" role="alert">
+          <TriangleAlert size={15} />
+          <div class="grow">
+            <strong>Review data-path impact.</strong>
+            <ul class="stack tight mt-8">
+              {#each configRisk.warnings as warning}<li>{warning}</li>{/each}
+            </ul>
+          </div>
+        </div>
+      {:else}
+        <p>Apply the edited TOML configuration?</p>
+      {/if}
+      {#if configRisk.sections.length > 0}
+        <p class="small muted">Changed sections: <span class="mono">{configRisk.sections.join(', ')}</span></p>
+      {/if}
+      {#if configRisk.armsEnforcement}
+        <div class="notice danger" role="alert">
+          <TriangleAlert size={15} />
+          <span>For controlled arming with impact preview, timed rollback and emergency disarm, use <a href="#/capture">Capture &amp; Enforcement</a> instead of raw configuration.</span>
+        </div>
+      {/if}
+      <p class="small muted">A backup is written before applying. Changes to capture, firewall/queue, API, WireGuard or limits are reported as restart-required; mode and policy changes hot-apply.</p>
+      <div class="row between">
+        <button class="btn" onclick={() => (confirmConfigApply = false)} disabled={!!configBusy}>Cancel</button>
+        <button class={configRisk.armsEnforcement ? 'btn danger' : 'btn primary'} onclick={() => void applyConfig()} disabled={!!configBusy}>
+          {#if configBusy === 'apply'}<span class="spinner"></span>{/if}
+          {configRisk.armsEnforcement ? 'Confirm and arm enforcement' : 'Confirm and apply'}
+        </button>
+      </div>
+    </div>
+  </Modal>
 {/if}
 
 {#if restoreTarget}

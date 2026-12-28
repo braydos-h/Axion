@@ -30,6 +30,8 @@ export interface QualityFamilyRow {
   precision: number | null;
   recall: number | null;
   f1: number | null;
+  /** Human-readable detail for schemas whose family rows are not confusion matrices (e.g. Axion lab). */
+  note: string | null;
 }
 
 export interface QualitySummary {
@@ -276,6 +278,7 @@ function parseFamilies(obj: unknown): QualityFamilyRow[] {
       precision: metrics.precision,
       recall: metrics.recall,
       f1: metrics.f1,
+      note: null,
     };
   });
 }
@@ -339,6 +342,84 @@ function getSide(root: JsonObject, name: 'baseline' | 'candidate'): JsonObject |
   return undefined;
 }
 
+interface LabFamilyStats {
+  total: number;
+  expected_protocol_present: number;
+  client_success: number;
+  origin_success: number;
+  unintended_block: number;
+}
+
+function labHostEntries(root: JsonObject): [string, JsonObject][] {
+  const hosts = root.hosts;
+  if (!isObject(hosts)) return [];
+  return Object.entries(hosts).filter(
+    (entry): entry is [string, JsonObject] => isObject(entry[1]) && isObject(entry[1].evaluations),
+  );
+}
+
+function isLabSummary(root: JsonObject): boolean {
+  const hosts = labHostEntries(root);
+  if (hosts.length === 0) return false;
+  return hosts.every(([, host]) => {
+    const ev = host.evaluations as JsonObject;
+    return isObject(ev.binary_default_block) || isObject(ev.families);
+  });
+}
+
+function sumLabFamilyStats(hosts: [string, JsonObject][]): Record<string, LabFamilyStats> {
+  const out: Record<string, LabFamilyStats> = {};
+  for (const [, host] of hosts) {
+    const ev = host.evaluations as JsonObject;
+    const families = ev.families;
+    if (!isObject(families)) continue;
+    for (const [family, raw] of Object.entries(families)) {
+      if (!isObject(raw)) continue;
+      const row = out[family] ?? {
+        total: 0,
+        expected_protocol_present: 0,
+        client_success: 0,
+        origin_success: 0,
+        unintended_block: 0,
+      };
+      for (const key of Object.keys(row) as (keyof LabFamilyStats)[]) {
+        row[key] += asNumber(raw[key]) ?? 0;
+      }
+      out[family] = row;
+    }
+  }
+  return out;
+}
+
+function labFamilyRow(family: string, stats: LabFamilyStats): QualityFamilyRow {
+  return {
+    family,
+    counts: { tp: null, fp: null, tn: null, fn: null },
+    precision: null,
+    recall: null,
+    f1: null,
+    note: `expected finding ${stats.expected_protocol_present}/${stats.total} · client ok ${stats.client_success} · origin ok ${stats.origin_success} · unintended blocks ${stats.unintended_block}`,
+  };
+}
+
+function sumLabHostMatrix(hosts: [string, JsonObject][]): QualityCounts {
+  const out = { tp: 0, fp: 0, tn: 0, fn: 0 };
+  for (const [, host] of hosts) {
+    const ev = host.evaluations as JsonObject;
+    const matrix = ev.binary_default_block;
+    if (!isObject(matrix)) continue;
+    out.tp += asNumber(matrix.tp) ?? 0;
+    out.fp += asNumber(matrix.fp) ?? 0;
+    out.tn += asNumber(matrix.tn) ?? 0;
+    out.fn += asNumber(matrix.fn) ?? 0;
+  }
+  return out;
+}
+
+function labMetricsFromCounts(counts: QualityCounts, flows: number | null): QualityMetrics {
+  return parseMetrics({ confusion_matrix: counts, flows });
+}
+
 export function formatQualityRatio(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return 'insufficient data';
   return `${(Math.max(0, Math.min(1, value)) * 100).toFixed(1)}%`;
@@ -364,17 +445,114 @@ export function parseQualitySummary(input: string | unknown): { summary: Quality
   if (!isObject(root)) {
     return { summary: null, errors: ['Evaluation summary must be a JSON object.'] };
   }
+  const labSchema = isLabSummary(root);
   const baselineObj = getSide(root, 'baseline');
   const candidateObj = getSide(root, 'candidate');
-  if (!baselineObj && !candidateObj) {
+  if (!labSchema && !baselineObj && !candidateObj) {
     return {
       summary: null,
       errors: ['No baseline or candidate metrics were found in the summary JSON.'],
     };
   }
+
+  const warnings: string[] = [];
+  if (labSchema) {
+    const hosts = labHostEntries(root);
+    const rawSource = findSource(root) ?? 'lab';
+    const source = normalizeSource(rawSource);
+    if (source.warning) warnings.push(source.warning);
+    if (findSource(root) === null) {
+      warnings.push('Source label inferred as lab from the Axion two-VPS summary schema.');
+    }
+    warnings.push(
+      `Parsed Axion two-VPS lab summary: aggregated ${hosts.length} host(s) of real controlled lab sessions; bounded sample, not Internet-wide accuracy.`,
+    );
+    const exactCases = hosts.reduce((sum, [, host]) => sum + (asNumber(host.case_count) ?? 0), 0);
+    const hostFamilies = sumLabFamilyStats(hosts);
+    const candidateFamilies = Object.entries(hostFamilies)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([family, stats]) => labFamilyRow(family, stats));
+
+    let candidateCounts = sumLabHostMatrix(hosts);
+    let baselineCounts: QualityCounts | null = null;
+    let baselineFamilyRows: QualityFamilyRow[] = [];
+    const comparison = root.baseline_comparison;
+    if (isObject(comparison)) {
+      if (isObject(comparison.confusion)) {
+        const confusion = comparison.confusion;
+        if (isObject(confusion.baseline)) {
+          baselineCounts = parseCounts([{ confusion_matrix: confusion.baseline }]);
+        }
+        if (isObject(confusion.candidate)) {
+          candidateCounts = parseCounts([{ confusion_matrix: confusion.candidate }]);
+        }
+      }
+      if (isObject(comparison.families)) {
+        const rows: QualityFamilyRow[] = [];
+        for (const [family, raw] of Object.entries(comparison.families)) {
+          if (!isObject(raw) || !isObject(raw.baseline)) continue;
+          const base = raw.baseline;
+          rows.push(
+            labFamilyRow(family, {
+              total: asNumber(base.total) ?? 0,
+              expected_protocol_present: asNumber(base.expected_protocol_present) ?? 0,
+              client_success: asNumber(base.client_success) ?? 0,
+              origin_success: asNumber(base.origin_success) ?? 0,
+              unintended_block: asNumber(base.unintended_block) ?? 0,
+            }),
+          );
+        }
+        baselineFamilyRows = rows.sort((a, b) => a.family.localeCompare(b.family));
+      }
+    }
+    if (!baselineCounts) warnings.push('No baseline metrics were present in the summary.');
+    const regressions = Array.isArray(root.regressions) ? root.regressions : [];
+    const falseAlarmKinds = new Set(['unintended_auto_block', 'false_positive', 'false_alarm']);
+    const regressionsAsItems = regressions.map((item) => {
+      if (!isObject(item)) return item;
+      return {
+        ...item,
+        reason: item.reason ?? item.reproduction ?? item.kind,
+        note: item.kind ? String(item.kind).replaceAll('_', ' ') : item.note,
+      };
+    });
+    const misses = normalizeQualityItems(
+      regressionsAsItems.filter((item) => {
+        if (!isObject(item)) return true;
+        const kind = typeof item.kind === 'string' ? item.kind : '';
+        return !falseAlarmKinds.has(kind);
+      }),
+    );
+    const falseAlarms = normalizeQualityItems(
+      regressionsAsItems.filter((item) => {
+        if (!isObject(item)) return false;
+        const kind = typeof item.kind === 'string' ? item.kind : '';
+        return falseAlarmKinds.has(kind);
+      }),
+    );
+    return {
+      errors: [],
+      summary: {
+        source: source.source,
+        sourceRaw: rawSource,
+        sourceLabel: source.sourceLabel,
+        sourceBadge: source.sourceBadge,
+        sourceRecognized: source.sourceRecognized,
+        warnings,
+        baseline: baselineCounts
+          ? labMetricsFromCounts(baselineCounts, null)
+          : parseMetrics(undefined),
+        candidate: labMetricsFromCounts(candidateCounts, exactCases > 0 ? exactCases : null),
+        baselineFamilies: baselineFamilyRows,
+        candidateFamilies,
+        misses,
+        falseAlarms,
+      },
+    };
+  }
+
   const rawSource = findSource(root);
   const source = normalizeSource(rawSource);
-  const warnings: string[] = [];
   if (source.warning) warnings.push(source.warning);
   if (!baselineObj) warnings.push('No baseline metrics were present in the summary.');
   if (!candidateObj) warnings.push('No candidate metrics were present in the summary.');

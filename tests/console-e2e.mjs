@@ -14,7 +14,12 @@
  *   AXION_E2E_BROWSER   optional path to a Chromium/Chrome executable
  */
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const require = createRequire(new URL('../web/package.json', import.meta.url));
 const { chromium } = require('@playwright/test');
@@ -37,6 +42,12 @@ function ok(condition, message) {
   if (!condition) throw new Error(message);
   passed += 1;
   console.log(`  ok ${passed} - ${message}`);
+}
+
+function navLink(page, name) {
+  return page
+    .getByRole('complementary', { name: 'Primary navigation' })
+    .getByRole('link', { name, exact: true });
 }
 
 async function waitText(page, text, timeout = 10_000) {
@@ -186,9 +197,26 @@ async function phaseSetup(browser) {
   await waitText(page, 'Overview');
   await waitText(page, 'Axion v2.0.0');
   ok(await page.getByText('Visibility check').first().isVisible(), 'overview exposes the visibility check');
-  await page.getByRole('link', { name: 'Flows', exact: true }).click();
+  await navLink(page, 'Flows').click();
   await waitText(page, 'No flows yet');
   ok(await page.getByText('Start passive capture or replay a fixture').isVisible(), 'empty state explains how flows appear');
+
+  // Raw TOML apply must confirm and explicitly warn before arming enforcement.
+  await navLink(page, 'System').click();
+  await waitText(page, 'Configuration file');
+  const toml = page.locator('textarea[aria-label="TOML configuration"]');
+  const rawBefore = await toml.inputValue();
+  await toml.fill(rawBefore.replace('mode = "monitor"', 'mode = "enforce"'));
+  await page.getByRole('button', { name: /Apply configuration/ }).click();
+  const applyDialog = page.getByRole('dialog', { name: 'Apply raw configuration?' });
+  await applyDialog.waitFor({ state: 'visible' });
+  await waitText(page, 'Inline enforcement is configured active');
+  ok((await applyDialog.innerText()).includes('Confirm and arm enforcement'), 'raw config arming uses a danger confirm button');
+  await applyDialog.getByRole('button', { name: 'Cancel' }).click();
+  await applyDialog.waitFor({ state: 'hidden' });
+  ok(await toml.isVisible(), 'cancelling raw config apply leaves the page intact');
+  await navLink(page, 'Flows').click();
+  await waitText(page, 'No flows yet');
 
   // Route failure and recovery on a live page.
   await page.route('**/api/v1/flows*', (route) =>
@@ -206,10 +234,12 @@ async function phaseSetup(browser) {
   await page.keyboard.press('Control+k');
   const palette = page.getByRole('dialog', { name: 'Command palette' });
   await palette.waitFor({ state: 'visible' });
-  ok(
-    await page.getByRole('combobox', { name: 'Command palette search' }).evaluate((el) => el === document.activeElement),
-    'Ctrl+K focuses the palette search',
-  );
+  const paletteSearch = page.getByRole('combobox', { name: 'Command palette search' });
+  ok(await paletteSearch.evaluate((el) => el === document.activeElement), 'Ctrl+K focuses the palette search');
+  await page.keyboard.press('Tab');
+  ok(await palette.evaluate((el) => el.contains(document.activeElement)), 'Tab stays trapped inside the command palette');
+  await page.keyboard.press('Shift+Tab');
+  ok(await paletteSearch.evaluate((el) => el === document.activeElement), 'Shift+Tab returns to the palette search');
   await page.keyboard.type('policies');
   await page.keyboard.press('Enter');
   await palette.waitFor({ state: 'hidden' });
@@ -233,7 +263,7 @@ async function phaseSetup(browser) {
   await loginPage.locator('#login-token').fill(token);
   await loginPage.getByRole('button', { name: /Unlock console/ }).click();
   await waitText(loginPage, 'Overview', 15_000);
-  ok(loginPage.url().includes('#/overview') || (await loginPage.getByRole('link', { name: 'Flows', exact: true }).isVisible()), 'correct token unlocks the console');
+  ok(loginPage.url().includes('#/overview') || (await navLink(loginPage, 'Flows').isVisible()), 'correct token unlocks the console');
   await assertNoPageErrors(loginErrors, 'sign-in context');
   await loginContext.close();
 }
@@ -249,12 +279,15 @@ async function phaseInspect(browser) {
   await waitText(page, 'Overview');
   await waitText(page, 'Visibility check');
   await waitText(page, 'Axion v2.0.0');
+  await waitText(page, 'Am I seeing traffic?');
+  await waitText(page, 'What was detected?');
+  await waitText(page, 'What would happen if I enabled blocking?');
 
-  // Contrast in dark mode on the real console shell.
-  await assertContrast(page, ['h2', '.nav-item.active', '.btn.primary'], 'console dark');
+  // Contrast in dark mode on the real console shell, including muted/footer/badge text.
+  await assertContrast(page, ['h2', '.nav-item.active', '.btn.primary', '.sidebar-footer', '.badge'], 'console dark');
 
   // Flows list from a real capture fixture.
-  await page.getByRole('link', { name: 'Flows', exact: true }).click();
+  await navLink(page, 'Flows').click();
   await waitText(page, 'Flows');
   const firstRow = page.locator('[role="link"][aria-label^="Open flow"]').first();
   await firstRow.waitFor({ state: 'visible' });
@@ -285,11 +318,13 @@ async function phaseInspect(browser) {
   const drawer = page.getByRole('dialog', { name: /Flow #/ });
   await drawer.waitFor({ state: 'visible' });
   await waitText(page, 'Structured findings');
+  await waitText(page, 'Handshake stage timeline');
   await waitText(page, 'Decision trace');
   await waitText(page, 'What this does not prove');
   const drawerText = await drawer.innerText();
   ok(/Why (allowed|blocked)\?/.test(drawerText), 'decision trace asks "Why allowed?" or "Why blocked?"');
   ok(drawerText.toLowerCase().includes('socks5'), 'decision trace shows the matched SOCKS5 finding');
+  ok(drawerText.toLowerCase().includes('strongest evidence'), 'decision trace marks the strongest evidence');
   ok(await drawer.evaluate((el) => el.contains(document.activeElement)), 'opening the drawer moves focus into the dialog');
   await page.keyboard.press('Tab');
   ok(await drawer.evaluate((el) => el.contains(document.activeElement)), 'Tab focus stays trapped inside the drawer');
@@ -298,7 +333,7 @@ async function phaseInspect(browser) {
   ok(await firstRow.evaluate((el) => el === document.activeElement), 'closing the drawer returns focus to the flow row');
 
   // Policy preview: simulate a draft change, show collateral impact, apply nothing.
-  await page.getByRole('link', { name: 'Policies', exact: true }).click();
+  await navLink(page, 'Policies').click();
   await waitText(page, 'Simulate before applying');
   await page.locator('#policy-default').selectOption('drop');
   await waitText(page, 'Unsaved changes');
@@ -313,7 +348,22 @@ async function phaseInspect(browser) {
   await waitText(page, 'Matches active policy');
   ok(true, 'Reset restores the active policy after preview');
 
+  // Import a real Axion two-VPS lab summary into Detection Quality.
+  const reportsDir = path.join(repoRoot, 'lab', 'reports');
+  const summaryCandidates = fs.existsSync(reportsDir)
+    ? fs.readdirSync(reportsDir).sort().reverse().map((name) => path.join(reportsDir, name, 'summary.json')).filter((file) => fs.existsSync(file))
+    : [];
+  ok(summaryCandidates.length > 0, 'lab summary fixture is available for Detection Quality import');
+  await navLink(page, 'Detections').click();
+  await waitText(page, 'Detection quality');
+  await page.locator('#quality-file-input').setInputFiles(summaryCandidates[0]);
+  await waitText(page, 'Lab data');
+  await waitText(page, 'Axion two-VPS lab summary');
+  ok(await page.getByText('expected finding').first().isVisible(), 'lab family breakdown renders expected-finding notes');
+
   // Keyboard shortcuts: palette + reference shortcut.
+  await navLink(page, 'Overview').click();
+  await waitText(page, 'Visibility check');
   await page.keyboard.press('Control+k');
   const palette = page.getByRole('dialog', { name: 'Command palette' });
   await palette.waitFor({ state: 'visible' });
@@ -326,12 +376,12 @@ async function phaseInspect(browser) {
   ok(page.url().includes('#/reference'), '? opens the Reference shortcut page');
 
   // Theme toggle and light-mode contrast.
-  await page.getByRole('link', { name: 'Overview', exact: true }).click();
+  await navLink(page, 'Overview').click();
   await waitText(page, 'Visibility check');
   await page.getByRole('button', { name: 'Toggle color theme' }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
   await page.waitForTimeout(300);
-  await assertContrast(page, ['h2', '.nav-item.active'], 'console light');
+  await assertContrast(page, ['h2', '.nav-item.active', '.sidebar-footer', '.badge'], 'console light');
   await page.getByRole('button', { name: 'Toggle color theme' }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   await page.waitForTimeout(300);
@@ -342,9 +392,18 @@ async function phaseInspect(browser) {
   await noHorizontalOverflow(page, 'mobile overview');
   const menu = page.getByRole('button', { name: 'Open navigation' });
   ok(await menu.isVisible(), 'mobile header exposes the navigation button');
+  ok((await menu.getAttribute('aria-expanded')) === 'false', 'mobile menu reports collapsed state');
   await menu.click();
-  ok(await page.getByRole('complementary', { name: 'Primary navigation' }).evaluate((el) => el.classList.contains('open')), 'mobile navigation opens');
-  await page.getByRole('link', { name: 'Flows', exact: true }).click();
+  const mobileNav = page.getByRole('complementary', { name: 'Primary navigation' });
+  ok(await mobileNav.evaluate((el) => el.classList.contains('open')), 'mobile navigation opens');
+  ok((await menu.getAttribute('aria-expanded')) === 'true', 'mobile menu reports expanded state');
+  ok(await mobileNav.evaluate((el) => el.contains(document.activeElement)), 'opening mobile navigation moves focus inside it');
+  await page.keyboard.press('Escape');
+  ok(!(await mobileNav.evaluate((el) => el.classList.contains('open'))), 'Escape closes mobile navigation');
+  ok(await menu.evaluate((el) => el === document.activeElement), 'Escape returns focus to the menu button');
+  await menu.click();
+  await mobileNav.waitFor({ state: 'visible' });
+  await navLink(page, 'Flows').click();
   await waitText(page, 'Flows');
   await firstRow.waitFor({ state: 'visible' });
   ok(!(await page.getByRole('complementary', { name: 'Primary navigation' }).evaluate((el) => el.classList.contains('open'))), 'choosing a page closes mobile navigation');
@@ -357,7 +416,7 @@ async function phaseInspect(browser) {
   await page.keyboard.press('Escape');
   await mobileDrawer.waitFor({ state: 'hidden' });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await waitText(page, 'Flows');
+  await page.getByRole('heading', { name: 'Flows', exact: true }).first().waitFor({ state: 'visible' });
   await firstRow.waitFor({ state: 'visible' });
 
   await assertNoPageErrors(pageErrors, 'inspect context');

@@ -115,6 +115,8 @@
   let simulating = $state(false);
   let editor = $state<{ rule: Rule; isNew: boolean } | null>(null);
   let confirmApply = $state(false);
+  let confirmRefresh = $state(false);
+  let applyError = $state<string | null>(null);
   let sim = $state<SimResult | null>(null);
   let simSource = $state<'recent_flows' | 'fixture' | 'pcap_job'>(
     router.route.query.job ? 'pcap_job' : 'recent_flows',
@@ -155,6 +157,7 @@
       priority: rule.priority,
       action: rule.action,
       log: rule.log,
+      expires_ms: rule.expires_ms ?? null,
       match: {
         src_cidrs: [...(rule.match?.src_cidrs ?? [])],
         dst_cidrs: [...(rule.match?.dst_cidrs ?? [])],
@@ -189,7 +192,9 @@
 
   const draftKey = $derived(serializeDraft());
   const dirty = $derived(server !== null && draftKey !== baseline);
-  const simStale = $derived(sim !== null && simKey !== draftKey);
+  const simSourceKey = $derived(JSON.stringify({ source: simSource, sample: simSource === 'fixture' ? simSample : null, job: simSource === 'pcap_job' ? simJob.trim() : null }));
+  const simFullKey = $derived(`${draftKey}|${simSourceKey}`);
+  const simStale = $derived(sim !== null && simKey !== simFullKey);
   const lintStale = $derived(lintWarnings.length > 0 && lintKey !== draftKey);
   const preview = $derived(sim ? groupSimulation(sim.items) : null);
   const serverNowMs = $derived(clock + (endpointNowMs - endpointFetchedAt));
@@ -262,12 +267,37 @@
     }
   }
 
+  function reloadAll() {
+    confirmRefresh = false;
+    void load();
+    void loadEndpointPolicies();
+    void loadBackups();
+  }
+
+  function requestRefresh() {
+    if (dirty) {
+      confirmRefresh = true;
+      return;
+    }
+    reloadAll();
+  }
+
   onMount(() => {
     void load();
     void loadEndpointPolicies();
     void loadBackups();
     const timer = window.setInterval(() => (clock = Date.now()), 15000);
-    return () => window.clearInterval(timer);
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (dirty) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('beforeunload', beforeUnload);
+    };
   });
 
   function resetDraft() {
@@ -422,7 +452,7 @@
         }),
       });
       sim = result;
-      simKey = draftKey;
+      simKey = simFullKey;
       lintWarnings = result.lint;
       lintKey = draftKey;
     } catch (err) {
@@ -449,6 +479,7 @@
   async function applyDraft() {
     if (!server) return;
     saving = true;
+    applyError = null;
     try {
       const result = await apiFetch<RulesPayload>('/api/v1/rules', {
         method: 'PUT',
@@ -465,9 +496,11 @@
       applyServer(result);
       confirmApply = false;
       sim = null;
+      await loadBackups();
       toasts.ok(`Policy applied atomically at version ${result.version}`);
     } catch (err) {
-      toasts.error(errorText(err, 'Could not apply policy'));
+      applyError = errorText(err, 'Could not apply policy');
+      toasts.error(applyError);
     } finally {
       saving = false;
     }
@@ -489,7 +522,7 @@
       epForm = defaultEndpointPolicyForm();
       epErrors = [];
       showEnroll = false;
-      await loadEndpointPolicies(true);
+      await Promise.all([loadEndpointPolicies(true), loadBackups()]);
     } catch (err) {
       epSubmitError = errorText(err, 'Could not enroll endpoint policy');
     } finally {
@@ -507,7 +540,7 @@
         body: JSON.stringify(input),
       });
       toasts.ok(`Endpoint policy ${policy.id} ${input.enabled ? 'enabled' : 'disabled'}`);
-      await loadEndpointPolicies(true);
+      await Promise.all([loadEndpointPolicies(true), loadBackups()]);
     } catch (err) {
       toasts.error(errorText(err, 'Could not update endpoint policy'));
     } finally {
@@ -523,7 +556,7 @@
     try {
       await apiFetch(`/api/v1/endpoint-policies/${encodeURIComponent(id)}`, { method: 'DELETE' });
       toasts.ok(`Endpoint policy ${id} removed (rollback)`);
-      await loadEndpointPolicies(true);
+      await Promise.all([loadEndpointPolicies(true), loadBackups()]);
     } catch (err) {
       toasts.error(errorText(err, 'Could not remove endpoint policy'));
     } finally {
@@ -575,7 +608,7 @@
   </div>
   <div class="page-actions">
     {#if server}<span class="badge plain">policy v{server.version}</span>{/if}
-    <button class="btn" onclick={() => { void load(); void loadEndpointPolicies(); void loadBackups(); }}><RefreshCw size={14} /> Refresh</button>
+    <button class="btn" onclick={requestRefresh}><RefreshCw size={14} /> Refresh</button>
     <button class="btn ghost" onclick={() => router.navigate('system', { tab: 'config' })}><ArrowUpRight size={14} /> Raw config</button>
   </div>
 </div>
@@ -640,6 +673,7 @@
             <option value="monitor">monitor</option>
             <option value="log">log</option>
             <option value="drop">drop</option>
+            <option value="reject">reject</option>
           </select>
         </div>
         <label class="checkbox">
@@ -701,6 +735,16 @@
                       {#if !rule.enabled}<span class="badge">disabled</span>{/if}
                     </div>
                     {#if rule.description}<div class="muted small mt-4">{rule.description}</div>{/if}
+                    {#if rule.expires_ms}
+                      <div class="small mt-4">
+                        {#if rule.expires_ms <= serverNowMs}
+                          <span class="badge warn">expired</span>
+                        {:else}
+                          <span class="badge info">time-limited</span>
+                        {/if}
+                        <span class="muted">until {formatDateTime(rule.expires_ms)}</span>
+                      </div>
+                    {/if}
                     <div class="mt-8">
                       {#if matchSummary(rule).length === 0}
                         <span class="pill heuristic">matches all traffic</span>
@@ -1120,6 +1164,11 @@
               </tbody>
             </table>
           </div>
+          {#if visibleSimItems.length > 60}
+            <div class="notice info small mt-8" role="status">
+              <span>Showing the first 60 of {visibleSimItems.length} affected flows. Grouped impact above covers all {visibleSimItems.length}; narrow the draft or source to inspect specific flows.</span>
+            </div>
+          {/if}
         {/if}
         <details class="mt-12">
           <summary class="muted small" style="cursor: pointer">What this does not prove</summary>
@@ -1132,6 +1181,18 @@
       {/if}
     </div>
   </section>
+{/if}
+
+{#if confirmRefresh}
+  <Modal title="Discard unsaved draft changes?" onclose={() => (confirmRefresh = false)}>
+    <div class="stack">
+      <p>The policy draft has unsaved edits. Refreshing reloads the active policy from the server and discards those edits.</p>
+      <div class="row between">
+        <button class="btn" type="button" onclick={() => (confirmRefresh = false)}>Keep editing</button>
+        <button class="btn danger" type="button" onclick={reloadAll}>Discard and refresh</button>
+      </div>
+    </div>
+  </Modal>
 {/if}
 
 {#if editor}
@@ -1173,6 +1234,9 @@
       {/if}
       {#if server && blockedRules > 0}
         <div class="notice warn"><TriangleAlert size={14} /><span>This draft contains {blockedRules} blocking rule(s). If enforcement is active and not dry-run, matching traffic will be dropped as soon as the policy swaps.</span></div>
+      {/if}
+      {#if applyError}
+        <div class="notice danger" role="alert"><TriangleAlert size={14} /><span>{applyError}</span></div>
       {/if}
       <div class="row between">
         <button class="btn" onclick={() => (confirmApply = false)} disabled={saving}>Cancel</button>

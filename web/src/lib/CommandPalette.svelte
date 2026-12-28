@@ -10,6 +10,8 @@
   let query = $state('');
   let selected = $state(0);
   let input: HTMLInputElement | undefined = $state();
+  let paletteEl: HTMLDivElement | undefined = $state();
+  let previousFocus: HTMLElement | null = null;
 
   interface Action {
     id: string;
@@ -76,9 +78,14 @@
 
   $effect(() => {
     if (open) {
+      previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       query = '';
       selected = 0;
       tick().then(() => input?.focus());
+    } else if (previousFocus) {
+      const target = previousFocus;
+      previousFocus = null;
+      if (target.isConnected) target.focus();
     }
   });
 
@@ -92,10 +99,33 @@
     close();
   }
 
+  function focusables(): HTMLElement[] {
+    if (!paletteEl) return [];
+    return Array.from(
+      paletteEl.querySelectorAll<HTMLElement>('input:not([disabled]), button:not([disabled])'),
+    ).filter((element) => element.offsetParent !== null);
+  }
+
   function onKey(event: KeyboardEvent) {
     if (event.key === 'Escape') {
       event.preventDefault();
       close();
+      return;
+    }
+    if (event.key === 'Tab') {
+      const items = focusables();
+      if (items.length === 0) return;
+      const index = items.indexOf(document.activeElement as HTMLElement);
+      if (index === -1) {
+        event.preventDefault();
+        items[0].focus();
+      } else {
+        const next = event.shiftKey
+          ? (index - 1 + items.length) % items.length
+          : (index + 1) % items.length;
+        event.preventDefault();
+        items[next].focus();
+      }
       return;
     }
     if (event.key === 'ArrowDown') {
@@ -119,7 +149,7 @@
       if (event.target === event.currentTarget) close();
     }}
   >
-    <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette" tabindex="-1" onkeydown={onKey}>
+    <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette" tabindex="-1" bind:this={paletteEl} onkeydown={onKey}>
       <div class="row" style="padding: 0 12px; gap: 8px">
         <Search size={16} class="muted" />
         <input

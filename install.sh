@@ -1415,17 +1415,27 @@ verify_manifest_signature() {
 }
 
 json_string_field() {
-  local file="$1" key="$2"
-  LC_ALL=C grep -o "\"${key}\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$file" 2>/dev/null \
+  local file="$1" key="$2" out=""
+  out="$(LC_ALL=C grep -o "\"${key}\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$file" 2>/dev/null \
     | head -n 1 \
-    | sed 's/^[^:]*:[[:space:]]*"//; s/"$//'
+    | sed 's/^[^:]*:[[:space:]]*"//; s/"$//' || true)"
+  printf '%s' "$out"
 }
 
 json_number_field() {
-  local file="$1" key="$2"
-  LC_ALL=C grep -o "\"${key}\"[[:space:]]*:[[:space:]]*[0-9][0-9]*" "$file" 2>/dev/null \
+  local file="$1" key="$2" out=""
+  out="$(LC_ALL=C grep -o "\"${key}\"[[:space:]]*:[[:space:]]*[0-9][0-9]*" "$file" 2>/dev/null \
     | head -n 1 \
-    | sed 's/^[^:]*:[[:space:]]*//'
+    | sed 's/^[^:]*:[[:space:]]*//' || true)"
+  printf '%s' "$out"
+}
+
+json_bool_field() {
+  local file="$1" key="$2" out=""
+  out="$(LC_ALL=C grep -o "\"${key}\"[[:space:]]*:[[:space:]]*\(true\|false\)" "$file" 2>/dev/null \
+    | head -n 1 \
+    | sed 's/.*:[[:space:]]*//' || true)"
+  printf '%s' "$out"
 }
 
 extract_manifest_entry() {
@@ -1550,16 +1560,10 @@ extract_release_archive() {
 }
 
 binary_mode_from_source() {
-  local src="$1" mode="755"
-  mode="$(stat -c '%a' "$src" 2>/dev/null || echo 755)"
-  if [[ "$mode" =~ ^[0-7]+$ ]]; then
-    # Keep only permission bits (never setuid/setgid/sticky) and ensure the
-    # service user can read and execute.
-    mode="$(printf '%o' $(( (8#$mode & 8#0777) | 8#0555 )))"
-  else
-    mode="755"
-  fi
-  printf '%s' "$mode"
+  # Installed binaries are always 0755 root:root: never inherit setuid/setgid/
+  # sticky or group/world write bits from a downloaded or mounted source file.
+  : "$1"
+  printf '755'
 }
 
 binary_expected_machine() {
@@ -2842,6 +2846,20 @@ remove_fresh_partial_install() {
   [[ "$INSTALLED_UNIT_THIS_RUN" == 1 ]] && rm -f -- "$SERVICE_FILE"
   [[ "$INSTALLED_CONFIG_THIS_RUN" == 1 ]] && rm -f -- "$CONFIG_FILE"
   [[ "$INSTALLED_TOKEN_THIS_RUN" == 1 ]] && rm -f -- "$TOKEN_FILE"
+  if [[ "${PREV_CONFIG_DIR_EXISTED:-1}" == 0 ]]; then
+    rm -rf -- "$CONFIG_DIR" 2>/dev/null || true
+  fi
+  if [[ "${PREV_STATE_DIR_EXISTED:-1}" == 0 ]]; then
+    rm -rf -- "$STATE_DIR" 2>/dev/null || true
+  fi
+  if [[ -z "$DESTDIR" ]]; then
+    if [[ "${PREV_USER_EXISTED:-1}" == 0 ]] && id -u axion >/dev/null 2>&1; then
+      userdel axion >/dev/null 2>&1 || true
+    fi
+    if [[ "${PREV_GROUP_EXISTED:-1}" == 0 ]] && group_exists; then
+      groupdel axion >/dev/null 2>&1 || true
+    fi
+  fi
   if systemd_live; then
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
@@ -2974,10 +2992,10 @@ fill_card_from_readiness_json() {
   local file="$1"
   READY_FETCHED=1
   READY_STATE="$(json_string_field "$file" state)"
-  READY_READY="$(LC_ALL=C grep -o '"ready"[[:space:]]*:[[:space:]]*\(true\|false\)' "$file" | head -n 1 | sed 's/.*:[[:space:]]*//')"
+  READY_READY="$(json_bool_field "$file" ready)"
   READY_EFFECTIVE_MODE="$(json_string_field "$file" effective_mode)"
   READY_CONFIGURED_MODE="$(json_string_field "$file" configured_mode)"
-  READY_RESTART_PENDING="$(LC_ALL=C grep -o '"restart_pending"[[:space:]]*:[[:space:]]*\(true\|false\)' "$file" | head -n 1 | sed 's/.*:[[:space:]]*//')"
+  READY_RESTART_PENDING="$(json_bool_field "$file" restart_pending)"
   READY_VERSION="$(json_string_field "$file" version)"
   READY_INTERFACE="$(json_string_field "$file" interface)"
   READY_BACKEND="$(json_string_field "$file" backend)"
@@ -2986,7 +3004,7 @@ fill_card_from_readiness_json() {
   READY_CONSOLE_URL="$(json_string_field "$file" console_url)"
   READY_NEXT_ACTION="$(json_string_field "$file" next_action)"
   READY_SCOPE="$(json_string_field "$file" capture_source)"
-  READY_WARNINGS="$(LC_ALL=C grep -o '"warnings"[[:space:]]*:[[:space:]]*\[[^]]*\]' "$file" | head -n 1 || true)"
+  READY_WARNINGS="$(LC_ALL=C grep -o '"warnings"[[:space:]]*:[[:space:]]*\[[^]]*\]' "$file" 2>/dev/null | head -n 1 || true)"
 }
 
 readiness_human_state() {
@@ -3214,18 +3232,24 @@ prepare_service_sources() {
 
 execute_install() {
   local config_owner="root:axion" config_dir_mode="0770"
-  if ! group_exists || [[ -n "$DESTDIR" ]]; then
-    config_owner=""
-    config_dir_mode="0750"
-  fi
+  PREV_USER_EXISTED=0
+  if id -u axion >/dev/null 2>&1; then PREV_USER_EXISTED=1; fi
+  PREV_GROUP_EXISTED=0
+  if group_exists; then PREV_GROUP_EXISTED=1; fi
+  PREV_CONFIG_DIR_EXISTED=0
+  if [[ -e "$CONFIG_DIR" ]]; then PREV_CONFIG_DIR_EXISTED=1; fi
+  PREV_STATE_DIR_EXISTED=0
+  if [[ -e "$STATE_DIR" ]]; then PREV_STATE_DIR_EXISTED=1; fi
 
   ensure_service_user
   if [[ -z "$DESTDIR" ]] && group_exists; then
     CONFIG_GROUP="axion"
     config_owner="root:axion"
+    config_dir_mode="0770"
   else
     CONFIG_GROUP="root"
-    if [[ -z "$DESTDIR" ]]; then config_owner=""; fi
+    config_owner=""
+    config_dir_mode="0750"
   fi
 
   # Capture previous state before changing anything.
@@ -3869,7 +3893,29 @@ do_rollback() {
   if [[ -n "$DESTDIR" ]]; then
     CARD_SERVICE="staged rollback complete (systemd skipped)"
   elif systemd_live; then
-    if systemctl is-active --quiet axion.service 2>/dev/null; then CARD_SERVICE="active (systemd)"; else CARD_SERVICE="inactive (systemd)"; fi
+    if systemctl is-active --quiet axion.service 2>/dev/null; then
+      CARD_SERVICE="active (systemd)"
+      if command -v curl >/dev/null 2>&1; then
+        local rb_token rb_code rb_json="$TMP_DIR/rollback-readiness.json"
+        rb_token="$(read_installed_token)"
+        rb_code="$(curl_api GET "$(api_base_url "$PLAN_API_BIND")/api/v1/readiness" "$rb_token" "$rb_json")"
+        if [[ "$rb_code" == "200" ]]; then
+          fill_card_from_readiness_json "$rb_json"
+          apply_readiness_to_card
+          CARD_PROFILE="existing"
+          CARD_CONFIG_PATH="$CONFIG_FILE"
+          CARD_BLOCKING="$(blocking_description "$PLAN_MODE" "$CARD_PROFILE")"
+          CARD_READINESS="$(readiness_human_state "$READY_STATE")"
+          if [[ -n "$READY_LAST_PACKET_AGE" ]]; then
+            CARD_LAST_PACKET="${READY_LAST_PACKET_AGE} ms ago (${READY_PACKETS:-0} packets total)"
+          fi
+        else
+          CARD_READINESS="rolled back, readiness query unavailable (HTTP $rb_code)"
+        fi
+      fi
+    else
+      CARD_SERVICE="inactive (systemd)"
+    fi
   fi
   CARD_NEXT_ACTION="Rolled back to v$version from $(basename -- "$snapshot"). Verify the console/readiness before changing policy."
   print_status_card
@@ -3894,7 +3940,8 @@ do_uninstall() {
       fi
       echo "  --purge permanently removes:"
       echo "    $CONFIG_DIR (config and root-only token copy)"
-      echo "    $STATE_DIR (audit, backups, WireGuard keys, installer snapshots)"
+      echo "    $STATE_DIR (audit, config backups, WireGuard keys, PCAP jobs)"
+      echo "    $BACKUP_ROOT (root-only installer snapshots and purge/rollback backups)"
       if [[ -z "$DESTDIR" ]]; then echo "    axion system user and group"; fi
       local reply=""
       prompt_read reply "Type 'purge' to confirm: " || reply=""
@@ -3908,7 +3955,7 @@ do_uninstall() {
   if [[ "$DRY_RUN" == 1 ]]; then
     echo "dry-run: would stop/disable axion.service, remove $BIN_FILE, $MAN_FILE, $SERVICE_FILE"
     if [[ "$PURGE" == 1 ]]; then
-      echo "dry-run: would also remove $CONFIG_DIR, $STATE_DIR${DESTDIR:+ (staged; no user removal)}${DESTDIR:- and the axion user/group}"
+      echo "dry-run: would also remove $CONFIG_DIR, $STATE_DIR, $BACKUP_ROOT${DESTDIR:+ (staged; no user removal)}${DESTDIR:- and the axion user/group}"
     else
       echo "dry-run: would keep $CONFIG_FILE, $TOKEN_FILE, $STATE_DIR and the axion user/group"
     fi
@@ -3930,6 +3977,7 @@ do_uninstall() {
     local paths=()
     [[ -d /etc/axion ]] && paths+=("etc/axion")
     [[ -d /var/lib/axion ]] && paths+=("var/lib/axion")
+    [[ -d /var/lib/axion-install-backups ]] && paths+=("var/lib/axion-install-backups")
     [[ -f /etc/systemd/system/axion.service ]] && paths+=("etc/systemd/system/axion.service")
     if [[ "${#paths[@]}" -gt 0 ]]; then
       if ! (umask 077 && tar -czf "$purge_backup" -C / "${paths[@]}") 2>/dev/null; then
@@ -3946,8 +3994,8 @@ do_uninstall() {
   log "removed (if present): $BIN_FILE, $MAN_FILE, $SERVICE_FILE"
 
   if [[ "$PURGE" == 1 ]]; then
-    rm -rf -- "$CONFIG_DIR" "$STATE_DIR"
-    log "removed config/state: $CONFIG_DIR, $STATE_DIR"
+    rm -rf -- "$CONFIG_DIR" "$STATE_DIR" "$BACKUP_ROOT"
+    log "removed config/state/installer backups: $CONFIG_DIR, $STATE_DIR, $BACKUP_ROOT"
     if [[ -z "$DESTDIR" ]]; then
       if id -u axion >/dev/null 2>&1; then
         userdel axion >/dev/null 2>&1 || warn "could not remove user axion (remove manually if desired)"

@@ -141,14 +141,14 @@ bash "$STANDALONE/install.sh" --diagnostics --destdir "$ROOT1" > "$DIAG_LOG" 2>&
 assert_contains "$DIAG_LOG" "config summary" "diagnostics shows redacted config summary"
 if grep -qF -- "$TOKEN1" "$DIAG_LOG"; then fail "diagnostics must not print token"; else pass "diagnostics never prints token"; fi
 
-echo "# 4b. setuid/setgid bits stripped from installed binary"
+echo "# 4b. setuid/setgid/sticky/write bits stripped from installed binary"
 SUID_BIN="$WORK/fake-axion-suid"
 make_fake_binary "$SUID_BIN" "2.0.0"
-chmod 4755 "$SUID_BIN"
+chmod 4777 "$SUID_BIN"
 SUID_ROOT="$WORK/suid-root"
 AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --offline --binary "$SUID_BIN" --destdir "$SUID_ROOT" --interface lo --profile monitor --yes > "$WORK/suid-install.log" 2>&1
 SUID_MODE="$(stat -c '%a' "$SUID_ROOT/usr/local/bin/axion" 2>/dev/null || echo missing)"
-if [[ "$SUID_MODE" == "755" ]]; then pass "installed binary mode strips setuid/setgid (755)"; else fail "installed binary mode is $SUID_MODE, expected 755"; fi
+if [[ "$SUID_MODE" == "755" ]]; then pass "installed binary mode strips setuid/setgid/sticky/world-write (755)"; else fail "installed binary mode is $SUID_MODE, expected 755"; fi
 
 echo "# 4c. rollback refuses symlinked backup directory"
 SYM_ROOT="$WORK/symlink-root"

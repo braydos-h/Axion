@@ -271,11 +271,13 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
             host_run = "%s/%s" % (REMOTE_BASE, self.run_id)
             role = "client-gateway+server-origin-isolated-namespaces"
             cmd = (
-                "cd %s && AXION_LAB_P0_TARGET=%s AXION_LAB_BENIGN_TARGET=%s timeout %s python3 vps_lab.py "
+                "cd %s && AXION_LAB_P0_TARGET=%s AXION_LAB_BENIGN_TARGET=%s "
+                "AXION_LAB_BASELINE_SETTLE_MS=%s timeout %s python3 vps_lab.py "
                 "--suite %s --run-id %s --tools %s --tools-manifest %s/tools.json --axion %s/axion "
                 "--nft-helper %s/install-nfqueue.sh --work %s/work --out %s/results.json"
                 % (
-                    host_run, self.args.p0_target, self.args.benign_target, self.args.run_timeout,
+                    host_run, self.args.p0_target, self.args.benign_target,
+                    getattr(self.args, "baseline_settle_ms", 0), self.args.run_timeout,
                     self.suite, self.run_id, TOOLS_REMOTE, host_run, host_run, host_run, host_run, host_run
                 )
             )
@@ -339,6 +341,190 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
         print("[replay] %d fixtures replayed -> %s" % (len(fixtures), out))
         return True
 
+    def compare_baseline(self, baseline, cand_hosts, hosts, baseline_dir=None, candidate_dir=None):
+        result = {
+            "baseline_run_id": baseline.get("run_id"),
+            "baseline_sha256": baseline.get("candidate_sha256"),
+            "baseline_axion_version": None,
+            "comparison_scope": "aggregate_families",
+            "families": {},
+            "confusion": {},
+            "improvements": [],
+            "regressions": [],
+            "candidate_only_scenarios": [],
+            "candidate_only_families": {},
+            "hosts": {},
+            "notes": [
+                "Baseline v1.2.0 predates structured findings; baseline scoring uses legacy detected_protocols synthesized into protocol labels only (no stage/evidence-source/timing fields exist in that binary).",
+                "Baseline v1.2.0 lacks /api/v1/readiness, /api/v1/export/*, endpoint-policy and enforcement arm/disarm APIs; enforcement and endpoint-policy comparison is not available from the baseline run. Candidate enforcement evidence stands alone in the host sections.",
+                "Both runs use the same topology (isolated client -> gateway -> server/origin namespaces), observation point (gateway client-facing veth), and policy profile; real lab evidence, not Internet-wide accuracy.",
+            ],
+        }
+        base_hosts = baseline.get("hosts", {})
+        agg = {"baseline": {}, "candidate": {}}
+        mat = {"baseline": {"tp": 0, "fp": 0, "tn": 0, "fn": 0}, "candidate": {"tp": 0, "fp": 0, "tn": 0, "fn": 0}}
+        proxy_families = {"socks4", "socks5", "http_connect", "vless_plaintext"}
+
+        for h in hosts:
+            bh = base_hosts.get(h) or {}
+            ch = cand_hosts.get(h) or {}
+            if result["baseline_axion_version"] is None and bh.get("axion_version"):
+                result["baseline_axion_version"] = bh.get("axion_version")
+            result["hosts"][h] = {
+                "baseline": {
+                    "status": bh.get("status"),
+                    "axion_version": bh.get("axion_version"),
+                    "axion_sha256": bh.get("axion_sha256"),
+                    "case_count": bh.get("case_count"),
+                    "enforcement": (bh.get("enforcement") or {}).get("status") or ("present" if (bh.get("enforcement") or {}).get("dry_run") else None),
+                    "endpoint_policy": (bh.get("endpoint_policy") or {}).get("status") or ("present" if (bh.get("endpoint_policy") or {}).get("denied") else None),
+                },
+                "candidate": {
+                    "status": ch.get("status"),
+                    "axion_version": ch.get("axion_version"),
+                    "axion_sha256": ch.get("axion_sha256"),
+                    "case_count": ch.get("case_count"),
+                },
+            }
+
+        # Prefer a scenario-name intersection when both runs' per-host results.json
+        # are available. Expanded candidate scenarios that the baseline run never
+        # executed must not look like "improvements".
+        def load_cases(run_dir):
+            if run_dir is None:
+                return None
+            loaded = {}
+            for h in hosts:
+                path = pathlib.Path(run_dir) / h / "results.json"
+                if not path.exists():
+                    return None
+                loaded[h] = json.loads(path.read_text()).get("cases", [])
+            return loaded
+
+        base_cases = load_cases(baseline_dir)
+        cand_cases = load_cases(candidate_dir)
+
+        if base_cases is not None and cand_cases is not None:
+            result["comparison_scope"] = "common_scenarios"
+
+            def summarize_cases(cases_by_host):
+                per = {}
+                for h in hosts:
+                    for c in cases_by_host.get(h, []):
+                        scen = str(c.get("scenario") or c.get("family") or "unknown")
+                        fam = str(c.get("family") or "")
+                        ent = per.setdefault(scen, {
+                            "scenario": scen, "family": fam, "total": 0,
+                            "expected_protocol_present": 0, "client_success": 0,
+                            "origin_success": 0, "unintended_block": 0,
+                            "confusion": {"tp": 0, "fp": 0, "tn": 0, "fn": 0},
+                        })
+                        ent["total"] += 1
+                        if c.get("expected_protocol_present"):
+                            ent["expected_protocol_present"] += 1
+                        if c.get("client_success"):
+                            ent["client_success"] += 1
+                        if c.get("origin_success"):
+                            ent["origin_success"] += 1
+                        if c.get("auto_blocked"):
+                            ent["unintended_block"] += 1
+                        if fam != "vless_reality_vision":
+                            expected_drop = fam in proxy_families and str(c.get("expected_action", "")).startswith("drop")
+                            observed_drop = bool(c.get("flow") and (c.get("flow") or {}).get("action") in ("drop", "reject"))
+                            key = "tp" if expected_drop and observed_drop else "fn" if expected_drop else "fp" if observed_drop else "tn"
+                            ent["confusion"][key] += 1
+                return per
+
+            bper = summarize_cases(base_cases)
+            cper = summarize_cases(cand_cases)
+            common = sorted(set(bper) & set(cper))
+            b_only = sorted(set(bper) - set(cper))
+            c_only = sorted(set(cper) - set(bper))
+            result["common_scenario_count"] = len(common)
+            result["baseline_only_scenarios"] = b_only
+            result["candidate_only_scenarios"] = c_only
+            result["candidate_only_case_count"] = sum(cper[s]["total"] for s in c_only)
+
+            def add_case_stats(bucket, ent):
+                b = bucket.setdefault(ent["family"], {
+                    "total": 0, "expected_protocol_present": 0, "client_success": 0,
+                    "origin_success": 0, "unintended_block": 0,
+                })
+                for key in ("total", "expected_protocol_present", "client_success", "origin_success", "unintended_block"):
+                    b[key] += ent[key]
+
+            for scen in common:
+                b = bper[scen]
+                c = cper[scen]
+                add_case_stats(agg["baseline"], b)
+                add_case_stats(agg["candidate"], c)
+                for key in ("tp", "fp", "tn", "fn"):
+                    mat["baseline"][key] += b["confusion"][key]
+                    mat["candidate"][key] += c["confusion"][key]
+
+            cand_only_fams = {}
+            for scen in c_only:
+                ent = cper[scen]
+                b = cand_only_fams.setdefault(ent["family"], {
+                    "scenarios": 0, "total": 0, "expected_protocol_present": 0,
+                    "client_success": 0, "origin_success": 0, "unintended_block": 0,
+                })
+                b["scenarios"] += 1
+                for key in ("total", "expected_protocol_present", "client_success", "origin_success", "unintended_block"):
+                    b[key] += ent[key]
+            result["candidate_only_families"] = cand_only_fams
+            result["notes"].append(
+                "Comparison is restricted to scenario names present in both runs (common=%d, baseline-only=%d, candidate-only=%d). "
+                "Candidate-only expanded scenarios are reported separately in candidate_only_scenarios/candidate_only_families."
+                % (len(common), len(b_only), len(c_only)))
+            result["notes"].append(
+                "Reported counts are sum totals across both hosts; percentages are not normalized across differing scenario sets.")
+        else:
+            def add_families(bucket, ev):
+                for fam, stats in (ev.get("families") or {}).items():
+                    b = bucket.setdefault(fam, {
+                        "total": 0, "expected_protocol_present": 0, "client_success": 0,
+                        "origin_success": 0, "unintended_block": 0,
+                    })
+                    for key in ("total", "expected_protocol_present", "client_success", "origin_success", "unintended_block"):
+                        b[key] += int(stats.get(key, 0) or 0)
+
+            for h in hosts:
+                add_families(agg["baseline"], (base_hosts.get(h) or {}).get("evaluations") or {})
+                add_families(agg["candidate"], (cand_hosts.get(h) or {}).get("evaluations") or {})
+            for h in hosts:
+                for label, host_entry in (("baseline", base_hosts.get(h) or {}), ("candidate", cand_hosts.get(h) or {})):
+                    bb = ((host_entry.get("evaluations") or {}).get("binary_default_block") or {})
+                    for key in ("tp", "fp", "tn", "fn"):
+                        mat[label][key] += int(bb.get(key, 0) or 0)
+            result["notes"].append(
+                "Per-host case files were not available for scenario-level intersection; family totals may include differing scenario sets if one run used an expanded harness.")
+
+        families = {}
+        for fam in sorted(set(agg["baseline"]) | set(agg["candidate"])):
+            b = agg["baseline"].get(fam, {"total": 0, "expected_protocol_present": 0, "client_success": 0, "origin_success": 0, "unintended_block": 0})
+            c = agg["candidate"].get(fam, {"total": 0, "expected_protocol_present": 0, "client_success": 0, "origin_success": 0, "unintended_block": 0})
+            entry = {"baseline": b, "candidate": c,
+                     "delta_expected_protocol_present": c["expected_protocol_present"] - b["expected_protocol_present"],
+                     "delta_unintended_block": c["unintended_block"] - b["unintended_block"]}
+            families[fam] = entry
+            if entry["delta_expected_protocol_present"] > 0:
+                result["improvements"].append(fam)
+            if entry["delta_expected_protocol_present"] < 0:
+                result["regressions"].append(fam)
+        for fam in families:
+            if families[fam]["delta_unintended_block"] > 0:
+                result["regressions"].append("%s:unintended_block_increase" % fam)
+        result["families"] = families
+
+        for label in ("baseline", "candidate"):
+            m = mat[label]
+            precision = m["tp"] / (m["tp"] + m["fp"]) if (m["tp"] + m["fp"]) else None
+            recall = m["tp"] / (m["tp"] + m["fn"]) if (m["tp"] + m["fn"]) else None
+            f1 = (2 * precision * recall / (precision + recall)) if precision and recall else None
+            result["confusion"][label] = {**m, "precision": precision, "recall": recall, "f1": f1}
+        return result
+
     def action_compare(self):
         summary = {
             "run_id": self.run_id,
@@ -372,9 +558,12 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                 "tool_versions": data.get("tool_versions"),
                 "case_count": len(data.get("cases", [])),
                 "evaluations": ev,
+                "full_extension": data.get("full_extension"),
                 "vless_reality_passive": data.get("vless_reality", {}).get("passive", {}),
                 "endpoint_policy": data.get("endpoint_policy", {}),
                 "enforcement": {
+                    "status": data.get("enforcement", {}).get("status"),
+                    "reason": data.get("enforcement", {}).get("reason"),
                     "dry_run": {k: v for k, v in data.get("enforcement", {}).get("dry_run", {}).items() if k != "nft_counters"},
                     "armed": {k: v for k, v in data.get("enforcement", {}).get("armed", {}).items() if k != "nft_counters"},
                     "disarm_recovery": data.get("enforcement", {}).get("disarm_recovery"),
@@ -387,12 +576,40 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
             }
             for c in data.get("cases", []):
                 all_cases.append(c)
+        # Shareable regression list with reproduction commands.
+        proxy_families = {"socks4", "socks5", "http_connect", "vless_plaintext"}
+        regressions = []
+        for c in all_cases:
+            fam = c.get("family", "")
+            if c.get("expected_protocol_present") is False:
+                regressions.append({
+                    "kind": "expected_finding_missing",
+                    "scenario": c.get("scenario"), "family": fam, "variant": c.get("variant"),
+                    "session_id": c.get("session_id"),
+                    "expected_outer": c.get("expected_outer"),
+                    "observed_protocols": [f.get("protocol") for f in ((c.get("flow") or {}).get("findings") or [])],
+                    "reproduction": "re-run `python lab/run.py --suite smoke --hosts vps,oracle --action all` and inspect scenario `%s` in lab/vps_lab.py" % c.get("scenario"),
+                })
+            if c.get("auto_blocked") and fam not in proxy_families and c.get("expected_action", "").startswith("allow"):
+                regressions.append({
+                    "kind": "unintended_auto_block",
+                    "scenario": c.get("scenario"), "family": fam, "variant": c.get("variant"),
+                    "session_id": c.get("session_id"),
+                    "observed_action": (c.get("flow") or {}).get("action"),
+                    "reproduction": "re-run `python lab/run.py --suite smoke --hosts vps,oracle --action all` and inspect scenario `%s` in lab/vps_lab.py" % c.get("scenario"),
+                })
+        summary["regressions"] = regressions
         # Optional baseline comparison
         if self.args.baseline_run_id:
             bdir = ROOT / "lab" / "runs" / self.args.baseline_run_id
             bsum = bdir / "summary.json"
             if bsum.exists():
                 summary["baseline"] = json.loads(bsum.read_text())
+                comparison = self.compare_baseline(
+                    summary["baseline"], summary["hosts"], self.hosts,
+                    baseline_dir=bdir, candidate_dir=self.run_dir,
+                )
+                summary["baseline_comparison"] = comparison
             else:
                 summary["baseline"] = {"status": "missing", "path": str(bsum), "note": "build/run baseline v1.2.0 at b8b7bd0 with the same lab suite to populate this comparison"}
         else:
@@ -421,6 +638,11 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                 lines.append("- Cleanup ok: %s  namespaces remaining: %s  routes unchanged: %s  host nft unchanged: %s" % (
                     hd.get("cleanup", {}).get("ok"), hd.get("cleanup", {}).get("namespaces_remaining"),
                     hd.get("cleanup", {}).get("host_routes_unchanged"), hd.get("cleanup", {}).get("host_nft_tables_unchanged")))
+                fe = hd.get("full_extension")
+                if fe:
+                    lines.append("- Bounded full-extension counts: %s (targets: %s; shortfall note: %s)" % (
+                        json.dumps(fe.get("counts", {}), sort_keys=True), json.dumps(fe.get("targets", {}), sort_keys=True),
+                        fe.get("shortfall_note", "")))
                 ev = hd.get("evaluations", {})
                 lines.append("\n### Passive protocol evaluation\n")
                 lines.append("| Family | Sessions | Expected finding present | Client success | Origin success | Unintended block |")
@@ -437,35 +659,93 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                 lines.append("- %s" % vp.get("summary", {}).get("honest_result", ""))
                 lines.append("\n### Known dedicated endpoint policy (separate; no protocol-detection credit)\n")
                 ep = hd.get("endpoint_policy", {})
-                lines.append("- Pre-policy xray client success/origin: %s/%s" % (ep.get("pre_policy", {}).get("xray_client_success"), ep.get("pre_policy", {}).get("origin_success")))
-                lines.append("- Denied: xray client success=%s origin_success=%s transfer_prevented=%s matched_by_endpoint_policy=%s no_protocol_credit=%s" % (
-                    ep.get("denied", {}).get("xray_client_success"), ep.get("denied", {}).get("origin_success"),
-                    ep.get("denied", {}).get("transfer_prevented"), ep.get("denied", {}).get("matched_by_endpoint_policy"),
-                    ep.get("denied", {}).get("no_protocol_detection_credit")))
-                lines.append("- Same-endpoint benign collateral: %s" % json.dumps(ep.get("denied", {}).get("benign_same_endpoint_collateral", {})))
-                lines.append("- Rollback recovered: %s" % ep.get("post_rollback", {}).get("recovered"))
+                if ep.get("status") == "unsupported_baseline":
+                    lines.append("- Not supported by baseline binary: %s" % ep.get("reason", ""))
+                else:
+                    lines.append("- Pre-policy xray client success/origin: %s/%s" % (ep.get("pre_policy", {}).get("xray_client_success"), ep.get("pre_policy", {}).get("origin_success")))
+                    lines.append("- Denied: xray client success=%s origin_success=%s transfer_prevented=%s matched_by_endpoint_policy=%s no_protocol_credit=%s" % (
+                        ep.get("denied", {}).get("xray_client_success"), ep.get("denied", {}).get("origin_success"),
+                        ep.get("denied", {}).get("transfer_prevented"), ep.get("denied", {}).get("matched_by_endpoint_policy"),
+                        ep.get("denied", {}).get("no_protocol_detection_credit")))
+                    lines.append("- Same-endpoint benign collateral: %s" % json.dumps(ep.get("denied", {}).get("benign_same_endpoint_collateral", {})))
+                    lines.append("- Rollback recovered: %s" % ep.get("post_rollback", {}).get("recovered"))
                 lines.append("\n### Enforcement (isolated gateway namespace)\n")
                 en = hd.get("enforcement", {})
-                lines.append("- Dry-run: client_success=%s origin_success=%s would_drop_event=%s dropped_packets=%s" % (
-                    en.get("dry_run", {}).get("client_success"), en.get("dry_run", {}).get("origin_success"),
-                    en.get("dry_run", {}).get("would_drop_event"), en.get("dry_run", {}).get("dropped_packets")))
-                lines.append("- Armed: client_success=%s origin_success=%s drop_verdict_issued=%s dropped_packets_delta=%s transfer_prevented=%s" % (
-                    en.get("armed", {}).get("client_success"), en.get("armed", {}).get("origin_success"),
-                    en.get("armed", {}).get("drop_verdict_issued"), en.get("armed", {}).get("dropped_packets_delta"),
-                    en.get("armed", {}).get("transfer_prevented")))
-                lines.append("- Same-port benign control: %s" % json.dumps(en.get("armed", {}).get("same_port_benign_control", {})))
-                lines.append("- Disarm recovery: %s" % json.dumps(en.get("disarm_recovery", {})))
-                lines.append("- nft rollback: %s" % json.dumps(en.get("nft_rollback", {})))
+                if en.get("status") == "unsupported_baseline":
+                    lines.append("- Not supported by baseline binary: %s" % en.get("reason", ""))
+                else:
+                    lines.append("- Dry-run: client_success=%s origin_success=%s would_drop_event=%s dropped_packets=%s" % (
+                        en.get("dry_run", {}).get("client_success"), en.get("dry_run", {}).get("origin_success"),
+                        en.get("dry_run", {}).get("would_drop_event"), en.get("dry_run", {}).get("dropped_packets")))
+                    lines.append("- Armed: client_success=%s origin_success=%s drop_verdict_issued=%s dropped_packets_delta=%s transfer_prevented=%s" % (
+                        en.get("armed", {}).get("client_success"), en.get("armed", {}).get("origin_success"),
+                        en.get("armed", {}).get("drop_verdict_issued"), en.get("armed", {}).get("dropped_packets_delta"),
+                        en.get("armed", {}).get("transfer_prevented")))
+                    lines.append("- Same-port benign control: %s" % json.dumps(en.get("armed", {}).get("same_port_benign_control", {})))
+                    lines.append("- Disarm recovery: %s" % json.dumps(en.get("disarm_recovery", {})))
+                    lines.append("- nft rollback: %s" % json.dumps(en.get("nft_rollback", {})))
                 lines.append("\n### Trusted endpoint context (assisted, separate)\n")
                 tc = hd.get("trusted_context", {})
                 lines.append("- %s" % tc.get("method", ""))
                 for r in tc.get("results", []):
                     lines.append("  - %s: %s" % (r.get("session_id"), r.get("status")))
                 lines.append("")
+        bc = summary.get("baseline_comparison")
+        if bc:
+            lines.append("## Baseline vs candidate\n")
+            lines.append("- Baseline run: `%s` v%s sha256 `%s`" % (bc.get("baseline_run_id"), bc.get("baseline_axion_version"), bc.get("baseline_sha256")))
+            lines.append("- Candidate sha256: `%s`" % summary.get("candidate_sha256"))
+            lines.append("\n| Family | Baseline present / sessions | Candidate present / sessions | Delta present | Baseline unintended blocks | Candidate unintended blocks |")
+            lines.append("|---|---:|---:|---:|---:|---:|")
+            for fam, entry in sorted((bc.get("families") or {}).items()):
+                b = entry.get("baseline", {})
+                c = entry.get("candidate", {})
+                lines.append("| %s | %d / %d | %d / %d | %+d | %d | %d |" % (
+                    fam, b.get("expected_protocol_present", 0), b.get("total", 0),
+                    c.get("expected_protocol_present", 0), c.get("total", 0),
+                    entry.get("delta_expected_protocol_present", 0),
+                    b.get("unintended_block", 0), c.get("unintended_block", 0)))
+            bm = (bc.get("confusion") or {}).get("baseline", {})
+            cm = (bc.get("confusion") or {}).get("candidate", {})
+            lines.append("\nBinary default-block confusion matrix (aggregate both hosts): baseline TP=%s FP=%s TN=%s FN=%s precision=%s recall=%s F1=%s; candidate TP=%s FP=%s TN=%s FN=%s precision=%s recall=%s F1=%s" % (
+                bm.get("tp"), bm.get("fp"), bm.get("tn"), bm.get("fn"), bm.get("precision"), bm.get("recall"), bm.get("f1"),
+                cm.get("tp"), cm.get("fp"), cm.get("tn"), cm.get("fn"), cm.get("precision"), cm.get("recall"), cm.get("f1")))
+            lines.append("\n- Improvements: %s" % (", ".join(bc.get("improvements") or []) or "none"))
+            lines.append("- Regressions: %s" % (", ".join(bc.get("regressions") or []) or "none"))
+            if bc.get("comparison_scope") == "common_scenarios":
+                lines.append("- Comparison scope: common scenarios only (%s scenarios; baseline-only %s; candidate-only %s scenarios / %s cases)." % (
+                    bc.get("common_scenario_count"), len(bc.get("baseline_only_scenarios") or []),
+                    len(bc.get("candidate_only_scenarios") or []), bc.get("candidate_only_case_count")))
+                cof = bc.get("candidate_only_families") or {}
+                if cof:
+                    lines.append("\nCandidate-only expanded scenarios (not in baseline run; no baseline comparison):\n")
+                    lines.append("| Family | Scenarios | Sessions | Expected finding present | Client success | Origin success | Unintended block |")
+                    lines.append("|---|---:|---:|---:|---:|---:|---:|")
+                    for fam, stats in sorted(cof.items()):
+                        lines.append("| %s | %d | %d | %d | %d | %d | %d |" % (
+                            fam, stats.get("scenarios", 0), stats.get("total", 0),
+                            stats.get("expected_protocol_present", 0), stats.get("client_success", 0),
+                            stats.get("origin_success", 0), stats.get("unintended_block", 0)))
+            for note in bc.get("notes") or []:
+                lines.append("- Note: %s" % note)
+            lines.append("")
         lines.append("## Remaining failures / shortfalls\n")
         lines.append("- Synthetic fixture suite and Rust/Web tests are reported separately in `docs/AXION_2_PROGRESS.md`.")
-        lines.append("- Full suite default targets (100 P0/family, 3,000 benign) were not reached; bounded batch counts are in `summary.json` (`full_extension`). Treat as shortfall, not full coverage.")
+        full_hosts = [h for h in self.hosts if (summary["hosts"].get(h, {}) or {}).get("full_extension")]
+        if self.suite == "full" and full_hosts:
+            for h in full_hosts:
+                fe = summary["hosts"][h]["full_extension"]
+                lines.append("- Host `%s` full-extension counts: %s vs targets %s — bounded shortfall, not full coverage." % (
+                    h, json.dumps(fe.get("counts", {}), sort_keys=True), json.dumps(fe.get("targets", {}), sort_keys=True)))
+        else:
+            lines.append("- Suite `%s`: no full-extension batch (`full_extension`) was collected; full targets (100 P0/family, 3,000 benign) were not attempted in this suite. Treat as shortfall, not full coverage." % self.suite)
+        regs = summary.get("regressions") or []
+        lines.append("- Flagged regressions/misses: %d" % len(regs))
+        for reg in regs[:25]:
+            lines.append("  - %s: scenario `%s` family `%s` — %s" % (reg.get("kind"), reg.get("scenario"), reg.get("family"), reg.get("reproduction")))
         lines.append("- P1/P2 families listed in `lab/scenarios.json` with status blocked/unsupported are explicit gaps, not passes.")
+        if summary.get("baseline", {}).get("status") == "not_provided":
+            lines.append("- Baseline comparison not provided for this report; pass `--baseline-run-id <run>` on compare.")
         report_path = self.run_dir / "report.md"
         report_path.write_text("\n".join(lines) + "\n")
         # copy sanitized derived report to lab/reports for easy evidence linking
@@ -583,6 +863,8 @@ def main():
     ap.add_argument("--baseline-run-id", default="")
     ap.add_argument("--p0-target", default=os.environ.get("AXION_LAB_P0_TARGET", "20"))
     ap.add_argument("--benign-target", default=os.environ.get("AXION_LAB_BENIGN_TARGET", "200"))
+    ap.add_argument("--baseline-settle-ms", type=int, default=int(os.environ.get("AXION_LAB_BASELINE_SETTLE_MS", "0")),
+                    help="extra settle window before flow queries for pre-2.0 baseline runs (default 0)")
     ap.add_argument("--run-timeout", type=int, default=int(os.environ.get("AXION_LAB_RUN_TIMEOUT", "900")))
     args = ap.parse_args()
     orch = Orchestrator(args)

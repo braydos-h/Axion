@@ -1211,12 +1211,15 @@ fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>> {
     while let Some(line_end) = body.windows(2).position(|w| w == b"\r\n") {
         let size_text = String::from_utf8_lossy(&body[..line_end]);
         let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("0").trim(), 16)
-            .unwrap_or(0);
+            .map_err(|_| anyhow::anyhow!("invalid chunk size in HTTP response"))?;
         body = &body[line_end + 2..];
         if size == 0 {
             break;
         }
-        if body.len() < size + 2 {
+        let Some(needed) = size.checked_add(2) else {
+            bail!("invalid chunk size in HTTP response");
+        };
+        if body.len() < needed {
             bail!("truncated chunked HTTP response");
         }
         out.extend_from_slice(&body[..size]);
@@ -1249,4 +1252,20 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = mp + if mp < 10 { 3 } else { -9 };
     (y + i64::from(m <= 2), m as u32, d as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_chunked;
+
+    #[test]
+    fn decode_chunked_handles_valid_and_overflow_sizes() {
+        assert_eq!(
+            decode_chunked(b"4\r\n{\"a\"\r\n1\r\n}\r\n0\r\n\r\n").unwrap(),
+            b"{\"a\"}"
+        );
+        assert!(decode_chunked(b"ffffffffffffffff\r\nx").is_err());
+        assert!(decode_chunked(b"zz\r\nx").is_err());
+        assert!(decode_chunked(b"5\r\nabc").is_err());
+    }
 }

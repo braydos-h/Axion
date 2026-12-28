@@ -1,7 +1,21 @@
 //! Privileged capture/enforcement smoke tests.
 //!
 //! Run explicitly: `sudo -E cargo test --test live_capture -- --ignored --nocapture`.
-//! Tests skip cleanly when the kernel or capabilities are unavailable.
+//! Tests skip cleanly when the kernel or capabilities are unavailable, unless
+//! `AXION_REQUIRE_PRIVILEGED_TESTS=1` is set (used by CI so a skipped central
+//! test fails the required privileged job).
+
+#[cfg(target_os = "linux")]
+macro_rules! skip_or_fail {
+    ($($arg:tt)*) => {{
+        let reason = format!($($arg)*);
+        if std::env::var("AXION_REQUIRE_PRIVILEGED_TESTS").as_deref() == Ok("1") {
+            panic!("required privileged test skipped: {reason}");
+        }
+        eprintln!("SKIP: {reason}");
+        return;
+    }};
+}
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -32,8 +46,7 @@ fn af_packet_loopback_captures_udp() {
                 std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
             ) =>
         {
-            eprintln!("SKIP: AF_PACKET unavailable: {err}");
-            return;
+            skip_or_fail!("AF_PACKET unavailable: {err}");
         }
         Err(err) => panic!("AF_PACKET open failed: {err}"),
     };
@@ -84,8 +97,7 @@ fn libpcap_loopback_captures_udp() {
                 std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
             ) =>
         {
-            eprintln!("SKIP: libpcap unavailable: {err}");
-            return;
+            skip_or_fail!("libpcap unavailable: {err}");
         }
         Err(err) => panic!("libpcap open failed: {err}"),
     };
@@ -141,7 +153,7 @@ fn nfqueue_bind_unbind_roundtrip() {
                     | Some(libc::ENODEV)
             ) =>
         {
-            eprintln!("SKIP: NFQUEUE unavailable: {err}");
+            skip_or_fail!("NFQUEUE unavailable: {err}");
         }
         Err(err) => panic!("NFQUEUE bind failed: {err}"),
     }

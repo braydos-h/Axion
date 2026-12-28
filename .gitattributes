@@ -1,0 +1,20 @@
+# Keep scripts and sources LF on every platform. Windows checkouts with
+# core.autocrlf=true otherwise break WSL/Linux shell execution and shellcheck.
+* text=auto
+.gitattributes text eol=lf
+install.sh text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.service text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.pem text eol=lf
+*.pub text eol=lf
+*.pcap binary
+*.pcapng binary
+*.png binary
+*.ico binary

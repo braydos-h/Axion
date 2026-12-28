@@ -121,58 +121,39 @@ pub fn detect_openvpn(data: &[u8], transport: Transport) -> Option<VpnObservatio
     }
     let opcode = payload[0] >> 3;
     let key_id = payload[0] & 0x07;
-    let (name, min_len, client_side) = match opcode {
-        7 => ("control_hard_reset_client_v2", 14, Some("client_to_server")),
-        10 => ("control_hard_reset_client_v3", 14, Some("client_to_server")),
-        1 => ("control_hard_reset_client_v1", 14, Some("client_to_server")),
-        8 => ("control_hard_reset_server_v2", 14, Some("server_to_client")),
-        2 => ("control_hard_reset_server_v1", 14, Some("server_to_client")),
-        3 => ("control_soft_reset_v1", 14, None),
-        4 => ("control_v1", 14, None),
-        5 => ("ack_v1", 10, None),
-        6 => ("data_v1", 10, None),
-        9 => ("data_v2", 24, None),
+    // Only report the distinctive handshake hard-reset packets per packet.
+    // Single-packet recognition of generic control/data opcodes produced false
+    // positives on arbitrary UDP (e.g. DNS transaction IDs); sustained control
+    // detection would require cross-packet state.
+    let (name, client_side) = match opcode {
+        7 => ("control_hard_reset_client_v2", Some("client_to_server")),
+        10 => ("control_hard_reset_client_v3", Some("client_to_server")),
+        1 => ("control_hard_reset_client_v1", Some("client_to_server")),
+        8 => ("control_hard_reset_server_v2", Some("server_to_client")),
+        2 => ("control_hard_reset_server_v1", Some("server_to_client")),
         _ => return None,
     };
-    if payload.len() < min_len {
+    // Hard-reset packets are 14 bytes (no tls-auth) or 14 bytes plus the
+    // configured tls-auth HMAC (16/20/32/48/64 bytes). DNS/HTTP/random UDP
+    // payloads do not match this exact structural set.
+    let len = payload.len();
+    if !matches!(len, 14 | 30 | 34 | 46 | 62 | 78) {
         return None;
     }
-    let session_ok = if payload.len() >= 9 {
-        let session = &payload[1..9];
-        let not_uniform = !session.iter().all(|b| *b == 0) && !session.iter().all(|b| *b == 0xff);
-        // Reject all-printable session ids (e.g. HTTP text) — OpenVPN session
-        // ids are random bytes.
-        let not_text = !session.iter().all(|b| (0x20..=0x7e).contains(b));
-        not_uniform && not_text
-    } else {
-        false
-    };
-    if !session_ok {
-        return None;
-    }
-    let is_control = (1..=5).contains(&opcode) || (7..=8).contains(&opcode) || opcode == 10;
-    if is_control && !(10..=4096).contains(&payload.len()) {
-        return None;
-    }
-    // Hard reset (V2/V3) base size is exactly 14 bytes plus optional tls-auth
-    // HMAC (16/20/32/48/64 bytes). Keep the structural window bounded.
-    if matches!(opcode, 1 | 2 | 7 | 8 | 10) && payload.len() > 14 + 64 {
+    let session = &payload[1..9];
+    let not_uniform = !session.iter().all(|b| *b == 0) && !session.iter().all(|b| *b == 0xff);
+    let not_text = !session.iter().all(|b| (0x20..=0x7e).contains(b));
+    if !not_uniform || !not_text {
         return None;
     }
     Some(VpnObservation {
         protocol: "openvpn",
-        confidence: if is_control { 0.82 } else { 0.68 },
+        confidence: 0.82,
         stage: name,
         direction: client_side.unwrap_or("either"),
         evidence: format!(
-            "OpenVPN {} structure (opcode {opcode}, key-id {key_id}, {} bytes){}",
-            name,
-            payload.len(),
-            if is_control {
-                "; control channel may later be TLS-wrapped"
-            } else {
-                "; data channel payload is opaque"
-            }
+            "OpenVPN {} structure (opcode {opcode}, key-id {key_id}, {} bytes); control channel may later be TLS-wrapped",
+            name, len
         ),
         reason_code: "openvpn_packet_structure",
         incomplete: false,
@@ -409,10 +390,19 @@ mod tests {
         let mut p = vec![0u8; 14];
         p[0] = 7 << 3;
         p[1] = 1;
+        p[9] = 5;
         let obs = detect_openvpn(&p, Transport::Udp).unwrap();
         assert_eq!(obs.stage, "control_hard_reset_client_v2");
         p[0] = 0;
         assert!(detect_openvpn(&p, Transport::Udp).is_none());
+        // DNS/random short UDP payloads must not match a hard-reset opcode.
+        let mut dns_like = vec![
+            0x48, 0x01, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 7, b'a', b'x', b'i', b'o', b'n',
+            0, 0, 1, 0, 1,
+        ];
+        assert!(detect_openvpn(&dns_like, Transport::Udp).is_none());
+        dns_like.truncate(35);
+        assert!(detect_openvpn(&dns_like, Transport::Udp).is_none());
     }
 
     #[test]

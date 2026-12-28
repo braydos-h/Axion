@@ -228,7 +228,10 @@ impl FrameSource for AfPacketSource {
                 self.fd,
                 msgs.as_mut_ptr(),
                 n as libc::c_uint,
-                0,
+                // Return as soon as at least one packet is available instead of
+                // waiting for a full batch or the 500 ms socket timeout, so
+                // flows become visible in near real time.
+                libc::MSG_WAITFORONE,
                 std::ptr::null_mut(),
             )
         };

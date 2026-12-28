@@ -38,8 +38,44 @@ def run(cmd, timeout=120, check=False, input_text=None):
     return p
 
 
+class Completed:
+    def __init__(self, returncode, stdout, stderr):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
 def ssh(host, script, timeout=180, check=False):
-    return run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host, "bash -s"], timeout=timeout, check=check, input_text=script)
+    # Send LF bytes explicitly: Windows text-mode stdin would translate to CRLF.
+    p = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host, "bash -s"],
+        input=script.replace("\r\n", "\n").encode("utf-8"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+    )
+    res = Completed(p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"))
+    if check and res.returncode != 0:
+        raise RuntimeError("ssh script failed (%s) on %s: %s\n%s" % (res.returncode, host, res.stdout[-1500:], res.stderr[-1500:]))
+    return res
+
+
+def linux_path(path):
+    s = str(pathlib.Path(path).resolve())
+    if os.name == "nt" and len(s) >= 2 and s[1] == ":":
+        drive = s[0].lower()
+        rest = s[2:].replace("\\", "/")
+        return "/mnt/%s%s" % (drive, rest)
+    return s
+
+
+def exec_linux_binary(binary, args, timeout=60):
+    if os.name == "nt":
+        cmd = ["wsl.exe", "-d", "Ubuntu", "--", linux_path(binary)] + [str(a) for a in args]
+    else:
+        cmd = [str(binary)] + [str(a) for a in args]
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    return Completed(p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"))
 
 
 def scp_to(host, local, remote, timeout=300):
@@ -201,8 +237,8 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                 raise RuntimeError("installer script sha256 mismatch")
         for h in self.hosts:
             host_run = "%s/%s" % (REMOTE_BASE, self.run_id)
-            script = "set -e; umask 077; mkdir -p %s %s/work %s/nft-state %s/axion-state; chmod 700 %s %s" % (
-                host_run, host_run, host_run, host_run, host_run, TOOLS_REMOTE)
+            script = "set -e; umask 077; mkdir -p %s %s/work %s/nft-state %s/axion-state %s; chmod 700 %s %s %s" % (
+                host_run, host_run, host_run, host_run, TOOLS_REMOTE, host_run, REMOTE_BASE, TOOLS_REMOTE)
             run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", h, script], timeout=60, check=True)
             # tools manifest + scripts + binary
             scp_to(h, ROOT / "lab" / "tools.json", host_run + "/tools.json")
@@ -282,7 +318,7 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
         fixtures = sorted((ROOT / "tests" / "fixtures").glob("*.pcap"))
         replay_out = {"candidate": str(axion_local), "candidate_sha256": sha256_file(axion_local), "fixtures": [], "note": "synthetic diagnostic fixture replay (separate from real lab sessions)"}
         for f in fixtures:
-            p = run([str(axion_local), "inspect", "--pcap", str(f), "--json"], timeout=30)
+            p = exec_linux_binary(axion_local, ["inspect", "--pcap", linux_path(f), "--json"], timeout=30)
             rec = {"fixture": f.name, "rc": p.returncode}
             if p.returncode == 0:
                 try:

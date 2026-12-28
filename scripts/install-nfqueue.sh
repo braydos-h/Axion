@@ -197,7 +197,11 @@ table_exists() {
 }
 
 table_hash() {
-  nft list table inet "$TABLE" | sha256sum | awk '{print $1}'
+  # Counter packet/byte values change with live traffic; normalize them so
+  # ownership conflict detection and rollback compare structure, not counters.
+  nft list table inet "$TABLE" \
+    | sed -E 's/counter packets [0-9]+ bytes [0-9]+/counter packets N bytes N/g' \
+    | sha256sum | awk '{print $1}'
 }
 
 owner_value() {
@@ -358,8 +362,10 @@ snapshot_current() {
 }
 
 latest_snapshot() {
+  # Avoid `head` here: with `set -o pipefail`, closing the pipe early makes
+  # `sort`/SIGPIPE fail the pipeline and hides the snapshot path.
   find "$SNAPSHOT_DIR" -maxdepth 1 -type f -name '*.nft' -printf '%T@ %p\n' 2>/dev/null \
-    | sort -nr | head -n 1 | cut -d' ' -f2-
+    | sort -nr | awk 'NR == 1 { print $2 }'
 }
 
 stop_watchdog() {

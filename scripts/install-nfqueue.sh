@@ -153,7 +153,9 @@ if [[ -z "$ACTION" ]]; then
   ACTION="apply"
 fi
 
-[[ "$QUEUE" =~ ^[0-9]+$ ]] && (( QUEUE >= 0 && QUEUE <= 65535 )) || die "invalid queue number: $QUEUE"
+if ! [[ "$QUEUE" =~ ^[0-9]+$ ]] || (( QUEUE < 0 || QUEUE > 65535 )); then
+  die "invalid queue number: $QUEUE"
+fi
 [[ "$TABLE" =~ ^[A-Za-z_][A-Za-z0-9_]{0,30}$ ]] || die "invalid table name: $TABLE"
 [[ "$TABLE" == axion* ]] || die "table name must start with 'axion' (Axion-owned namespace)"
 [[ "$MODE" == "fail-open" || "$MODE" == "fail-closed" ]] || die "mode must be fail-open or fail-closed"
@@ -486,6 +488,7 @@ do_apply() {
     self="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/$(basename -- "${BASH_SOURCE[0]}")"
     # Detached watchdog independent of this SSH session: if the token is not
     # confirmed before the deadline, restore the exact previous table.
+    # shellcheck disable=SC2016 # expanded by the detached watchdog shell
     setsid bash -c '
       sleep "$1"
       owner="$2"; token="$3"; snapshot="$4"; script="$5"
@@ -593,7 +596,8 @@ do_status() {
     echo "/proc/net/netfilter/nfnetlink_queue not readable"
   fi
   echo "--- recent snapshots ---"
-  ls -1t "$SNAPSHOT_DIR" 2>/dev/null | head -n 10 || true
+  find "$SNAPSHOT_DIR" -maxdepth 1 -type f -name '*.nft' -printf '%T@ %p\n' 2>/dev/null \
+    | sort -nr | head -n 10 | cut -d' ' -f2- || true
 }
 
 case "$ACTION" in

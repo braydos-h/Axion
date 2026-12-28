@@ -8,6 +8,29 @@ permissions:
   contents: read
 
 jobs:
+  installer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Validate shell scripts
+        run: bash -n install.sh scripts/release-manifest.sh scripts/test-installer.sh
+      - name: Installer test suite (standalone, offline staging, signing, rollback)
+        run: bash scripts/test-installer.sh
+      - name: Verify standalone install.sh works alone in an empty directory
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          cp install.sh "$work/install.sh"
+          (cd "$work" && bash ./install.sh --help >/dev/null && bash ./install.sh --version)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: axion-install-sh
+          path: install.sh
+          if-no-files-found: error
+
   build:
     strategy:
       fail-fast: false
@@ -41,8 +64,8 @@ jobs:
           cp config/*.toml package/config/
           cp docs/*.md package/docs/
           cp -r docs/assets package/docs/
-          cp scripts/install-nfqueue.sh package/scripts/
-          cp packaging/axion.service packaging/axion.1 package/packaging/
+          cp scripts/install-nfqueue.sh scripts/release-manifest.sh package/scripts/
+          cp packaging/axion.service packaging/axion.1 packaging/release-key.pub package/packaging/
           tar -C package -czf "dist/axion-v${version}-linux-${ARCH}.tar.gz" \
             axion README.md LICENSE CHANGELOG.md install.sh config docs scripts packaging
           sha256sum "dist/axion-v${version}-linux-${ARCH}.tar.gz"

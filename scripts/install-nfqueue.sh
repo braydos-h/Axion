@@ -506,7 +506,7 @@ do_apply() {
   hash="$(table_hash)"
   local watchdog=""
   if (( ARM_TIMEOUT > 0 )); then
-    token="$( (command -v openssl >/dev/null 2>&1 && openssl rand -hex 12) || cat /proc/sys/kernel/random/uuid | tr -d '-')"
+    token="$( (command -v openssl >/dev/null 2>&1 && openssl rand -hex 12) || tr -d '-' < /proc/sys/kernel/random/uuid)"
     armed_until=$(( $(date +%s) + ARM_TIMEOUT ))
     local self
     self="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/$(basename -- "${BASH_SOURCE[0]}")"

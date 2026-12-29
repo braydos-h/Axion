@@ -42,6 +42,7 @@ pub fn parse_quic(data: &[u8]) -> Option<QuicInfo> {
 }
 
 pub(crate) fn parse_quic_with_fingerprints(data: &[u8], fingerprints: bool) -> Option<QuicInfo> {
+    let data = &data[..data.len().min(super::MAX_INSPECT_BYTES)];
     if data.len() < 7 || data[0] & 0x80 == 0 || data[0] & 0x40 == 0 {
         return None;
     }
@@ -88,14 +89,16 @@ pub(crate) fn parse_quic_with_fingerprints(data: &[u8], fingerprints: bool) -> O
     if !is_initial {
         return Some(info);
     }
-    let token_len = read_varint(data, &mut pos)? as usize;
-    if token_len > data.len().saturating_sub(pos) {
+    let token_len = to_usize(read_varint(data, &mut pos)?)?;
+    if token_len > data.len() - pos {
         return None;
     }
     info.token_len = token_len;
     pos += token_len;
-    let length = read_varint(data, &mut pos)? as usize;
-    if length == 0 || pos + length > data.len() {
+    let Some(length) = to_usize(read_varint(data, &mut pos)?) else {
+        return Some(info);
+    };
+    if length == 0 || length > data.len() - pos {
         return Some(info);
     }
     let pn_offset = pos;
@@ -104,14 +107,11 @@ pub(crate) fn parse_quic_with_fingerprints(data: &[u8], fingerprints: bool) -> O
     let Some(keys) = derive_initial_keys(version, &dcid) else {
         return Some(info);
     };
-    let Some((plaintext, pn, pn_len)) = decrypt_initial(data, pn_offset, packet_end, &keys) else {
+    let Some((plaintext, _, _)) = decrypt_initial(data, pn_offset, packet_end, &keys) else {
         return Some(info);
     };
     info.decrypted = true;
-    let _ = pn;
-    let frames = parse_frames(&plaintext, &mut info, fingerprints);
-    let _ = frames;
-    let _ = pn_len;
+    parse_frames(&plaintext, &mut info, fingerprints);
     Some(info)
 }
 
@@ -211,10 +211,10 @@ fn decrypt_initial(
     Some((plaintext, pn, pn_len))
 }
 
-fn parse_frames(buf: &[u8], info: &mut QuicInfo, fingerprints: bool) -> Vec<String> {
+fn parse_frames(buf: &[u8], info: &mut QuicInfo, fingerprints: bool) {
     let mut pos = 0usize;
     let mut frames = Vec::new();
-    let mut crypto_parts: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut crypto_parts = Vec::new();
     let mut guard = 0;
     while pos < buf.len() && guard < 256 {
         guard += 1;
@@ -256,7 +256,7 @@ fn parse_frames(buf: &[u8], info: &mut QuicInfo, fingerprints: bool) -> Vec<Stri
                 if len > buf.len().saturating_sub(pos) {
                     break;
                 }
-                crypto_parts.push((offset, buf[pos..pos + len].to_vec()));
+                crypto_parts.push((offset, &buf[pos..pos + len]));
                 info.crypto_bytes += len;
                 pos += len;
                 frames.push("crypto".to_string());
@@ -352,18 +352,17 @@ fn parse_frames(buf: &[u8], info: &mut QuicInfo, fingerprints: bool) -> Vec<Stri
     crypto_parts.sort_by_key(|(offset, _)| *offset);
     let mut crypto = Vec::new();
     for (offset, part) in crypto_parts {
-        let offset = offset as usize;
+        let Some(offset) = to_usize(offset) else {
+            break;
+        };
         if offset == crypto.len() {
-            crypto.extend_from_slice(&part);
+            crypto.extend_from_slice(part);
         } else if offset < crypto.len() {
             let skip = crypto.len() - offset;
             if skip < part.len() {
                 crypto.extend_from_slice(&part[skip..]);
             }
         } else {
-            break;
-        }
-        if crypto.len() > super::MAX_INSPECT_BYTES {
             break;
         }
     }
@@ -373,8 +372,7 @@ fn parse_frames(buf: &[u8], info: &mut QuicInfo, fingerprints: bool) -> Vec<Stri
             frames.push("tls_client_hello".to_string());
         }
     }
-    info.frames = frames.clone();
-    frames
+    info.frames = frames;
 }
 
 fn skip_ack(buf: &[u8], pos: &mut usize, ecn: bool) -> Option<()> {

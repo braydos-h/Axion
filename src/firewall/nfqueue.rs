@@ -4,6 +4,7 @@
 //! parsed at L3 (the kernel strips the Ethernet header for NFQUEUE). Verdicts
 //! are batched into netlink datagrams for throughput.
 
+use std::collections::VecDeque;
 use std::io;
 use std::os::fd::RawFd;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -72,6 +73,8 @@ pub struct NfQueue {
     queue_num: u16,
     seq: u32,
     recv_buf: Vec<u8>,
+    pending: VecDeque<QueuePacket>,
+    receive_error: Option<io::Error>,
     fail_open: bool,
 }
 
@@ -105,6 +108,8 @@ impl NfQueue {
             queue_num,
             seq: 1,
             recv_buf: vec![0u8; RECV_BUFFER],
+            pending: VecDeque::new(),
+            receive_error: None,
             fail_open,
         };
         queue.configure(queue_max_len, copy_range)?;
@@ -146,15 +151,22 @@ impl NfQueue {
             tv_sec: 0,
             tv_usec: VERDICT_TIMEOUT_MS * 1000,
         };
+        // Startup and shutdown rely on blocking reads having a timeout.
         // SAFETY: valid timeval for SO_RCVTIMEO.
-        unsafe {
+        let rc = unsafe {
             libc::setsockopt(
                 self.fd,
                 libc::SOL_SOCKET,
                 libc::SO_RCVTIMEO,
                 &timeout as *const libc::timeval as *const libc::c_void,
                 std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-            );
+            )
+        };
+        if rc < 0 {
+            return Err(io::Error::other(format!(
+                "set NFQUEUE receive timeout failed: {}",
+                io::Error::last_os_error()
+            )));
         }
 
         // Bind this userspace client to the queue.
@@ -174,14 +186,6 @@ impl NfQueue {
         );
         self.config(attrs)?;
 
-        // Copy mode: full packets up to copy_range.
-        let mut params = Vec::with_capacity(5);
-        params.extend_from_slice(&copy_range.to_be_bytes());
-        params.push(NFQNL_COPY_PACKET);
-        let mut attrs = Vec::new();
-        put_attr(&mut attrs, NFQA_CFG_PARAMS, &params);
-        self.config(attrs)?;
-
         // Fail-open flag. The mask/flags attributes are network byte order.
         let mask = NFQA_CFG_F_FAIL_OPEN;
         let flags = if self.fail_open {
@@ -193,7 +197,14 @@ impl NfQueue {
         put_attr(&mut attrs, NFQA_CFG_MASK, &mask.to_be_bytes());
         put_attr(&mut attrs, NFQA_CFG_FLAGS, &flags.to_be_bytes());
         self.config(attrs)?;
-        Ok(())
+
+        // Start receiving packets after the queue limits and fail mode are set.
+        let mut params = Vec::with_capacity(5);
+        params.extend_from_slice(&copy_range.to_be_bytes());
+        params.push(NFQNL_COPY_PACKET);
+        let mut attrs = Vec::new();
+        put_attr(&mut attrs, NFQA_CFG_PARAMS, &params);
+        self.config(attrs)
     }
 
     fn config(&mut self, attrs: Vec<u8>) -> io::Result<()> {
@@ -264,30 +275,18 @@ impl NfQueue {
                 }
                 return Err(err);
             }
-            let data = &self.recv_buf[..n as usize];
-            let mut offset = 0usize;
-            while offset + 16 <= data.len() {
-                let len = u32::from_ne_bytes(data[offset..offset + 4].try_into().unwrap()) as usize;
-                if len < 16 || offset + len > data.len() {
-                    break;
-                }
-                let msg_type = u16::from_ne_bytes(data[offset + 4..offset + 6].try_into().unwrap());
-                let msg_seq = u32::from_ne_bytes(data[offset + 8..offset + 12].try_into().unwrap());
+            let mut ack = None;
+            for msg in netlink_messages(&self.recv_buf[..n as usize]) {
+                let msg_type = u16::from_ne_bytes([msg[4], msg[5]]);
+                let msg_seq = u32::from_ne_bytes([msg[8], msg[9], msg[10], msg[11]]);
                 if msg_type == NLMSG_ERROR && msg_seq == seq {
-                    if len < 20 {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "short netlink ack",
-                        ));
-                    }
-                    let code =
-                        i32::from_ne_bytes(data[offset + 16..offset + 20].try_into().unwrap());
-                    if code == 0 {
-                        return Ok(());
-                    }
-                    return Err(io::Error::from_raw_os_error(-code));
+                    ack = Some(netlink_status(msg));
+                } else if msg_type == (NFNL_SUBSYS_QUEUE << 8) | NFQNL_MSG_PACKET {
+                    self.pending.extend(parse_packet(msg));
                 }
-                offset += align4(len);
+            }
+            if let Some(result) = ack {
+                return result;
             }
         }
         Err(io::Error::new(
@@ -298,9 +297,8 @@ impl NfQueue {
 
     /// Receive up to `max` queued packets. Returns an empty vector on timeout.
     pub fn recv_batch(&mut self, max: usize) -> io::Result<Vec<QueuePacket>> {
-        let mut out = Vec::new();
-        let mut first = true;
-        while out.len() < max {
+        let mut first = self.pending.is_empty();
+        while self.pending.len() < max && self.receive_error.is_none() {
             // Block only for the first datagram (SO_RCVTIMEO bounds shutdown
             // latency); drain the rest of the available queue non-blocking so
             // verdicts can be batched without adding a timeout per packet.
@@ -316,42 +314,37 @@ impl NfQueue {
             };
             if n < 0 {
                 let err = io::Error::last_os_error();
-                return match err.kind() {
+                match err.kind() {
                     io::ErrorKind::WouldBlock
                     | io::ErrorKind::TimedOut
-                    | io::ErrorKind::Interrupted => Ok(out),
-                    _ => Err(err),
-                };
+                    | io::ErrorKind::Interrupted => {}
+                    _ => self.receive_error = Some(err),
+                }
+                break;
             }
             first = false;
             if n == 0 {
                 break;
             }
-            let data = &self.recv_buf[..n as usize];
-            let mut offset = 0usize;
-            while offset + 16 <= data.len() {
-                let len = u32::from_ne_bytes(data[offset..offset + 4].try_into().unwrap()) as usize;
-                if len < 16 || offset + len > data.len() {
-                    break;
-                }
-                let msg_type = u16::from_ne_bytes(data[offset + 4..offset + 6].try_into().unwrap());
+            for msg in netlink_messages(&self.recv_buf[..n as usize]) {
+                let msg_type = u16::from_ne_bytes([msg[4], msg[5]]);
                 if msg_type == NLMSG_ERROR {
-                    if len >= 20 {
-                        let code =
-                            i32::from_ne_bytes(data[offset + 16..offset + 20].try_into().unwrap());
-                        if code != 0 {
-                            return Err(io::Error::from_raw_os_error(-code));
-                        }
+                    if let Err(err) = netlink_status(msg) {
+                        self.receive_error.get_or_insert(err);
                     }
                 } else if msg_type == (NFNL_SUBSYS_QUEUE << 8) | NFQNL_MSG_PACKET {
-                    if let Some(packet) = parse_packet(&data[offset..offset + len]) {
-                        out.push(packet);
-                    }
+                    self.pending.extend(parse_packet(msg));
                 }
-                offset += align4(len);
             }
         }
-        Ok(out)
+        // Already received packets still need verdicts if a later receive fails.
+        if self.pending.is_empty() {
+            if let Some(err) = self.receive_error.take() {
+                return Err(err);
+            }
+        }
+        let count = max.min(self.pending.len());
+        Ok(self.pending.drain(..count).collect())
     }
 
     pub fn send_verdicts(&mut self, verdicts: &[(u32, Verdict)]) -> io::Result<()> {
@@ -391,6 +384,34 @@ impl Drop for NfQueue {
         unsafe {
             libc::close(self.fd);
         }
+    }
+}
+
+fn netlink_messages(mut data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::from_fn(move || {
+        let header = data.get(..16)?;
+        let len = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        if len < header.len() {
+            return None;
+        }
+        let msg = data.get(..len)?;
+        data = data.get(align4(len)..).unwrap_or_default();
+        Some(msg)
+    })
+}
+
+fn netlink_status(msg: &[u8]) -> io::Result<()> {
+    let code = msg
+        .get(16..20)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(i32::from_ne_bytes);
+    match code {
+        Some(0) => Ok(()),
+        Some(code) if (-4095..0).contains(&code) => Err(io::Error::from_raw_os_error(-code)),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid netlink status",
+        )),
     }
 }
 
@@ -509,6 +530,33 @@ mod tests {
         assert_eq!(out.len(), 8);
         put_attr(&mut out, 2, &[4, 5, 6, 7, 8]);
         assert_eq!(out.len(), 20);
+    }
+
+    #[test]
+    fn received_packets_are_delivered_before_receive_errors() {
+        use std::os::fd::IntoRawFd;
+
+        let fd = std::fs::File::open("/dev/null").unwrap().into_raw_fd();
+        let mut queue = NfQueue {
+            fd,
+            queue_num: 1,
+            seq: 1,
+            recv_buf: Vec::new(),
+            pending: VecDeque::from([QueuePacket {
+                id: 42,
+                payload: None,
+                timestamp: None,
+                hook: 0,
+                hw_protocol: 0,
+            }]),
+            receive_error: Some(io::Error::from_raw_os_error(libc::ENOBUFS)),
+            fail_open: true,
+        };
+        assert_eq!(queue.recv_batch(8).unwrap()[0].id, 42);
+        assert_eq!(
+            queue.recv_batch(8).unwrap_err().raw_os_error(),
+            Some(libc::ENOBUFS)
+        );
     }
 
     #[test]

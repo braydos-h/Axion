@@ -117,11 +117,11 @@ pub struct IcmpMessage<'a> {
 pub(super) fn parse(
     protocol: IpProtocol,
     buf: &[u8],
-    _ip_truncated: bool,
+    declared_len: usize,
 ) -> Result<L4<'_>, ParseError> {
     match protocol {
         IpProtocol::TCP => parse_tcp(buf),
-        IpProtocol::UDP => parse_udp(buf),
+        IpProtocol::UDP => parse_udp(buf, declared_len),
         IpProtocol::ICMP => parse_icmp(buf, false),
         IpProtocol::ICMPV6 => parse_icmp(buf, true),
         other => Ok(L4::Other {
@@ -153,19 +153,19 @@ fn parse_tcp(buf: &[u8]) -> Result<L4<'_>, ParseError> {
     }))
 }
 
-fn parse_udp(buf: &[u8]) -> Result<L4<'_>, ParseError> {
+fn parse_udp(buf: &[u8], declared_len: usize) -> Result<L4<'_>, ParseError> {
     if buf.len() < 8 {
         return Err(ParseError::Truncated("UDP header"));
     }
     let udp_len = u16::from_be_bytes([buf[4], buf[5]]) as usize;
-    let end = if udp_len == 0 {
-        // IPv6 jumbogram convention; use captured bytes.
-        buf.len()
-    } else if udp_len < 8 {
+    // A zero length is valid only for IPv6 jumbograms, which L3 rejects.
+    if udp_len < 8 {
         return Err(ParseError::Malformed("UDP length below header size"));
-    } else {
-        udp_len.min(buf.len())
-    };
+    }
+    if udp_len > declared_len {
+        return Err(ParseError::Malformed("UDP length exceeds IP payload"));
+    }
+    let end = udp_len.min(buf.len());
     Ok(L4::Udp(UdpDatagram {
         src_port: u16::from_be_bytes([buf[0], buf[1]]),
         dst_port: u16::from_be_bytes([buf[2], buf[3]]),
@@ -205,11 +205,14 @@ mod tests {
     }
 
     #[test]
-    fn udp_zero_length_uses_captured() {
+    fn udp_length_respects_the_ip_boundary() {
         let mut buf = [0u8; 12];
-        buf[4..6].copy_from_slice(&0u16.to_be_bytes());
         buf[8..].copy_from_slice(b"data");
-        let L4::Udp(udp) = parse_udp(&buf).unwrap() else {
+        assert!(parse_udp(&buf, 12).is_err());
+        buf[4..6].copy_from_slice(&16u16.to_be_bytes());
+        assert!(parse_udp(&buf, 12).is_err());
+        assert!(parse_udp(&buf, 15).is_err());
+        let L4::Udp(udp) = parse_udp(&buf, 16).unwrap() else {
             panic!()
         };
         assert_eq!(udp.payload, b"data");

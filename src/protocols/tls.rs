@@ -3,8 +3,9 @@ use std::collections::HashSet;
 use md5::{Digest, Md5};
 use serde::Serialize;
 use sha2::Sha256;
+use std::fmt::{Display, Write};
 
-use super::looks_like_tls_record;
+use super::{looks_like_tls_record, MAX_INSPECT_BYTES};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GreaseValues {
@@ -107,6 +108,7 @@ pub fn parse_tls(data: &[u8]) -> Option<TlsInfo> {
 }
 
 pub(crate) fn parse_tls_with_status(data: &[u8], fingerprints: bool) -> (Option<TlsInfo>, bool) {
+    let data = &data[..data.len().min(MAX_INSPECT_BYTES)];
     if !looks_like_tls_record(data) || data[0] != 22 {
         let partial_header = data.len() < 5
             && data.first() == Some(&22)
@@ -165,6 +167,7 @@ pub(crate) fn parse_quic_client_hello_with_fingerprints(
     data: &[u8],
     fingerprints: bool,
 ) -> Option<TlsInfo> {
+    let data = &data[..data.len().min(MAX_INSPECT_BYTES)];
     if data.first() != Some(&1) {
         return None;
     }
@@ -475,18 +478,37 @@ fn ja3_list(values: &[u16]) -> String {
 }
 
 fn ja3_string(info: &TlsInfo) -> String {
-    format!(
-        "{},{},{},{},{}",
-        info.legacy_version,
-        ja3_list(&info.cipher_suites),
-        ja3_list(&info.extensions),
-        ja3_list(&info.supported_groups),
-        info.ec_point_formats
+    let mut output = info.legacy_version.to_string();
+    append_ja3_field(
+        &mut output,
+        info.cipher_suites
             .iter()
-            .map(u8::to_string)
-            .collect::<Vec<_>>()
-            .join("-")
-    )
+            .copied()
+            .filter(|v| !is_grease(*v)),
+    );
+    append_ja3_field(
+        &mut output,
+        info.extensions.iter().copied().filter(|v| !is_grease(*v)),
+    );
+    append_ja3_field(
+        &mut output,
+        info.supported_groups
+            .iter()
+            .copied()
+            .filter(|v| !is_grease(*v)),
+    );
+    append_ja3_field(&mut output, info.ec_point_formats.iter().copied());
+    output
+}
+
+fn append_ja3_field<T: Display>(output: &mut String, values: impl IntoIterator<Item = T>) {
+    output.push(',');
+    for (index, value) in values.into_iter().enumerate() {
+        if index > 0 {
+            output.push('-');
+        }
+        let _ = write!(output, "{value}");
+    }
 }
 
 fn ja4_string(info: &TlsInfo, [alpn_first, alpn_last]: [char; 2]) -> String {
@@ -649,6 +671,10 @@ mod tests {
         assert_eq!(info.sni.as_deref(), Some("example.com"));
         assert_eq!(info.alpn, vec!["h2", "http/1.1"]);
         assert_eq!(info.supported_versions, vec![0x0304]);
+        assert_eq!(
+            info.ja3.as_deref(),
+            Some("771,4865-4866,0-10-11-16-43,29-23,0")
+        );
         assert!(!info.ja3_hash.unwrap().is_empty());
         assert!(!info.truncated);
     }

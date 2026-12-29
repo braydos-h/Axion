@@ -86,7 +86,7 @@ pub fn parse_dns(data: &[u8], tcp: bool) -> Option<DnsInfo> {
         ..Default::default()
     };
     for _ in 0..qdcount {
-        let name = read_name(message, &mut pos, 0)?;
+        let name = read_name(message, &mut pos, message.len())?;
         if pos + 4 > message.len() {
             return None;
         }
@@ -105,8 +105,9 @@ pub fn parse_dns(data: &[u8], tcp: bool) -> Option<DnsInfo> {
     // Skip authority/additional records: only answer names/addresses are useful
     // to the classifier and bounded parsing keeps the hot path predictable.
     for _ in 0..ancount.min(32) {
-        let name = read_name(message, &mut pos, 0)?;
+        read_name(message, &mut pos, message.len())?;
         if pos + 10 > message.len() {
+            info.truncated = true;
             break;
         }
         let rtype = u16::from_be_bytes([message[pos], message[pos + 1]]);
@@ -132,7 +133,8 @@ pub fn parse_dns(data: &[u8], tcp: bool) -> Option<DnsInfo> {
             }
             2 | 5 | 12 => {
                 let mut p = pos;
-                if let Some(target) = read_name(message, &mut p, 0) {
+                let end = pos + rdlen;
+                if let Some(target) = read_name(message, &mut p, end).filter(|_| p == end) {
                     info.answers.push(target.clone());
                     info.answer_names.push(target);
                 }
@@ -140,7 +142,6 @@ pub fn parse_dns(data: &[u8], tcp: bool) -> Option<DnsInfo> {
             _ => {}
         }
         pos += rdlen;
-        let _ = name;
     }
     // qdcount must be at least one for a useful classification, and a response
     // without questions is suspicious but still valid DNS.
@@ -150,17 +151,14 @@ pub fn parse_dns(data: &[u8], tcp: bool) -> Option<DnsInfo> {
     Some(info)
 }
 
-fn read_name(packet: &[u8], pos: &mut usize, depth: usize) -> Option<String> {
-    if depth > 16 {
-        return None;
-    }
+fn read_name(packet: &[u8], pos: &mut usize, mut end: usize) -> Option<String> {
     let mut cursor = *pos;
     let mut labels: Vec<String> = Vec::new();
     let mut jumped = false;
     let mut jumps = 0;
     let mut total_len = 0usize;
     loop {
-        let byte = *packet.get(cursor)?;
+        let byte = *packet.get(..end)?.get(cursor)?;
         if byte == 0 {
             if !jumped {
                 *pos = cursor + 1;
@@ -168,16 +166,19 @@ fn read_name(packet: &[u8], pos: &mut usize, depth: usize) -> Option<String> {
             break;
         }
         if byte & 0xc0 == 0xc0 {
-            let next = *packet.get(cursor + 1)?;
+            let next = *packet.get(..end)?.get(cursor + 1)?;
             let pointer = (((byte & 0x3f) as usize) << 8) | next as usize;
+            // A compression pointer refers to an earlier occurrence of the
+            // name. The bytes at the current position must fit in its field.
+            if pointer >= cursor || jumps >= 16 {
+                return None;
+            }
             if !jumped {
                 *pos = cursor + 2;
                 jumped = true;
             }
-            if pointer >= packet.len() || jumps > 16 {
-                return None;
-            }
             jumps += 1;
+            end = cursor;
             cursor = pointer;
             continue;
         }
@@ -185,7 +186,7 @@ fn read_name(packet: &[u8], pos: &mut usize, depth: usize) -> Option<String> {
             return None;
         }
         let len = byte as usize;
-        if len == 0 || len > 63 || cursor + 1 + len > packet.len() {
+        if cursor + 1 + len > end {
             return None;
         }
         let label = &packet[cursor + 1..cursor + 1 + len];
@@ -253,6 +254,21 @@ mod tests {
         let info = parse_dns(&framed, true).unwrap();
         assert!(info.tcp);
         assert_eq!(info.questions[0].name, "www.example.com");
+    }
+
+    #[test]
+    fn compressed_name_consumes_only_its_encoded_field() {
+        let msg = query();
+        let answer_name = msg.len() - 16;
+        let mut pos = answer_name;
+        assert_eq!(
+            read_name(&msg, &mut pos, answer_name + 2).as_deref(),
+            Some("www.example.com")
+        );
+        assert_eq!(pos, answer_name + 2);
+
+        let mut pos = answer_name;
+        assert!(read_name(&msg, &mut pos, answer_name + 1).is_none());
     }
 
     #[test]

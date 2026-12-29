@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
 use parking_lot::Mutex;
@@ -11,8 +12,10 @@ use crate::util::{now_ms, random_hex};
 
 pub const SESSION_COOKIE: &str = "axion_session";
 pub const SESSION_TTL_MS: u64 = 8 * 60 * 60 * 1000;
-const LOGIN_WINDOW_MS: u64 = 60_000;
+const LOGIN_WINDOW: Duration = Duration::from_secs(60);
+const LOGIN_CLEANUP_INTERVAL: Duration = Duration::from_secs(1);
 const LOGIN_MAX_FAILURES: u32 = 10;
+const MAX_LOGIN_PEERS: usize = 4096;
 
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -24,14 +27,59 @@ pub struct Session {
 
 pub struct SessionStore {
     sessions: Mutex<HashMap<String, Session>>,
-    failures: Mutex<HashMap<String, (u64, u32)>>,
+    failures: Mutex<LoginFailures>,
+}
+
+#[derive(Default)]
+struct LoginFailures {
+    peers: HashMap<String, (Instant, u32)>,
+    next_cleanup: Option<Instant>,
+}
+
+impl LoginFailures {
+    fn sweep(&mut self, now: Instant) {
+        if self.next_cleanup.is_none_or(|next| now >= next) {
+            self.peers
+                .retain(|_, (started, _)| now.duration_since(*started) < LOGIN_WINDOW);
+            self.next_cleanup = Some(now + LOGIN_CLEANUP_INTERVAL);
+        }
+    }
+
+    fn allows(&mut self, key: &str, now: Instant) -> bool {
+        self.sweep(now);
+        match self.peers.get(key) {
+            Some((started, count)) => {
+                now.duration_since(*started) >= LOGIN_WINDOW || *count < LOGIN_MAX_FAILURES
+            }
+            None => self.peers.len() < MAX_LOGIN_PEERS,
+        }
+    }
+
+    fn record(&mut self, key: &str, now: Instant) {
+        if let Some((started, count)) = self.peers.get_mut(key) {
+            if now.duration_since(*started) >= LOGIN_WINDOW {
+                *started = now;
+                *count = 0;
+            }
+            *count = count.saturating_add(1);
+        } else if self.peers.len() < MAX_LOGIN_PEERS {
+            self.peers.insert(key.to_owned(), (now, 1));
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LoginResult {
+    Accepted,
+    Rejected,
+    RateLimited,
 }
 
 impl SessionStore {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
-            failures: Mutex::new(HashMap::new()),
+            failures: Mutex::new(LoginFailures::default()),
         }
     }
 
@@ -71,29 +119,44 @@ impl SessionStore {
         self.sessions.lock().remove(id);
     }
 
+    pub(crate) fn clear_sessions(&self) {
+        self.sessions.lock().clear();
+    }
+
     /// Returns false when the key is temporarily locked out.
     pub fn allow_login_attempt(&self, key: &str) -> bool {
-        let mut failures = self.failures.lock();
-        let now = now_ms();
-        failures.retain(|_, (started, _)| now.saturating_sub(*started) < LOGIN_WINDOW_MS);
-        failures
-            .get(key)
-            .map(|(_, count)| *count < LOGIN_MAX_FAILURES)
-            .unwrap_or(true)
+        self.failures.lock().allows(key, Instant::now())
     }
 
     pub fn record_login_failure(&self, key: &str) {
         let mut failures = self.failures.lock();
-        let now = now_ms();
-        let entry = failures.entry(key.to_string()).or_insert((now, 0));
-        if now.saturating_sub(entry.0) >= LOGIN_WINDOW_MS {
-            *entry = (now, 0);
-        }
-        entry.1 = entry.1.saturating_add(1);
+        let now = Instant::now();
+        failures.sweep(now);
+        failures.record(key, now);
     }
 
     pub fn clear_login_failures(&self, key: &str) {
-        self.failures.lock().remove(key);
+        self.failures.lock().peers.remove(key);
+    }
+
+    pub(crate) fn authenticate_login(
+        &self,
+        key: &str,
+        supplied: &str,
+        expected: &str,
+    ) -> LoginResult {
+        let mut failures = self.failures.lock();
+        let now = Instant::now();
+        if !failures.allows(key, now) {
+            return LoginResult::RateLimited;
+        }
+        if token_matches(supplied, expected) {
+            failures.peers.remove(key);
+            LoginResult::Accepted
+        } else {
+            failures.record(key, now);
+            LoginResult::Rejected
+        }
     }
 }
 
@@ -320,10 +383,35 @@ mod tests {
         assert!(store.get(&session.id).is_some());
         for _ in 0..LOGIN_MAX_FAILURES {
             assert!(store.allow_login_attempt("peer"));
-            store.record_login_failure("peer");
+            assert_eq!(
+                store.authenticate_login("peer", "incorrect", "correct"),
+                LoginResult::Rejected
+            );
         }
         assert!(!store.allow_login_attempt("peer"));
+        assert_eq!(
+            store.authenticate_login("peer", "correct", "correct"),
+            LoginResult::RateLimited
+        );
         store.clear_login_failures("peer");
-        assert!(store.allow_login_attempt("peer"));
+        assert_eq!(
+            store.authenticate_login("peer", "correct", "correct"),
+            LoginResult::Accepted
+        );
+    }
+
+    #[test]
+    fn login_failure_tracking_is_bounded_and_expires() {
+        let mut failures = LoginFailures::default();
+        let now = Instant::now();
+        for i in 0..MAX_LOGIN_PEERS {
+            let peer = format!("peer-{i}");
+            assert!(failures.allows(&peer, now));
+            failures.record(&peer, now);
+        }
+        assert!(!failures.allows("next-peer", now));
+        assert!(failures.allows("peer-0", now));
+        assert!(failures.allows("next-peer", now + LOGIN_WINDOW));
+        assert!(failures.peers.is_empty());
     }
 }

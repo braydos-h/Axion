@@ -1,7 +1,6 @@
 //! Configuration and policy endpoints: validated writes, rule CRUD, backups,
 //! catalog and draft-policy simulation.
 
-use anyhow::Context;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -78,16 +77,17 @@ pub(crate) fn map_apply_error(err: ConfigApplyError) -> ApiError {
     }
 }
 
+fn parse_config_document(raw: &str) -> anyhow::Result<DocumentMut> {
+    raw.parse::<DocumentMut>()
+        .map_err(|_| anyhow::anyhow!("invalid TOML configuration document"))
+}
+
 fn redact_config_text(raw: &str) -> anyhow::Result<String> {
-    let mut doc = raw
-        .parse::<DocumentMut>()
-        .context("parse configuration file for redaction")?;
+    let mut doc = parse_config_document(raw)?;
     if let Some(api) = doc.get_mut("api") {
         match api {
-            Item::Table(table) => {
-                if table.get("token").is_some() {
-                    table["token"] = toml_edit::value(REDACTED);
-                }
+            Item::Table(table) if table.get("token").is_some() => {
+                table["token"] = toml_edit::value(REDACTED);
             }
             Item::Value(toml_edit::Value::InlineTable(table)) if table.get("token").is_some() => {
                 table.insert("token", toml_edit::Value::from(REDACTED));
@@ -117,10 +117,8 @@ fn redact_config_text(raw: &str) -> anyhow::Result<String> {
 
 fn redact_pihole_item(item: &mut Item) {
     match item {
-        Item::Table(table) => {
-            if table.get("password").is_some() {
-                table["password"] = toml_edit::value(REDACTED);
-            }
+        Item::Table(table) if table.get("password").is_some() => {
+            table["password"] = toml_edit::value(REDACTED);
         }
         Item::Value(toml_edit::Value::InlineTable(table)) if table.get("password").is_some() => {
             table.insert("password", toml_edit::Value::from(REDACTED));
@@ -192,13 +190,11 @@ fn file_config_pihole_password(runtime: &Runtime) -> Option<String> {
 
 fn unredact_pihole_item(item: &mut Item, file_password: Option<&str>) {
     match item {
-        Item::Table(table) => {
-            if table.get("password").and_then(Item::as_str) == Some(REDACTED) {
-                match file_password {
-                    Some(password) => table["password"] = toml_edit::value(password),
-                    None => {
-                        table.remove("password");
-                    }
+        Item::Table(table) if table.get("password").and_then(Item::as_str) == Some(REDACTED) => {
+            match file_password {
+                Some(password) => table["password"] = toml_edit::value(password),
+                None => {
+                    table.remove("password");
                 }
             }
         }
@@ -228,13 +224,11 @@ fn unredact_config_text(
     };
     if let Some(api) = doc.get_mut("api") {
         match api {
-            Item::Table(table) => {
-                if table.get("token").and_then(Item::as_str) == Some(REDACTED) {
-                    match file_token {
-                        Some(token) => table["token"] = toml_edit::value(token),
-                        None => {
-                            table.remove("token");
-                        }
+            Item::Table(table) if table.get("token").and_then(Item::as_str) == Some(REDACTED) => {
+                match file_token {
+                    Some(token) => table["token"] = toml_edit::value(token),
+                    None => {
+                        table.remove("token");
                     }
                 }
             }
@@ -458,8 +452,7 @@ fn set_rules_in_doc(doc: &mut DocumentMut, rules: &[RuleConfig]) -> Result<(), A
 
 pub(crate) fn current_document(runtime: &Runtime) -> Result<DocumentMut, ApiError> {
     let raw = runtime.raw_config_text().map_err(ApiError::from_anyhow)?;
-    raw.parse::<DocumentMut>()
-        .map_err(|err| ApiError::internal(format!("configuration document: {err}")))
+    parse_config_document(&raw).map_err(ApiError::from_anyhow)
 }
 
 async fn create_rule(
@@ -1312,6 +1305,9 @@ password = "pihole-super-secret"
 
     #[test]
     fn invalid_toml_fails_closed_when_redacting() {
-        assert!(redact_config_text("[api\ntoken = \"secret\"").is_err());
+        let error = redact_config_text("api = { token = \"fixture-secret\"")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "invalid TOML configuration document");
     }
 }

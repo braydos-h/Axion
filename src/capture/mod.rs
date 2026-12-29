@@ -30,9 +30,8 @@ pub struct CaptureSourceStats {
     pub drops: u64,
 }
 
-/// Convert source-reported kernel counters into a delta. Handles both
-/// cumulative counters (libpcap) and read-and-clear counters (some packet
-/// socket configurations): a decrease indicates the kernel reset its stats.
+/// Convert a cumulative source counter into a delta. A decrease indicates
+/// that the counter reset or wrapped since the previous read.
 pub(crate) fn counter_delta(current: u64, last: &mut u64) -> u64 {
     let delta = if current < *last {
         current

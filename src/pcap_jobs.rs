@@ -1,6 +1,8 @@
 //! Bounded offline capture analysis jobs for the console's PCAP Lab.
 
 use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -8,10 +10,11 @@ use std::sync::Arc;
 use anyhow::{bail, Context, Result};
 use parking_lot::Mutex;
 use serde::Serialize;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::config::Config;
 use crate::inspect::{inspect_with, InspectReport};
-use crate::util::{atomic_write_private, now_ms, random_hex};
+use crate::util::{now_ms, random_hex};
 
 const MAX_JOBS: usize = 20;
 const MAX_RUNNING: usize = 2;
@@ -65,11 +68,22 @@ struct JobHandle {
     info: Mutex<JobInfo>,
     cancel: Arc<AtomicBool>,
     progress: Arc<AtomicU64>,
+}
+
+pub(crate) struct PcapUpload {
     path: PathBuf,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl Drop for PcapUpload {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 pub struct PcapManager {
     jobs: Mutex<HashMap<String, Arc<JobHandle>>>,
+    active: Arc<Semaphore>,
     dir: PathBuf,
 }
 
@@ -97,37 +111,65 @@ impl PcapManager {
         cleanup_dir(&dir);
         Ok(Arc::new(Self {
             jobs: Mutex::new(HashMap::new()),
+            active: Arc::new(Semaphore::new(MAX_RUNNING)),
             dir,
         }))
     }
 
-    /// Create an owner-only destination for a streamed upload. The caller
-    /// must remove it if it decides not to submit the job.
+    /// Generate a temporary destination path without opening the file.
     pub fn new_upload_path(&self) -> Result<PathBuf> {
         std::fs::create_dir_all(&self.dir)?;
         Ok(self.dir.join(format!("upload-{}.pcap", random_hex(12))))
     }
 
+    fn reserve_slot(&self) -> Result<OwnedSemaphorePermit> {
+        Arc::clone(&self.active)
+            .try_acquire_owned()
+            .with_context(|| {
+                format!("PCAP analysis is busy ({MAX_RUNNING} uploads or jobs active)")
+            })
+    }
+
+    pub(crate) fn begin_upload(&self) -> Result<(PcapUpload, File)> {
+        let slot = self.reserve_slot()?;
+        let path = self.new_upload_path()?;
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&path).context("create temporary capture")?;
+        Ok((PcapUpload { path, _slot: slot }, file))
+    }
+
     pub fn submit(&self, path: PathBuf, name: String, config: Config) -> Result<PcapJobSummary> {
+        let slot = self.reserve_slot()?;
+        self.submit_reserved(name, config, || PcapUpload { path, _slot: slot })
+    }
+
+    pub(crate) fn submit_upload(
+        &self,
+        upload: PcapUpload,
+        name: String,
+        config: Config,
+    ) -> Result<PcapJobSummary> {
+        self.submit_reserved(name, config, || upload)
+    }
+
+    fn submit_reserved(
+        &self,
+        name: String,
+        config: Config,
+        take_upload: impl FnOnce() -> PcapUpload,
+    ) -> Result<PcapJobSummary> {
         let mut jobs = self.jobs.lock();
         purge_expired(&mut jobs);
-        let running = jobs
-            .values()
-            .filter(|job| {
-                matches!(
-                    job.info.lock().status,
-                    JobStatus::Queued | JobStatus::Running
-                )
-            })
-            .count();
-        if running >= MAX_RUNNING {
-            bail!(
-                "PCAP analysis queue is busy ({MAX_RUNNING} jobs running); wait for one to finish"
-            );
-        }
         if jobs.len() >= MAX_JOBS {
             bail!("PCAP job limit reached; delete an old analysis first");
         }
+        let upload = take_upload();
         let id = random_hex(8);
         let created_ms = now_ms();
         let display_name = sanitize_name(&name);
@@ -144,35 +186,22 @@ impl PcapManager {
             }),
             cancel: Arc::new(AtomicBool::new(false)),
             progress: Arc::new(AtomicU64::new(0)),
-            path,
         });
         let summary = summary_of(&handle);
         let worker_handle = Arc::clone(&handle);
-        if let Err(err) = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name(format!("axion-pcap-{id}"))
-            .spawn(move || run_job(worker_handle, config, MAX_FLOWS))
-        {
-            let _ = std::fs::remove_file(&handle.path);
-            return Err(err).context("spawn pcap worker");
-        }
-        jobs.insert(id, Arc::clone(&handle));
-        drop(jobs);
+            .spawn(move || run_job(worker_handle, upload, config, MAX_FLOWS))
+            .context("spawn pcap worker")?;
+        jobs.insert(id, handle);
         Ok(summary)
     }
 
     pub fn submit_bytes(&self, bytes: &[u8], name: &str, config: Config) -> Result<PcapJobSummary> {
-        let path = self.new_upload_path()?;
-        if let Err(err) = atomic_write_private(&path, bytes) {
-            let _ = std::fs::remove_file(&path);
-            return Err(err).context("store temporary capture");
-        }
-        match self.submit(path.clone(), name.to_string(), config) {
-            Ok(job) => Ok(job),
-            Err(err) => {
-                let _ = std::fs::remove_file(&path);
-                Err(err)
-            }
-        }
+        let (upload, mut file) = self.begin_upload()?;
+        file.write_all(bytes).context("store temporary capture")?;
+        drop(file);
+        self.submit_upload(upload, name.to_string(), config)
     }
 
     pub fn list(&self) -> Vec<PcapJobSummary> {
@@ -207,31 +236,27 @@ impl PcapManager {
         let mut jobs = self.jobs.lock();
         if let Some(job) = jobs.remove(id) {
             job.cancel.store(true, Ordering::Relaxed);
-            let _ = std::fs::remove_file(&job.path);
             return true;
         }
         false
     }
 }
 
-fn run_job(handle: Arc<JobHandle>, config: Config, limit: usize) {
+fn run_job(handle: Arc<JobHandle>, upload: PcapUpload, config: Config, limit: usize) {
     {
         let mut info = handle.info.lock();
         info.status = JobStatus::Running;
         info.started_ms = Some(now_ms());
     }
-    let path = handle.path.clone();
-    let job_path = path.clone();
     let cancel = Arc::clone(&handle.cancel);
     let progress = Arc::clone(&handle.progress);
-    let result = std::panic::catch_unwind(move || {
-        inspect_with(&job_path, config, limit, |records| {
+    let path = &upload.path;
+    let result = std::panic::catch_unwind(|| {
+        inspect_with(path, config, limit, |records| {
             progress.store(records, Ordering::Relaxed);
             !cancel.load(Ordering::Relaxed)
         })
     });
-    // The report is kept in memory; the uploaded capture is no longer needed.
-    let _ = std::fs::remove_file(&path);
     let mut info = handle.info.lock();
     info.finished_ms = Some(now_ms());
     match result {
@@ -253,6 +278,8 @@ fn run_job(handle: Arc<JobHandle>, config: Config, limit: usize) {
             info.status = JobStatus::Failed;
         }
     }
+    // Release the file and slot before the terminal status becomes observable.
+    drop(upload);
 }
 
 fn summary_of(handle: &JobHandle) -> PcapJobSummary {
@@ -300,9 +327,7 @@ fn purge_expired(jobs: &mut HashMap<String, Arc<JobHandle>>) {
         })
         .collect();
     for id in expired {
-        if let Some(job) = jobs.remove(&id) {
-            let _ = std::fs::remove_file(&job.path);
-        }
+        jobs.remove(&id);
     }
 }
 
@@ -331,5 +356,73 @@ fn sanitize_name(name: &str) -> String {
         "capture.pcap".to_string()
     } else {
         clean
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn unfinished_uploads_share_worker_slots_and_drop_their_files() {
+        let manager = PcapManager::new(None).unwrap();
+        let (first, first_file) = manager.begin_upload().unwrap();
+        let (second, second_file) = manager.begin_upload().unwrap();
+        assert!(manager.begin_upload().is_err());
+        let sample = crate::samples::find("benign-dns").unwrap();
+        assert!(manager
+            .submit_bytes(sample.bytes, sample.name, Config::default())
+            .is_err());
+
+        drop(first_file);
+        let path = first.path.clone();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = path.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        drop(first);
+        assert!(!path.exists());
+
+        let job = manager
+            .submit_bytes(sample.bytes, sample.name, Config::default())
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let detail = manager.get(&job.id).unwrap();
+            if detail.summary.status == JobStatus::Completed {
+                assert!(detail.summary.records.unwrap() > 0);
+                break;
+            }
+            assert!(matches!(
+                detail.summary.status,
+                JobStatus::Queued | JobStatus::Running
+            ));
+            assert!(Instant::now() < deadline, "PCAP analysis did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(manager.active.available_permits(), 1);
+        assert_eq!(std::fs::read_dir(&manager.dir).unwrap().count(), 1);
+        drop(second_file);
+        drop(second);
+
+        // A full job table must not consume a path supplied by a direct caller.
+        {
+            let mut jobs = manager.jobs.lock();
+            let completed = Arc::clone(jobs.get(&job.id).unwrap());
+            for i in 1..MAX_JOBS {
+                jobs.insert(format!("retained-{i}"), Arc::clone(&completed));
+            }
+        }
+        let path = manager.new_upload_path().unwrap();
+        std::fs::write(&path, sample.bytes).unwrap();
+        assert!(manager
+            .submit(path.clone(), sample.name.to_string(), Config::default())
+            .is_err());
+        assert!(path.exists());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(&manager.dir).unwrap();
     }
 }

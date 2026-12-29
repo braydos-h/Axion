@@ -1,5 +1,7 @@
 //! Stateful bidirectional flow tracking with bounded TCP reassembly.
 
+#![forbid(unsafe_code)]
+
 pub mod reassembly;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -812,7 +814,11 @@ impl FlowTable {
     }
 
     pub fn final_records(&self) -> Vec<FinalFlowRecord> {
-        self.finalized.lock().iter().cloned().collect()
+        self.final_records_up_to(usize::MAX)
+    }
+
+    pub(crate) fn final_records_up_to(&self, limit: usize) -> Vec<FinalFlowRecord> {
+        self.finalized.lock().iter().take(limit).cloned().collect()
     }
 
     pub fn finalized_total(&self) -> u64 {

@@ -315,7 +315,7 @@ pub fn correlate(
 
             let mut association = "inferred".to_string();
             let mut confidence: f32;
-            if ip_match && wire_client_match && client_match && !(shared_ip && !name_match) {
+            if ip_match && wire_client_match && client_match && (!shared_ip || name_match) {
                 association = "confirmed".to_string();
                 confidence = age_confidence(0.96, age_ms);
             } else if ip_match && wire_client_match && !client_match {

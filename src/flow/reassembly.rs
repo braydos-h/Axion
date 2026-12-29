@@ -272,6 +272,25 @@ mod tests {
     }
 
     #[test]
+    fn prefix_and_pending_share_one_budget() {
+        let mut r = TcpReassembler::new(8);
+        assert!(r.push(100, b"1234"));
+        assert!(!r.push(107, b"8"));
+        assert!(r.push(104, b"567"));
+        assert_eq!(r.data(), b"12345678");
+        assert!(!r.is_truncated());
+        assert_eq!(r.pending_bytes(), 0);
+
+        let mut r = TcpReassembler::new(8);
+        assert!(r.push(100, b"1234"));
+        assert!(!r.push(107, b"890"));
+        assert!(r.push(104, b"56"));
+        assert!(r.is_truncated());
+        assert_eq!(r.pending_bytes(), 0);
+        assert_eq!(r.data(), b"123456");
+    }
+
+    #[test]
     fn syn_sets_expected_offset() {
         let mut r = TcpReassembler::new(1024);
         r.observe_syn(1000);

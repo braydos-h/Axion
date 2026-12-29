@@ -5,6 +5,8 @@
 //! SOCKS5 request from a weak TLS-mimicry heuristic. Encrypted payloads are
 //! never treated as if their plaintext were visible.
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -825,15 +827,14 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                 "socks4"
             };
             let complete_request = info.request_complete
-                && matches!(info.stage.as_str(), "request")
-                || (info.request_complete
-                    && matches!(
-                        info.stage.as_str(),
-                        "connect_established"
-                            | "bind_established"
-                            | "udp_associate_established"
-                            | "request_refused"
-                    ));
+                && matches!(
+                    info.stage.as_str(),
+                    "request"
+                        | "connect_established"
+                        | "bind_established"
+                        | "udp_associate_established"
+                        | "request_refused"
+                );
             let confidence = if complete_request {
                 0.97
             } else if info.stage == "request_incomplete" || info.stage == "invalid_request" {
@@ -1460,8 +1461,10 @@ mod tests {
         let mut a = analyze(input(&hello, &[]), &config());
         let ja3 = a.tls.as_ref().and_then(|t| t.ja3_hash.clone());
         assert!(ja3.is_some());
+        assert!(a.tls.as_ref().is_some_and(|t| t.ja3.is_some()));
         a.compact();
         assert_eq!(a.tls.as_ref().and_then(|t| t.ja3_hash.clone()), ja3);
+        assert!(a.tls.as_ref().is_some_and(|t| t.ja3.is_some()));
         assert!(a.http.is_none());
         assert_eq!(a.sni.as_deref(), Some("www.example.com"));
         assert!(a.detected_protocols.contains(&"tls".to_string()));

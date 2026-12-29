@@ -207,7 +207,7 @@ fn next_classic<R: Read>(reader: &mut R, c: &Classic) -> io::Result<Option<PcapR
         frac.saturating_mul(1000).min(999_999_999)
     };
     Ok(Some(PcapRecord {
-        timestamp: Some(UNIX_EPOCH + Duration::new(secs as u64, nanos)),
+        timestamp: UNIX_EPOCH.checked_add(Duration::new(secs as u64, nanos)),
         data,
         original_len: orig,
         link_type: c.link_type,
@@ -494,6 +494,15 @@ mod tests {
         let mut reader = PcapReader::new(Cursor::new(classic_pcap(false))).unwrap();
         let rec = reader.next_record().unwrap().unwrap();
         assert_eq!(rec.data, b"test");
+    }
+
+    #[test]
+    fn first_pcapng_section_checks_trailer() {
+        let mut bytes = include_bytes!("../../tests/fixtures/benign_tls.pcapng").to_vec();
+        let length = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        assert!(PcapReader::new(Cursor::new(&bytes)).is_ok());
+        bytes[length - 4..length].fill(0);
+        assert!(PcapReader::new(Cursor::new(&bytes)).is_err());
     }
 
     #[test]

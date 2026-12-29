@@ -125,11 +125,7 @@ where
     // Bound both exported representations (used by CLI JSON and PCAP Lab) by
     // the requested limit; finalized_total/finalized_dropped still report the
     // complete streaming totals.
-    let flow_records: Vec<FinalFlowRecord> = engine
-        .final_flow_records()
-        .into_iter()
-        .take(limit)
-        .collect();
+    let flow_records = engine.flows().final_records_up_to(limit);
     let flows: Vec<FlowSnapshot> = flow_records
         .iter()
         .map(|record| record.snapshot.clone())

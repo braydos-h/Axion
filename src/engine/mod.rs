@@ -740,7 +740,7 @@ impl Engine {
 fn system_time_to_ms(time: SystemTime) -> Option<u64> {
     time.duration_since(UNIX_EPOCH)
         .ok()
-        .map(|duration| duration.as_millis() as u64)
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
 }
 
 fn mix_hash(mut hash: u64, value: &str) -> u64 {

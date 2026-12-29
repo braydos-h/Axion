@@ -4,6 +4,8 @@
 //! every variable-length field is capped. Fragment reassembly is intentionally
 //! separate so callers can apply their own memory policy.
 
+#![forbid(unsafe_code)]
+
 mod ethernet;
 mod fragment;
 mod ip;
@@ -156,7 +158,7 @@ pub struct FragmentedView<'a> {
 
 /// Parse the transport header of a reassembled IP payload.
 pub fn parse_reassembled(packet: &ReassembledPacket) -> ParseOutcome<'_> {
-    match transport::parse(packet.protocol, &packet.payload, false) {
+    match transport::parse(packet.protocol, &packet.payload, packet.payload.len()) {
         Ok(l4) => {
             let protocol = l4.protocol();
             ParseOutcome::Packet(PacketView {

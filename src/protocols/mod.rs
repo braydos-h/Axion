@@ -1,6 +1,8 @@
 //! Incremental protocol parsers. Each parser is pure, bounded, and returns
 //! `None`/an error rather than trusting lengths from the network.
 
+#![forbid(unsafe_code)]
+
 pub mod dns;
 pub mod http;
 pub mod http2;

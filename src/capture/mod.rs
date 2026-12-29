@@ -269,9 +269,11 @@ impl CapturePipeline {
         let capture_thread = std::thread::Builder::new()
             .name("axion-capture".to_string())
             .spawn(move || {
+                let metrics = &capture_engine.telemetry().metrics;
+                metrics.start_capture_queue(queue_capacity);
                 let mut source_name = source.name().to_string();
                 let mut last_stats_poll = std::time::Instant::now();
-                loop {
+                'capture: loop {
                     if !capture_running.load(Ordering::Relaxed) {
                         break;
                     }
@@ -283,10 +285,7 @@ impl CapturePipeline {
                                 if stats.drops > 0 {
                                     capture_drops_thread
                                         .fetch_add(stats.drops, Ordering::Relaxed);
-                                    capture_engine
-                                        .telemetry()
-                                        .metrics
-                                        .record_capture_drops(stats.drops);
+                                    metrics.record_kernel_capture_drops(stats.drops);
                                 }
                             }
                             for frame in frames {
@@ -303,15 +302,16 @@ impl CapturePipeline {
                                     Ok(()) => {}
                                     Err(crossbeam_channel::TrySendError::Full(frame)) => {
                                         capture_drops_thread.fetch_add(1, Ordering::Relaxed);
-                                        capture_engine.telemetry().metrics.record_capture_drop();
+                                        metrics.record_capture_queue_full(queue_capacity);
                                         capture_pool.release(frame.data);
                                     }
                                     Err(crossbeam_channel::TrySendError::Disconnected(frame)) => {
                                         capture_pool.release(frame.data);
-                                        return;
+                                        break 'capture;
                                     }
                                 }
                             }
+                            metrics.observe_capture_queue(tx.len());
                         }
                         Ok(None) => {
                             tracing::info!(source = %source_name, "capture source reached end of input");
@@ -329,10 +329,7 @@ impl CapturePipeline {
                 let stats = source.take_stats();
                 if stats.drops > 0 {
                     capture_drops_thread.fetch_add(stats.drops, Ordering::Relaxed);
-                    capture_engine
-                        .telemetry()
-                        .metrics
-                        .record_capture_drops(stats.drops);
+                    metrics.record_kernel_capture_drops(stats.drops);
                 }
                 drop(tx);
                 source_name.push_str(" (stopped)");

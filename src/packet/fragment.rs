@@ -216,6 +216,12 @@ impl FragmentCache {
             }
             covered = covered.max(piece.end());
         }
+        if covered > total {
+            let set = self.sets.remove(key)?;
+            self.total_bytes = self.total_bytes.saturating_sub(set.bytes);
+            self.note_dropped();
+            return None;
+        }
         if covered < total {
             return None;
         }
@@ -242,6 +248,7 @@ impl FragmentCache {
         self.last_expire = Some(now);
         let timeout = self.timeout;
         let mut removed_bytes = 0usize;
+        let before = self.sets.len();
         self.sets.retain(|_, set| {
             let keep = now.saturating_duration_since(set.updated) < timeout;
             if !keep {
@@ -250,6 +257,9 @@ impl FragmentCache {
             keep
         });
         self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+        self.dropped = self
+            .dropped
+            .saturating_add((before - self.sets.len()) as u64);
     }
 
     fn evict_oldest(&mut self) {
@@ -327,12 +337,23 @@ mod tests {
     }
 
     #[test]
+    fn same_offset_conflict_is_not_treated_as_a_retransmission() {
+        let mut cache = FragmentCache::new(16, 1 << 20, Duration::from_secs(30));
+        let now = Instant::now();
+        assert!(cache.insert(&frag(0, b"aaaaaaaa", true), now).is_none());
+        assert!(cache.insert(&frag(0, b"bbbbbbbb", true), now).is_none());
+        assert!(cache.is_empty());
+        assert_eq!(cache.dropped(), 1);
+    }
+
+    #[test]
     fn expires_incomplete_sets() {
         let mut cache = FragmentCache::new(16, 1 << 20, Duration::from_millis(10));
         let now = Instant::now();
         cache.insert(&frag(0, b"aaaa", true), now);
         cache.expire(now + Duration::from_secs(1));
         assert!(cache.is_empty());
+        assert_eq!(cache.dropped(), 1);
     }
 
     #[test]

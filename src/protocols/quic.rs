@@ -6,7 +6,7 @@ use hkdf::Hkdf;
 use serde::Serialize;
 use sha2::Sha256;
 
-use super::tls::{parse_quic_client_hello, TlsInfo};
+use super::tls::{parse_quic_client_hello_with_fingerprints, TlsInfo};
 
 const QUIC_V1: u32 = 0x0000_0001;
 const QUIC_V2: u32 = 0x6b33_43cf;
@@ -38,6 +38,10 @@ pub struct QuicInfo {
 /// publicly derivable Initial keys (RFC 9001) to extract ClientHello metadata.
 /// Handshake/0-RTT/application payloads remain encrypted and are not claimed.
 pub fn parse_quic(data: &[u8]) -> Option<QuicInfo> {
+    parse_quic_with_fingerprints(data, true)
+}
+
+pub(crate) fn parse_quic_with_fingerprints(data: &[u8], fingerprints: bool) -> Option<QuicInfo> {
     let data = &data[..data.len().min(super::MAX_INSPECT_BYTES)];
     if data.len() < 7 || data[0] & 0x80 == 0 || data[0] & 0x40 == 0 {
         return None;
@@ -100,17 +104,14 @@ pub fn parse_quic(data: &[u8]) -> Option<QuicInfo> {
     let pn_offset = pos;
     let packet_end = pn_offset + length;
 
-    let salt: &[u8] = match version {
-        QUIC_V1 => &V1_SALT,
-        QUIC_V2 => &V2_SALT,
-        _ => return Some(info),
+    let Some(keys) = derive_initial_keys(version, &dcid) else {
+        return Some(info);
     };
-    let keys = derive_initial_keys(salt, &dcid)?;
     let Some((plaintext, _, _)) = decrypt_initial(data, pn_offset, packet_end, &keys) else {
         return Some(info);
     };
     info.decrypted = true;
-    parse_frames(&plaintext, &mut info);
+    parse_frames(&plaintext, &mut info, fingerprints);
     Some(info)
 }
 
@@ -120,7 +121,13 @@ struct InitialKeys {
     hp: [u8; 16],
 }
 
-fn derive_initial_keys(salt: &[u8], dcid: &[u8]) -> Option<InitialKeys> {
+fn derive_initial_keys(version: u32, dcid: &[u8]) -> Option<InitialKeys> {
+    // QUIC v2 changes the salt and all three key material labels (RFC 9369).
+    let (salt, labels): (&[u8], [&[u8]; 3]) = match version {
+        QUIC_V1 => (&V1_SALT, [b"quic key", b"quic iv", b"quic hp"]),
+        QUIC_V2 => (&V2_SALT, [b"quicv2 key", b"quicv2 iv", b"quicv2 hp"]),
+        _ => return None,
+    };
     let hk = Hkdf::<Sha256>::new(Some(salt), dcid);
     let mut client_secret = [0u8; 32];
     let info = hkdf_label(b"client in", 32)?;
@@ -128,9 +135,9 @@ fn derive_initial_keys(salt: &[u8], dcid: &[u8]) -> Option<InitialKeys> {
     let mut key = [0u8; 16];
     let mut iv = [0u8; 12];
     let mut hp = [0u8; 16];
-    expand_label(&client_secret, b"quic key", &mut key)?;
-    expand_label(&client_secret, b"quic iv", &mut iv)?;
-    expand_label(&client_secret, b"quic hp", &mut hp)?;
+    expand_label(&client_secret, labels[0], &mut key)?;
+    expand_label(&client_secret, labels[1], &mut iv)?;
+    expand_label(&client_secret, labels[2], &mut hp)?;
     Some(InitialKeys { key, iv, hp })
 }
 
@@ -204,7 +211,7 @@ fn decrypt_initial(
     Some((plaintext, pn, pn_len))
 }
 
-fn parse_frames(buf: &[u8], info: &mut QuicInfo) {
+fn parse_frames(buf: &[u8], info: &mut QuicInfo, fingerprints: bool) {
     let mut pos = 0usize;
     let mut frames = Vec::new();
     let mut crypto_parts = Vec::new();
@@ -215,7 +222,11 @@ fn parse_frames(buf: &[u8], info: &mut QuicInfo) {
             break;
         };
         match frame_type {
-            0x00 => continue, // padding
+            0x00 => {
+                // Datagram padding can precede CRYPTO. Charge a contiguous
+                // padding run once against the frame budget.
+                pos += buf[pos..].iter().take_while(|byte| **byte == 0).count();
+            }
             0x01 => frames.push("ping".to_string()),
             0x02 | 0x03 => {
                 if skip_ack(buf, &mut pos, frame_type == 0x03).is_none() {
@@ -356,7 +367,7 @@ fn parse_frames(buf: &[u8], info: &mut QuicInfo) {
         }
     }
     if !crypto.is_empty() {
-        info.client_hello = parse_quic_client_hello(&crypto);
+        info.client_hello = parse_quic_client_hello_with_fingerprints(&crypto, fingerprints);
         if info.client_hello.is_some() {
             frames.push("tls_client_hello".to_string());
         }
@@ -449,18 +460,47 @@ mod tests {
         let record = client_hello("quic.example", &["h3"], 0x0304);
         let handshake = &record[5..];
         let dcid = [1u8, 2, 3, 4, 5, 6, 7, 8];
-        let packet = build_initial(&dcid, handshake);
-        let info = parse_quic(&packet).expect("quic initial");
-        assert!(info.is_initial);
-        assert!(info.decrypted);
-        assert_eq!(info.dcid, "0102030405060708");
-        let hello = info.client_hello.expect("hello");
-        assert_eq!(hello.sni.as_deref(), Some("quic.example"));
+        for version in [QUIC_V1, QUIC_V2] {
+            let packet = build_initial(version, &dcid, handshake, 0);
+            let info = parse_quic(&packet).expect("quic initial");
+            assert!(info.is_initial);
+            assert!(info.decrypted);
+            assert_eq!(info.dcid, "0102030405060708");
+            let hello = info.client_hello.expect("hello");
+            assert_eq!(hello.sni.as_deref(), Some("quic.example"));
+            assert!(hello.ja4.unwrap().starts_with("q13d0205h3_"));
+        }
     }
 
-    fn build_initial(dcid: &[u8], handshake: &[u8]) -> Vec<u8> {
-        let keys = derive_initial_keys(&V1_SALT, dcid).unwrap();
-        let mut frames = Vec::new();
+    #[test]
+    fn crypto_after_a_long_padding_run_is_still_parsed() {
+        let tls = client_hello("localhost", &["h3"], 0x0304);
+        let packet = build_initial(QUIC_V2, &[1, 2, 3, 4, 5, 6, 7, 8], &tls[5..], 928);
+        let info = parse_quic(&packet).unwrap();
+        assert!(info.decrypted);
+        assert_eq!(info.crypto_bytes, tls.len() - 5);
+        let hello = info.client_hello.unwrap();
+        assert_eq!(hello.sni.as_deref(), Some("localhost"));
+        assert!(hello.ja4.is_some());
+    }
+
+    #[test]
+    fn quic_v2_client_initial_keys_match_rfc9369() {
+        let dcid = [0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08];
+        let keys = derive_initial_keys(QUIC_V2, &dcid).unwrap();
+        assert_eq!(hex(&keys.key), "8b1a0bc121284290a29e0971b5cd045d");
+        assert_eq!(hex(&keys.iv), "91f73e2351d8fa91660e909f");
+        assert_eq!(hex(&keys.hp), "45b95e15235d6f45a6b19cbcb0294ba9");
+    }
+
+    fn build_initial(
+        version: u32,
+        dcid: &[u8],
+        handshake: &[u8],
+        leading_padding: usize,
+    ) -> Vec<u8> {
+        let keys = derive_initial_keys(version, dcid).unwrap();
+        let mut frames = vec![0; leading_padding];
         frames.push(0x06); // CRYPTO
         push_varint(0, &mut frames); // offset
         push_varint(handshake.len() as u64, &mut frames);
@@ -474,8 +514,9 @@ mod tests {
             nonce[11 - i] ^= (pn >> (8 * i)) as u8;
         }
         let mut header = Vec::new();
-        header.push(0xc3); // long header, fixed bit, Initial, 4-byte PN
-        header.extend_from_slice(&QUIC_V1.to_be_bytes());
+        // QUIC v2 moves the Initial long-header packet type from 0 to 1.
+        header.push(if version == QUIC_V2 { 0xd3 } else { 0xc3 });
+        header.extend_from_slice(&version.to_be_bytes());
         header.push(dcid.len() as u8);
         header.extend_from_slice(dcid);
         header.push(0);

@@ -33,7 +33,7 @@ jobs:
       - name: Formatting
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
       - name: Unit and integration tests
         run: cargo test --locked
       - name: Embedded console checks
@@ -54,6 +54,11 @@ jobs:
         run: cargo build --release --locked
       - name: Release binary smoke test
         run: bash scripts/smoke-test.sh target/release/axion
+      - name: Operational sampler tests and passive replay smoke
+        run: |
+          python3 -m unittest discover -s lab -p test_soak.py
+          python3 lab/soak.py replay --origin synthetic --duration 1 --interval 1 \
+            --pcap tests/fixtures/benign_tls_pair.pcap --output "$RUNNER_TEMP/axion-soak"
       - name: Shell script syntax and lint
         run: |
           bash -n install.sh

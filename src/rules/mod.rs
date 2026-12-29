@@ -61,6 +61,10 @@ struct CompiledMatch {
     protocols: Vec<String>,
     categories: Vec<String>,
     sni: Vec<String>,
+    tls_ja3: Vec<String>,
+    tls_ja3s: Vec<String>,
+    tls_ja4: Vec<String>,
+    quic_ja4: Vec<String>,
     dns: Vec<String>,
     direction: DirectionMatch,
     min_confidence: f32,
@@ -203,6 +207,14 @@ pub struct Rules {
     detection_enabled: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ObservedFingerprints<'a> {
+    pub tls_ja3: Option<&'a str>,
+    pub tls_ja3s: Option<&'a str>,
+    pub tls_ja4: Option<&'a str>,
+    pub quic_ja4: Option<&'a str>,
+}
+
 pub struct RuleContext<'a> {
     pub src: std::net::IpAddr,
     pub dst: std::net::IpAddr,
@@ -214,6 +226,7 @@ pub struct RuleContext<'a> {
     pub categories: &'a std::collections::BTreeMap<String, f32>,
     pub confidence: f32,
     pub sni: Option<&'a str>,
+    pub fingerprints: ObservedFingerprints<'a>,
     pub dns_names: &'a [String],
     pub total_bytes: u64,
     pub duration_ms: u64,
@@ -682,6 +695,20 @@ impl CompiledRule {
                 return RuleMatch::No;
             }
         }
+        let fingerprints = ctx.fingerprints;
+        if [
+            (&m.tls_ja3, fingerprints.tls_ja3),
+            (&m.tls_ja3s, fingerprints.tls_ja3s),
+            (&m.tls_ja4, fingerprints.tls_ja4),
+            (&m.quic_ja4, fingerprints.quic_ja4),
+        ]
+        .into_iter()
+        .any(|(patterns, observed)| {
+            !patterns.is_empty()
+                && observed.is_none_or(|value| !patterns.iter().any(|p| p == value))
+        }) {
+            return RuleMatch::No;
+        }
         if !m.dns.is_empty()
             && !ctx
                 .dns_names
@@ -781,6 +808,10 @@ fn compile_rule(rule: &RuleConfig) -> Result<CompiledRule> {
             protocols: m.protocols.iter().map(|s| s.to_lowercase()).collect(),
             categories: m.categories.iter().map(|s| s.to_lowercase()).collect(),
             sni: m.sni.iter().map(|s| s.to_ascii_lowercase()).collect(),
+            tls_ja3: m.tls_ja3.clone(),
+            tls_ja3s: m.tls_ja3s.clone(),
+            tls_ja4: m.tls_ja4.clone(),
+            quic_ja4: m.quic_ja4.clone(),
             dns: m.dns.iter().map(|s| s.to_ascii_lowercase()).collect(),
             direction: m.direction,
             min_confidence: m.min_confidence,
@@ -980,6 +1011,7 @@ mod tests {
             categories,
             confidence: 0.95,
             sni,
+            fingerprints: ObservedFingerprints::default(),
             dns_names: &[],
             total_bytes: 1000,
             duration_ms: 100,

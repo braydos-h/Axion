@@ -90,8 +90,8 @@ struct Classic {
 
 struct Interface {
     link_type: Option<LinkType>,
-    tsresol: u64,
-    tsresol_pow2: bool,
+    snaplen: u32,
+    ticks_per_second: u128,
     tsoffset: i64,
 }
 
@@ -154,11 +154,7 @@ impl<R: Read> PcapReader<R> {
                     }
                 };
                 let total = endian.u32([rest[0], rest[1], rest[2], rest[3]]) as usize;
-                if !(28..=MAX_RECORD).contains(&total) {
-                    return Err(invalid("pcapng section header length out of range"));
-                }
-                // The section header and byte-order marker occupy 12 bytes.
-                read_ng_section_trailer(&mut reader, endian, total)?;
+                read_section_tail(&mut reader, endian, total)?;
                 Mode::Ng(Ng {
                     endian,
                     interfaces: Vec::new(),
@@ -235,10 +231,7 @@ fn next_ng<R: Read>(reader: &mut R, ng: &mut Ng) -> io::Result<Option<PcapRecord
                 _ => return Err(invalid("pcapng section byte-order magic")),
             };
             total = ng.endian.u32([header[4], header[5], header[6], header[7]]) as usize;
-            if !(28..=MAX_RECORD).contains(&total) {
-                return Err(invalid("pcapng section length out of range"));
-            }
-            read_ng_section_trailer(reader, ng.endian, total)?;
+            read_section_tail(reader, ng.endian, total)?;
             ng.interfaces.clear();
             ng.in_section = true;
             continue;
@@ -248,7 +241,7 @@ fn next_ng<R: Read>(reader: &mut R, ng: &mut Ng) -> io::Result<Option<PcapRecord
             return Err(invalid("pcapng block outside a section"));
         }
         total = ng.endian.u32([header[4], header[5], header[6], header[7]]) as usize;
-        if !(12..=MAX_RECORD).contains(&total) {
+        if !(12..=MAX_RECORD).contains(&total) || !total.is_multiple_of(4) {
             return Err(invalid("pcapng block length out of range"));
         }
         let body_len = total - 12;
@@ -268,8 +261,8 @@ fn next_ng<R: Read>(reader: &mut R, ng: &mut Ng) -> io::Result<Option<PcapRecord
                 let link_raw = ng.endian.u16([body[0], body[1]]) as u32;
                 let mut iface = Interface {
                     link_type: LinkType::from_u32(link_raw),
-                    tsresol: 1_000_000,
-                    tsresol_pow2: false,
+                    snaplen: ng.endian.u32([body[4], body[5], body[6], body[7]]),
+                    ticks_per_second: 1_000_000,
                     tsoffset: 0,
                 };
                 if ng.interfaces.len() >= 64 {
@@ -290,7 +283,14 @@ fn next_ng<R: Read>(reader: &mut R, ng: &mut Ng) -> io::Result<Option<PcapRecord
                 let Some(link_type) = iface.link_type else {
                     continue;
                 };
-                let caplen = (body.len() - 4).min(orig as usize);
+                let caplen = if iface.snaplen == 0 {
+                    orig
+                } else {
+                    iface.snaplen.min(orig)
+                } as usize;
+                if caplen > MAX_RECORD || caplen.next_multiple_of(4) != body.len() - 4 {
+                    return Err(invalid("pcapng simple packet length does not match block"));
+                }
                 let data = body[4..4 + caplen].to_vec();
                 return Ok(Some(PcapRecord {
                     timestamp: None,
@@ -308,7 +308,7 @@ fn next_ng<R: Read>(reader: &mut R, ng: &mut Ng) -> io::Result<Option<PcapRecord
                 let ts_low = ng.endian.u32([body[8], body[9], body[10], body[11]]) as u64;
                 let caplen = ng.endian.u32([body[12], body[13], body[14], body[15]]) as usize;
                 let orig = ng.endian.u32([body[16], body[17], body[18], body[19]]);
-                if caplen > body.len() - 20 {
+                if caplen > body.len() - 20 || caplen.next_multiple_of(4) > body.len() - 20 {
                     return Err(invalid("pcapng packet length exceeds block"));
                 }
                 let Some(iface) = ng.interfaces.get(iface_id) else {
@@ -319,8 +319,7 @@ fn next_ng<R: Read>(reader: &mut R, ng: &mut Ng) -> io::Result<Option<PcapRecord
                 };
                 let timestamp = Some(unix_time(
                     (ts_high << 32) | ts_low,
-                    iface.tsresol,
-                    iface.tsresol_pow2,
+                    iface.ticks_per_second,
                     iface.tsoffset,
                 ));
                 return Ok(Some(PcapRecord {
@@ -334,6 +333,21 @@ fn next_ng<R: Read>(reader: &mut R, ng: &mut Ng) -> io::Result<Option<PcapRecord
         }
     }
 }
+
+fn read_section_tail<R: Read>(reader: &mut R, endian: Endian, total: usize) -> io::Result<()> {
+    if !(28..=MAX_RECORD).contains(&total) || !total.is_multiple_of(4) {
+        return Err(invalid("pcapng section length out of range"));
+    }
+    // The type, length and byte-order magic have already been consumed.
+    skip(reader, total - 16)?;
+    let mut trailer = [0u8; 4];
+    read_exact(reader, &mut trailer)?;
+    if endian.u32(trailer) as usize != total {
+        return Err(invalid("pcapng section trailer mismatch"));
+    }
+    Ok(())
+}
+
 fn read_classic_header<R: Read>(reader: &mut R, endian: Endian) -> io::Result<LinkType> {
     let mut rest = [0u8; 20];
     read_exact(reader, &mut rest)?;
@@ -362,19 +376,18 @@ fn parse_iface_options(endian: Endian, mut opts: &[u8], iface: &mut Interface) {
         match code {
             9 if !value.is_empty() => {
                 let v = value[0];
-                if v & 0x80 != 0 {
-                    iface.tsresol_pow2 = true;
-                    iface.tsresol = 1u64 << (v & 0x7f).min(30);
+                iface.ticks_per_second = if v & 0x80 != 0 {
+                    1u128 << (v & 0x7f)
                 } else {
-                    iface.tsresol_pow2 = false;
-                    iface.tsresol = 10u64.checked_pow(v as u32).unwrap_or(1_000_000);
-                }
+                    // Above u128 range even the largest u64 tick value
+                    // represents less than one nanosecond.
+                    10u128.checked_pow(v as u32).unwrap_or(u128::MAX)
+                };
             }
             14 if value.len() >= 8 => {
-                iface.tsoffset = i64::try_from(endian.u64([
+                iface.tsoffset = endian.u64([
                     value[0], value[1], value[2], value[3], value[4], value[5], value[6], value[7],
-                ]))
-                .unwrap_or(i64::MAX);
+                ]) as i64;
             }
             _ => {}
         }
@@ -386,31 +399,21 @@ fn parse_iface_options(endian: Endian, mut opts: &[u8], iface: &mut Interface) {
     }
 }
 
-fn unix_time(value: u64, resol: u64, pow2: bool, offset: i64) -> SystemTime {
-    let (secs, nanos) = if pow2 {
-        let shift = resol.trailing_zeros().min(30);
-        let s = value >> shift;
-        let rem = value & ((1u64 << shift) - 1);
-        let n = ((rem as u128 * 1_000_000_000u128) >> shift) as u32;
-        (s, n)
-    } else {
-        let r = resol.max(1);
-        (
-            (value / r),
-            ((value % r) as u128 * 1_000_000_000u128 / r as u128) as u32,
-        )
-    };
-    let secs = i64::try_from(secs).unwrap_or(i64::MAX);
-    let Some(secs) = secs.checked_add(offset) else {
+fn unix_time(value: u64, ticks_per_second: u128, offset: i64) -> SystemTime {
+    let nanos_per_sec = 1_000_000_000i128;
+    let nanos = (u128::from(value) * nanos_per_sec as u128 / ticks_per_second) as i128
+        + i128::from(offset) * nanos_per_sec;
+    let magnitude = nanos.unsigned_abs();
+    let Ok(secs) = u64::try_from(magnitude / nanos_per_sec as u128) else {
         return UNIX_EPOCH;
     };
-    if secs < 0 {
-        UNIX_EPOCH
+    let duration = Duration::new(secs, (magnitude % nanos_per_sec as u128) as u32);
+    let time = if nanos < 0 {
+        UNIX_EPOCH.checked_sub(duration)
     } else {
-        UNIX_EPOCH
-            .checked_add(Duration::new(secs as u64, nanos.min(999_999_999)))
-            .unwrap_or(UNIX_EPOCH)
-    }
+        UNIX_EPOCH.checked_add(duration)
+    };
+    time.unwrap_or(UNIX_EPOCH)
 }
 
 fn read_exact<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<()> {
@@ -437,21 +440,6 @@ fn skip<R: Read>(reader: &mut R, mut bytes: usize) -> io::Result<()> {
         let take = bytes.min(buf.len());
         read_exact(reader, &mut buf[..take])?;
         bytes -= take;
-    }
-    Ok(())
-}
-
-fn read_ng_section_trailer<R: Read>(
-    reader: &mut R,
-    endian: Endian,
-    total: usize,
-) -> io::Result<()> {
-    // The header and byte-order marker have been read. Leave the trailer.
-    skip(reader, total - 16)?;
-    let mut trailer = [0; 4];
-    read_exact(reader, &mut trailer)?;
-    if endian.u32(trailer) as usize != total {
-        return Err(invalid("pcapng section trailer mismatch"));
     }
     Ok(())
 }
@@ -524,5 +512,62 @@ mod tests {
         bytes[32..36].copy_from_slice(&(u32::MAX).to_le_bytes());
         let mut reader = PcapReader::new(Cursor::new(bytes)).unwrap();
         assert!(reader.next_record().is_err());
+    }
+
+    fn ng_block(capture: &mut Vec<u8>, block_type: u32, body: &[u8]) {
+        let size = u32::try_from(body.len() + 12).unwrap();
+        capture.extend_from_slice(&block_type.to_le_bytes());
+        capture.extend_from_slice(&size.to_le_bytes());
+        capture.extend_from_slice(body);
+        capture.extend_from_slice(&size.to_le_bytes());
+    }
+
+    fn ng_header() -> Vec<u8> {
+        let mut capture = Vec::new();
+        ng_block(
+            &mut capture,
+            0x0a0d0d0a,
+            &[
+                0x4d, 0x3c, 0x2b, 0x1a, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            ],
+        );
+        capture
+    }
+
+    #[test]
+    fn rejects_inconsistent_first_ng_section_trailer() {
+        let mut bytes = ng_header();
+        bytes[24] = 0;
+        assert!(PcapReader::new(Cursor::new(bytes)).is_err());
+    }
+
+    #[test]
+    fn ng_simple_packet_uses_snaplen_and_excludes_padding() {
+        let mut bytes = ng_header();
+        ng_block(&mut bytes, 1, &[1, 0, 0, 0, 5, 0, 0, 0]);
+        ng_block(&mut bytes, 3, &[10, 0, 0, 0, 1, 2, 3, 4, 5, 0, 0, 0]);
+        let mut reader = PcapReader::new(Cursor::new(bytes)).unwrap();
+        let packet = reader.next_record().unwrap().unwrap();
+        assert_eq!(packet.original_len, 10);
+        assert_eq!(packet.data, [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn ng_timestamp_honors_binary_resolution_and_signed_offset() {
+        let mut bytes = ng_header();
+        let mut interface = vec![1, 0, 0, 0, 0xff, 0xff, 0, 0];
+        interface.extend_from_slice(&[9, 0, 1, 0, 0x80 | 40, 0, 0, 0]);
+        interface.extend_from_slice(&[14, 0, 8, 0]);
+        interface.extend_from_slice(&(-2i64).to_le_bytes());
+        ng_block(&mut bytes, 1, &interface);
+        let mut packet = vec![0; 4];
+        packet.extend_from_slice(&384u32.to_le_bytes()); // 1.5 seconds at 2^40 ticks/s
+        packet.extend_from_slice(&[0; 12]);
+        ng_block(&mut bytes, 6, &packet);
+        let mut reader = PcapReader::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(
+            reader.next_record().unwrap().unwrap().timestamp,
+            Some(UNIX_EPOCH - Duration::from_millis(500))
+        );
     }
 }

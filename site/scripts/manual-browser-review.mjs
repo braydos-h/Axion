@@ -125,7 +125,7 @@ for (const viewport of [
   await context.close();
 }
 
-// Docs index and guide: 16 guides, groups, revision, TOC, source link, pager, code.
+// Docs index and guide: 17 guides, groups, revision, TOC, source link, pager, code.
 for (const viewport of [
   { width: 1440, height: 1030 },
   { width: 390, height: 844 }
@@ -138,7 +138,7 @@ for (const viewport of [
   const pickerVisible = await page.locator('#docs-guide-picker').isVisible().catch(() => false);
   const revisions = ['Start and investigate', 'Understand traffic', 'Operate', 'Integrate and contribute'].every((group) => text.includes(group));
   const translation = await page.locator('a[href*="/tree/v1.0.0/docs"]').count();
-  check(`docs index ${tag}: 16 guides grouped with revision tag link`, guideCards === 16 && revisions && /main@[0-9a-f]+(\s|\+|$)/.test(text) && /v2\.0\.0/.test(text) && translation > 0, `${guideCards} guide cards`);
+  check(`docs index ${tag}: 17 guides grouped with revision tag link`, guideCards === 17 && revisions && /main@[0-9a-f]+(\s|\+|$)/.test(text) && /v2\.0\.0/.test(text) && translation > 0, `${guideCards} guide cards`);
   check(`docs index ${tag}: ${viewport.width <= 760 ? 'mobile picker visible' : 'sidebar guide navigation'}`, viewport.width <= 760 ? pickerVisible : /All guides/.test(text));
   check(`docs index ${tag}: no horizontal overflow`, overflow.overflow <= 0, `overflow=${overflow.overflow}`);
   await context.close();

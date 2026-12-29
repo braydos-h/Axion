@@ -4,6 +4,36 @@ All notable changes to Axion are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- TLS JA3S and JA4, QUIC Initial JA4, and corresponding CLI, API, rule and
+  console fields.
+- Offline, field-level differential testing with a checksum-pinned corpus,
+  explicit regression baseline, CI jobs and sanitized compatibility reports.
+- Compact, Standard and Advanced console layouts with persistent sections
+  and columns, and compatibility imports in Detection Quality.
+- Aggregate operational metrics, a passive soak sampler and CI parser fuzzing.
+
+### Fixed
+
+- Canonical JA3 now excludes GREASE without dropping the raw wire metadata.
+  Affected historical hashes may change, and incomplete or malformed TLS
+  handshakes do not produce fingerprints. JA3S is withheld for
+  HelloRetryRequest messages.
+- Documented specification licensing for JA3/JA3S (Salesforce, BSD-3-Clause)
+  and JA4 (FoxIO, BSD-3-Clause); other JA4+ methods are not implemented.
+- QUIC v2 Initial parsing uses the RFC 9369 key derivation labels. Long
+  padding runs before CRYPTO frames no longer exhaust the parsing budget.
+- PCAPNG section validation, timestamp resolution and snaplen handling.
+- TCP pending retransmissions no longer consume their byte allowance twice.
+  Pending and contiguous bytes share one budget. IP fragment conflicts
+  at identical offsets are recognized when reassembling.
+- Offline differential runs now fail clearly when Arkime's parser directory
+  is missing instead of silently reporting empty observations. The refreshed
+  compatibility snapshots include Arkime comparisons.
+
 ## [2.0.0] - 2026-12-28
 
 See the [v2.0.0 release notes](docs/RELEASE_NOTES_v2.0.0.md).

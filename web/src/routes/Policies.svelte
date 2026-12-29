@@ -40,7 +40,7 @@
     percent,
     titleCase,
   } from '../lib/format';
-  import { reorderRules } from '../lib/rules';
+  import { fingerprintMatchers, fingerprintMatcherLabels, reorderRules } from '../lib/rules';
   import { decisionQuestion } from '../lib/findings';
   import {
     defaultEndpointPolicyForm,
@@ -168,6 +168,10 @@
         categories: [...(rule.match?.categories ?? [])],
         sni: [...(rule.match?.sni ?? [])],
         dns: [...(rule.match?.dns ?? [])],
+        ...Object.fromEntries(fingerprintMatchers.flatMap((key) => {
+          const values = rule.match?.[key];
+          return values?.length ? [[key, [...values]]] : [];
+        })),
         direction: rule.match?.direction ?? 'either',
         min_confidence: rule.match?.min_confidence ?? 0,
         max_confidence: rule.match?.max_confidence ?? null,
@@ -402,6 +406,10 @@
     if (m.categories.length) parts.push(m.categories.join(', '));
     if (m.sni.length) parts.push(`sni ${m.sni.join(', ')}`);
     if (m.dns.length) parts.push(`dns ${m.dns.join(', ')}`);
+    for (const key of fingerprintMatchers) {
+      const values = m[key];
+      if (values?.length) parts.push(`${fingerprintMatcherLabels[key]} ${values.join(', ')}`);
+    }
     if (m.direction !== 'either') parts.push(m.direction);
     if (m.min_confidence > 0) parts.push(`conf ≥ ${Number(m.min_confidence.toFixed(2))}`);
     if (m.max_confidence !== null) parts.push(`conf ≤ ${Number(m.max_confidence.toFixed(2))}`);

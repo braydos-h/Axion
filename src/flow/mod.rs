@@ -363,6 +363,15 @@ impl FlowState {
         if analysis.incomplete && growth >= 1 && (self.analysis_runs < 256 || growth >= 512) {
             return true;
         }
+        // Even a short ServerHello carries new evidence after a large
+        // ClientHello has already crossed the incremental prefix budget.
+        if self.key.protocol == IpProtocol::TCP
+            && ((self.analyzed_client_len == 0 && client_len > 0)
+                || (self.analyzed_server_len == 0 && server_len > 0))
+            && analysis.detected_protocols.iter().any(|p| p == "tls")
+        {
+            return true;
+        }
         // A DNS response arrives in the reverse direction after the query was
         // already classified at high confidence; re-run analysis so answer
         // records (resolved IPs) become available for DNS-flow correlation.
@@ -486,6 +495,7 @@ impl FlowState {
     pub fn snapshot(&self, now_ms: u64) -> FlowSnapshot {
         let analysis = self.analysis.as_ref();
         let decision = self.decision.as_ref();
+        let tls = analysis.and_then(|a| a.tls.as_ref());
         FlowSnapshot {
             id: self.id,
             findings: analysis.map(|a| a.findings.clone()).unwrap_or_default(),
@@ -523,15 +533,19 @@ impl FlowState {
             dns_answer_ips: analysis
                 .map(|a| a.dns_answer_ips.clone())
                 .unwrap_or_default(),
-            tls_ja3: analysis
-                .and_then(|a| a.tls.as_ref())
-                .and_then(|t| t.ja3_hash.clone()),
+            tls_ja3: tls.and_then(|t| t.ja3_hash.clone()),
+            tls_ja3_string: tls.and_then(|t| t.ja3.clone()),
+            tls_ja3s: tls.and_then(|t| t.ja3s_hash.clone()),
+            tls_ja3s_string: tls.and_then(|t| t.ja3s.clone()),
+            tls_ja4: tls.and_then(|t| t.ja4.clone()),
+            quic_ja4: analysis.and_then(|a| a.quic_ja4.clone()),
             tls_version: analysis.and_then(|a| a.tls_version.clone()),
             tls_offered_version: analysis.and_then(|a| a.tls_offered_version.clone()),
             tls_negotiated_version: analysis.and_then(|a| a.tls_negotiated_version.clone()),
             tls_cipher_count: analysis.map(|a| a.tls_cipher_count).unwrap_or(0),
             tls_extension_count: analysis.map(|a| a.tls_extension_count).unwrap_or(0),
             tls_grease_count: analysis.map(|a| a.tls_grease_count).unwrap_or(0),
+            tls_grease: analysis.and_then(|a| a.tls_grease.clone()),
             tls_ech_present: analysis.map(|a| a.tls_ech_present).unwrap_or(false),
             http_method: analysis.and_then(|a| a.http_method.clone()),
             http_host: analysis.and_then(|a| a.http_host.clone()),
@@ -612,6 +626,11 @@ pub struct FlowSnapshot {
     pub dns_queries: Vec<String>,
     pub dns_answer_ips: Vec<String>,
     pub tls_ja3: Option<String>,
+    pub tls_ja3_string: Option<String>,
+    pub tls_ja3s: Option<String>,
+    pub tls_ja3s_string: Option<String>,
+    pub tls_ja4: Option<String>,
+    pub quic_ja4: Option<String>,
     pub tls_version: Option<String>,
     #[serde(default)]
     pub tls_offered_version: Option<String>,
@@ -620,6 +639,8 @@ pub struct FlowSnapshot {
     pub tls_cipher_count: usize,
     pub tls_extension_count: usize,
     pub tls_grease_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_grease: Option<crate::protocols::tls::GreaseValues>,
     pub tls_ech_present: bool,
     pub http_method: Option<String>,
     pub http_host: Option<String>,
@@ -671,6 +692,13 @@ impl FlowEntry {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct FinalizedClassification {
+    pub primary_protocols: BTreeMap<String, u64>,
+    pub unclassified: u64,
+    pub other_classified: u64,
+}
+
 pub struct FlowTable {
     flows: DashMap<FlowKey, Arc<FlowEntry>>,
     max_flows: usize,
@@ -678,11 +706,13 @@ pub struct FlowTable {
     next_id: AtomicU64,
     eviction_lock: Mutex<()>,
     evictions: AtomicU64,
+    capacity_evictions: AtomicU64,
     tuple_reuses: AtomicU64,
     finalized: Mutex<VecDeque<FinalFlowRecord>>,
     finalized_capacity: usize,
     finalized_total: AtomicU64,
     finalized_dropped: AtomicU64,
+    finalized_classification: Mutex<FinalizedClassification>,
 }
 
 impl FlowTable {
@@ -694,11 +724,13 @@ impl FlowTable {
             next_id: AtomicU64::new(1),
             eviction_lock: Mutex::new(()),
             evictions: AtomicU64::new(0),
+            capacity_evictions: AtomicU64::new(0),
             tuple_reuses: AtomicU64::new(0),
             finalized: Mutex::new(VecDeque::new()),
             finalized_capacity: 65_536,
             finalized_total: AtomicU64::new(0),
             finalized_dropped: AtomicU64::new(0),
+            finalized_classification: Mutex::new(FinalizedClassification::default()),
         }
     }
 
@@ -759,6 +791,19 @@ impl FlowTable {
     }
 
     fn record_final(&self, record: FinalFlowRecord) {
+        {
+            let mut classification = self.finalized_classification.lock();
+            match record.snapshot.primary_protocol.as_deref() {
+                Some(id) if crate::protocols::registry::lookup(id).is_some() => {
+                    *classification
+                        .primary_protocols
+                        .entry(id.to_string())
+                        .or_default() += 1;
+                }
+                Some(_) => classification.other_classified += 1,
+                None => classification.unclassified += 1,
+            }
+        }
         self.finalized_total.fetch_add(1, Ordering::Relaxed);
         let mut finalized = self.finalized.lock();
         if finalized.len() >= self.finalized_capacity {
@@ -782,6 +827,10 @@ impl FlowTable {
 
     pub fn finalized_dropped(&self) -> u64 {
         self.finalized_dropped.load(Ordering::Relaxed)
+    }
+
+    pub fn finalized_classification(&self) -> FinalizedClassification {
+        self.finalized_classification.lock().clone()
     }
 
     /// Emit a final record for every active flow (EOF / shutdown) without
@@ -812,6 +861,14 @@ impl FlowTable {
 
     pub fn active_flows(&self) -> usize {
         self.flows.len()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.max_flows
+    }
+
+    pub fn capacity_evictions(&self) -> u64 {
+        self.capacity_evictions.load(Ordering::Relaxed)
     }
 
     pub fn evictions(&self) -> u64 {
@@ -912,6 +969,8 @@ impl FlowTable {
         }
         if evicted > 0 {
             self.evictions.fetch_add(evicted, Ordering::Relaxed);
+            self.capacity_evictions
+                .fetch_add(evicted, Ordering::Relaxed);
         }
     }
 

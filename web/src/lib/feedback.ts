@@ -16,6 +16,12 @@ export interface FalsePositiveFeedback {
 
 export const FEEDBACK_STORAGE_KEY = 'axion.falsePositiveFeedback.v1';
 
+export function feedbackCounts(items: Pick<FalsePositiveFeedback, 'status'>[]) {
+  const counts = { schema_version: 1, pending_review: 0, confirmed_false_positive: 0, dismissed: 0 };
+  for (const item of items) counts[item.status] += 1;
+  return counts;
+}
+
 function resolveStorage(storage?: Storage | null): Storage | null {
   if (storage !== undefined) return storage;
   try {

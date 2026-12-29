@@ -8,6 +8,7 @@
     Moon,
     Pause,
     Play,
+    SlidersHorizontal,
     Sun,
     Wifi,
     WifiOff,
@@ -17,6 +18,8 @@
   import { session, theme } from './lib/session.svelte';
   import { status } from './lib/status.svelte';
   import { timeAgo } from './lib/format';
+  import { displayModes, type DisplayMode } from './lib/display';
+  import { display } from './lib/display.svelte';
   import Login from './lib/Login.svelte';
   import ToastHost from './lib/ToastHost.svelte';
   import CommandPalette from './lib/CommandPalette.svelte';
@@ -68,6 +71,7 @@
 
   onMount(() => {
     theme.init();
+    display.init();
     void session.init().then(() => {
       if (!session.setupRequired && (session.authenticated || !session.authRequired)) status.connect();
     });
@@ -252,6 +256,20 @@
               <Lock size={11} /> Read-only
             </span>
           {/if}
+          <details class="display-settings">
+            <summary class="btn ghost" aria-label="Display settings" title="Display settings">
+              <SlidersHorizontal size={16} /> <span class="hide-sm">Display</span>
+            </summary>
+            <div class="card stack tight">
+              <label for="display-mode" class="small strong">Display mode</label>
+              <select id="display-mode" class="select" value={display.mode} onchange={(event) => display.setMode(event.currentTarget.value as DisplayMode)}>
+                {#each displayModes as mode}
+                  <option value={mode}>{mode[0].toUpperCase() + mode.slice(1)}</option>
+                {/each}
+              </select>
+              <button class="btn small" type="button" onclick={() => display.reset()}>Reset layout defaults</button>
+            </div>
+          </details>
           <button
             class="btn ghost icon"
             type="button"
@@ -269,7 +287,7 @@
         </div>
       </header>
 
-      <main class="page" id="main-content">
+      <main class="page" class:compact-display={display.mode === 'compact'} id="main-content">
         {#if session.readOnly && !session.demoOnly}
           <div class="notice warn" style="margin-bottom: 16px">
             <Lock size={15} />

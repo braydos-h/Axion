@@ -307,6 +307,28 @@ SNI patterns are matched against the TLS/QUIC ClientHello SNI. DNS patterns are
 matched against DNS question/answer names. A missing SNI/DNS name fails the
 respective clause. Globs support `*` and `?`, case-insensitive.
 
+Fingerprint selectors `tls_ja3`, `tls_ja3s`, `tls_ja4` and `quic_ja4`
+accept lists of exact values shown in flow detail or offline inspection.
+Values within a selector are alternatives. Different selectors must all match.
+A missing fingerprint fails its selector. A rule may combine a fingerprint
+with flow direction, endpoints or finding selectors. Set an explicit
+`monitor` action to record matching traffic for review. A fingerprint is
+shared by potentially unrelated clients or servers and cannot establish
+malicious activity.
+
+```toml
+[[rules]]
+name = "observe-tls-fingerprint"
+action = "monitor"
+
+[rules.match]
+tls_ja3 = ["d7720554cd77bf9e8de39b62315becf7"]
+```
+
+`detection.enable_tls_fingerprint` controls all four selectors. Review
+JA3 rules created with older Axion versions and regenerate any hashes from
+GREASE-bearing ClientHellos before applying the rules.
+
 ## Endpoint policy semantics
 
 `[[endpoint_policies]]` is an explicit, time-bound operator deny for enrolled

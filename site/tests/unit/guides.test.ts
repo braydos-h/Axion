@@ -23,7 +23,7 @@ const guideRecords = fs
 
 describe('documentation guide preparation', () => {
   it('includes every baseline guide plus current-checkout additions', () => {
-    expect(guides).toHaveLength(16);
+    expect(guides).toHaveLength(17);
     const files = guides.map((guide) => guide.file);
     for (const baseline of [
       'CONSOLE.md',
@@ -43,6 +43,7 @@ describe('documentation guide preparation', () => {
     }
     expect(files).toContain('INTEGRATIONS.md');
     expect(files).toContain('WIREGUARD.md');
+    expect(files).toContain('COMPATIBILITY.md');
     expect(files).toContain('RELEASE_NOTES_v1.2.0.md');
     expect(files).toContain('RELEASE_NOTES_v2.0.0.md');
     expect(files).not.toContain('AXION_2_PROGRESS.md');
@@ -64,6 +65,8 @@ describe('documentation guide preparation', () => {
     expect(getGuide('rules')?.slug).toBe('rules');
     expect(getGuide('integrations')?.group).toBe('operate');
     expect(getGuide('wireguard')?.group).toBe('operate');
+    expect(getGuide('compatibility')?.group).toBe('integrate');
+    expect(adjacentGuides('compatibility').previous?.slug).toBe('testing');
     expect(getGuide('release-notes-v1-2-0')?.title).toContain('v1.2.0');
     expect(getGuide('release-notes-v2-0-0')?.title).toContain('v2.0.0');
     expect(getGuide('missing-guide')).toBeUndefined();
@@ -96,7 +99,7 @@ describe('documentation guide preparation', () => {
 
   it('renders sanitized HTML with anchored headings, safe links and preserved code/tables/images', () => {
     const prefix = basePath;
-    expect(guideRecords).toHaveLength(16);
+    expect(guideRecords).toHaveLength(17);
     for (const guide of guideRecords) {
       expect(guide.title.length).toBeGreaterThan(2);
       expect(guide.html.length).toBeGreaterThan(200);
@@ -175,5 +178,8 @@ describe('documentation guide preparation', () => {
     expect(api.html).toContain('&lt;api.token&gt;');
     expect(api.html).not.toContain('<api.token>');
     expect(api.html).toContain('data-lang="json"');
+    const compatibility = guideRecords.find((guide) => guide.slug === 'compatibility');
+    expect(compatibility.html).toContain('id="measured-field-comparisons"');
+    expect(compatibility.html).toContain(`href="${basePath}/docs/testing/#offline-parser-compatibility"`);
   });
 });

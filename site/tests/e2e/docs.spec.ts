@@ -11,7 +11,7 @@ const manifest = JSON.parse(
 
 test.describe('documentation', () => {
   test('builds all repository guides with metadata and source links', async ({ request }) => {
-    expect(manifest.guides).toHaveLength(16);
+    expect(manifest.guides).toHaveLength(17);
     const baseline = [
       'CONSOLE.md',
       'DEMOS.md',
@@ -29,6 +29,7 @@ test.describe('documentation', () => {
     const files = manifest.guides.map((guide: { file: string }) => guide.file);
     for (const file of baseline) expect(files).toContain(file);
     expect(files).toContain('INTEGRATIONS.md');
+    expect(files).toContain('COMPATIBILITY.md');
 
     for (const guide of manifest.guides) {
       const response = await request.get(appPath(`/docs/${guide.slug}/`));
@@ -46,7 +47,7 @@ test.describe('documentation', () => {
     await gotoApp(page, '/docs/');
     await expect(page.locator('h1')).toHaveText('Documentation');
     await expect(page.locator('.guide-group')).toHaveCount(5);
-    await expect(page.locator('.guide-card')).toHaveCount(16);
+    await expect(page.locator('.guide-card')).toHaveCount(17);
     const revision = page.locator('.revision-banner');
     await expect(revision).toContainText('v2.0.0');
     await expect(revision).toContainText('v1.0.0');
@@ -62,6 +63,7 @@ test.describe('documentation', () => {
     await expect(page.locator('.docs-sidebar .nav-group a').first()).toBeVisible();
     await expect(page.locator('.nav-group a[href="' + appPath('/docs/rules/') + '"]')).toBeVisible();
     await expect(page.locator('.nav-group a[href="' + appPath('/docs/integrations/') + '"]')).toBeVisible();
+    await expect(page.locator('.nav-group a[href="' + appPath('/docs/compatibility/') + '"]')).toBeVisible();
     await expectNoHorizontalOverflow(page);
   });
 

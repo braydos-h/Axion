@@ -1,4 +1,9 @@
 <script lang="ts">
+  import Disclosure from '../lib/Disclosure.svelte';
+  import CompatibilityReport from '../lib/CompatibilityReport.svelte';
+  import DisclosureControls from '../lib/DisclosureControls.svelte';
+  import TableColumns from '../lib/TableColumns.svelte';
+  import { display } from '../lib/display.svelte';
   import { onMount } from 'svelte';
   import {
     ArrowUpRight,
@@ -43,6 +48,7 @@
   } from '../lib/quality';
   import {
     addFeedback,
+    feedbackCounts,
     feedbackStatusLabel,
     feedbackStatusTone,
     loadFeedback,
@@ -297,14 +303,17 @@
     feedbackItems = removeFeedback(id);
   }
 
-  function exportFeedback() {
-    const blob = new Blob([JSON.stringify({ exported_at_ms: Date.now(), local_only: true, items: feedbackItems }, null, 2)], {
+  function exportFeedback(countsOnly = false) {
+    const data = countsOnly
+      ? feedbackCounts(feedbackItems)
+      : { exported_at_ms: Date.now(), local_only: true, items: feedbackItems };
+    const blob = new Blob([JSON.stringify(data, null, 2)], {
       type: 'application/json',
     });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `axion-local-feedback-${new Date().toISOString().slice(0, 10)}.json`;
+    anchor.download = `axion-local-feedback${countsOnly ? '-counts' : ''}-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
@@ -315,6 +324,8 @@
     event.stopPropagation();
   }
 
+  const detailedFilters = $derived([filters.min_confidence, filters.max_confidence, filters.since_ms, filters.until_ms].some(Boolean));
+  const columnCount = $derived(4 + display.visibleColumns('detections'));
   const items = $derived(response?.items ?? []);
   const selected = $derived(selectedId ? detailEvent : null);
   const selectedFlagged = $derived(selected ? isEventFlagged(selected.id) : false);
@@ -354,6 +365,7 @@
     <p>Every event carries structured findings, per-finding confidence and the rule behind it. Confidence ranks observed evidence — it is not a threat label.</p>
   </div>
   <div class="page-actions">
+    <DisclosureControls scope="detections" label="Detection page sections" />
     <button class="btn" onclick={() => void load(true)}><RefreshCw size={14} /> Refresh</button>
     <button class="btn" onclick={() => void exportEvents('csv')}><Download size={14} /> CSV</button>
     <button class="btn" onclick={() => void exportEvents('jsonl')}><Download size={14} /> JSONL</button>
@@ -562,6 +574,7 @@
         Ratios show “insufficient data” when denominators are empty. Demo, synthetic and small lab summaries are regression evidence — not Internet-wide accuracy. Use local false-positive feedback below to nominate cases for review.
       </p>
     {/if}
+    <CompatibilityReport />
   </div>
 </section>
 
@@ -573,43 +586,48 @@
     </div>
     <div class="row wrap">
       <span class="badge {pendingFeedback > 0 ? 'warn' : 'plain'}">{pendingFeedback} pending review · {feedbackItems.length} total</span>
-      <button class="btn small" type="button" onclick={exportFeedback} disabled={feedbackItems.length === 0}><Download size={12} /> Export JSON</button>
+      <button class="btn small" type="button" onclick={() => exportFeedback()} disabled={feedbackItems.length === 0}><Download size={12} /> Export JSON</button>
+      <button class="btn small" type="button" onclick={() => exportFeedback(true)}><Download size={12} /> Export feedback counts</button>
     </div>
   </div>
-  <div class="panel-body stack">
-    {#if feedbackItems.length === 0}
-      <p class="small muted">
-        No local feedback yet. Use “Flag FP” on an event row, in the detection detail, or “Flag false positive (local)” in a flow Decision Trace. Entries start as <span class="badge warn">pending review</span> and stay local.
-      </p>
-    {:else}
-      {#each feedbackItems as item (item.id)}
-        <div class="feedback-row">
-          <div class="grow">
-            <div class="row wrap">
-              <span class="badge {feedbackStatusTone(item.status)}">{feedbackStatusLabel(item.status)}</span>
-              <span class="pill">{item.kind}</span>
-              {#each item.protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}
+  <div class="panel-body">
+    <Disclosure scope="detections" section="feedback" title="Review feedback items">
+      <div class="stack">
+        {#if feedbackItems.length === 0}
+          <p class="small muted">
+            No local feedback yet. Use “Flag FP” on an event row, in the detection detail, or “Flag false positive (local)” in a flow Decision Trace. Entries start as <span class="badge warn">pending review</span> and stay local.
+          </p>
+        {:else}
+          {#each feedbackItems as item (item.id)}
+            <div class="feedback-row">
+              <div class="grow">
+                <div class="row wrap">
+                  <span class="badge {feedbackStatusTone(item.status)}">{feedbackStatusLabel(item.status)}</span>
+                  <span class="pill">{item.kind}</span>
+                  {#each item.protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}
+                </div>
+                <div class="small mt-4">{item.summary}</div>
+                <div class="small muted">
+                  flow #{item.flowId}{#if item.eventId !== null} · event #{item.eventId}{/if} · flagged {formatDateTime(item.createdAt)}{#if item.reviewedAt} · reviewed {formatDateTime(item.reviewedAt)}{/if}
+                </div>
+              </div>
+              <div class="row wrap">
+                {#if item.status === 'pending_review'}
+                  <button class="btn small" type="button" onclick={() => reviewFeedback(item.id, 'confirmed_false_positive')}>
+                    <Check size={12} /> Confirm false positive
+                  </button>
+                  <button class="btn small ghost" type="button" onclick={() => reviewFeedback(item.id, 'dismissed')}>Dismiss</button>
+                {/if}
+                <button class="btn small ghost" type="button" onclick={() => deleteFeedbackItem(item.id)} aria-label={`Remove local feedback for flow ${item.flowId}`} title="Remove local feedback">
+                  <Trash2 size={12} />
+                </button>
+              </div>
             </div>
-            <div class="small mt-4">{item.summary}</div>
-            <div class="small muted">
-              flow #{item.flowId}{#if item.eventId !== null} · event #{item.eventId}{/if} · flagged {formatDateTime(item.createdAt)}{#if item.reviewedAt} · reviewed {formatDateTime(item.reviewedAt)}{/if}
-            </div>
-          </div>
-          <div class="row wrap">
-            {#if item.status === 'pending_review'}
-              <button class="btn small" type="button" onclick={() => reviewFeedback(item.id, 'confirmed_false_positive')}>
-                <Check size={12} /> Confirm false positive
-              </button>
-              <button class="btn small ghost" type="button" onclick={() => reviewFeedback(item.id, 'dismissed')}>Dismiss</button>
-            {/if}
-            <button class="btn small ghost" type="button" onclick={() => deleteFeedbackItem(item.id)} aria-label={`Remove local feedback for flow ${item.flowId}`} title="Remove local feedback">
-              <Trash2 size={12} />
-            </button>
-          </div>
-        </div>
-      {/each}
-    {/if}
-    <p class="hint">Review here before exporting or acting on feedback. Confirming an item only marks the local note; it never changes server policy or training data.</p>
+          {/each}
+        {/if}
+        <p class="hint">Review here before exporting or acting on feedback. Confirming an item only marks the local note; it never changes server policy or training data.</p>
+      </div>
+    </Disclosure>
   </div>
 </section>
 
@@ -644,24 +662,29 @@
       <option value="true">Enforced drop</option>
       <option value="false">Not enforced</option>
     </select>
+    <Disclosure scope="detections" section="filters" title={detailedFilters ? 'Advanced filters (active)' : 'Advanced filters'} inline>
+      <div class="row wrap">
     <input class="input small" style="width: 120px" placeholder="Min conf. 0–1" bind:value={filters.min_confidence} aria-label="Minimum confidence" />
     <input class="input small" style="width: 120px" placeholder="Max conf. 0–1" bind:value={filters.max_confidence} aria-label="Maximum confidence" />
     <input class="input small" style="width: 190px" type="datetime-local" bind:value={filters.since_ms} aria-label="Since (local time)" title="Only detections at or after this time" />
     <input class="input small" style="width: 190px" type="datetime-local" bind:value={filters.until_ms} aria-label="Until (local time)" title="Only detections at or before this time" />
+      </div>
+    </Disclosure>
     <button class="btn primary small" type="submit"><Filter size={13} /> Apply</button>
     <button class="btn ghost small" type="button" onclick={reset}>Reset</button>
   </form>
 
+  <TableColumns scope="detections" label="Detection table columns" />
   <div class="table-wrap">
     <table class="data">
       <thead>
-        <tr><th>Time</th><th>Flow</th><th>Findings</th><th>DNS correlation</th><th>Evidence</th><th>Confidence</th><th>Action</th><th>Rule</th><th>Local feedback</th></tr>
+        <tr>{#if display.column('detections', 'time')}<th>Time</th>{/if}<th>Flow</th><th>Findings</th>{#if display.column('detections', 'dns')}<th>DNS correlation</th>{/if}{#if display.column('detections', 'evidence')}<th>Evidence</th>{/if}<th>Confidence</th><th>Action</th>{#if display.column('detections', 'rule')}<th>Rule</th>{/if}{#if display.column('detections', 'feedback')}<th>Local feedback</th>{/if}</tr>
       </thead>
       <tbody>
         {#if loading && !response}
-          {#each Array(5) as _}<tr>{#each Array(9) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>{/each}
+          {#each Array(5) as _}<tr>{#each Array(columnCount) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>{/each}
         {:else if items.length === 0}
-          <tr><td colspan="9" class="empty-row">
+          <tr><td colspan={columnCount} class="empty-row">
             <EmptyState
               title={total === 0 ? 'No detections yet' : 'No detections match these filters'}
               message={total === 0 ? (session.demoEnabled ? 'Detections appear when the classifier scores a flow or a rule logs a decision. The Demo Lab is the fastest way to see this populate.' : 'Detections appear when the classifier scores a flow or a rule logs a decision. Inspect a capture in PCAP Lab or wait for captured traffic.') : 'Clear a filter or widen the confidence threshold.'}
@@ -677,7 +700,7 @@
               onclick={() => openEvent(event.id)}
               onkeydown={(keyEvent) => rowKey(keyEvent, () => openEvent(event.id))}
             >
-              <td class="mono muted nowrap">{formatTime(event.ts_ms)}</td>
+              {#if display.column('detections', 'time')}<td class="mono muted nowrap">{formatTime(event.ts_ms)}</td>{/if}
               <td>
                 <div class="mono small">{event.src}:{event.src_port} → {event.dst}:{event.dst_port}</div>
                 <div class="muted small">flow #{event.flow_id} · {event.transport}</div>
@@ -689,7 +712,7 @@
                   <div class="muted small">{event.findings?.length} structured finding{event.findings?.length === 1 ? '' : 's'}</div>
                 {/if}
               </td>
-              <td style="max-width: 170px">
+              {#if display.column('detections', 'dns')}<td style="max-width: 170px">
                 {#if event.dns_correlations && event.dns_correlations.length > 0}
                   {@const correlation = event.dns_correlations[0]}
                   <div class="small truncate strong" title={correlation.evidence.join(' · ')}>{correlation.domain}</div>
@@ -697,12 +720,12 @@
                 {:else}
                   <span class="muted small">—</span>
                 {/if}
-              </td>
-              <td style="max-width: 320px"><div class="truncate" title={event.evidence.join(' · ')}>{event.evidence[0] ?? '—'}</div></td>
+              </td>{/if}
+              {#if display.column('detections', 'evidence')}<td style="max-width: 320px"><div class="truncate" title={event.evidence.join(' · ')}>{event.evidence[0] ?? '—'}</div></td>{/if}
               <td class="num">{percent(event.confidence)}</td>
               <td><span class="pill {event.action}">{event.action}</span>{#if event.blocked}<span class="badge danger" style="margin-left: 3px">enforced</span>{/if}</td>
-              <td class="mono small">{event.matched_rule ?? 'default'}</td>
-              <td>
+              {#if display.column('detections', 'rule')}<td class="mono small">{event.matched_rule ?? 'default'}</td>{/if}
+              {#if display.column('detections', 'feedback')}<td>
                 <button
                   class="btn small ghost no-row-open"
                   type="button"
@@ -714,7 +737,7 @@
                 >
                   <Flag size={12} /> {isEventFlagged(event.id) ? 'Flagged' : 'Flag FP'}
                 </button>
-              </td>
+              </td>{/if}
             </tr>
           {/each}
         {/if}
@@ -775,55 +798,60 @@
         </dl>
       </div>
 
-      <div class="section-title">Structured findings</div>
-      <FindingList
-        findings={selected.findings ?? []}
-        {registry}
-        matchedProtocol={selected.matched_protocol ?? null}
-      />
+      <div class="mt-12"><DisclosureControls scope="detection" label="Detection detail sections" /></div>
+
+      <Disclosure scope="detection" section="findings" title="Structured findings">
+        <FindingList
+          findings={selected.findings ?? []}
+          {registry}
+          matchedProtocol={selected.matched_protocol ?? null}
+        />
+      </Disclosure>
 
       {#if selected.evidence.length > 0}
-        <div class="section-title">Event evidence</div>
-        <div class="stack tight">
-          {#each selected.evidence as item}
-            <div class="notice"><span class="mono small">›</span><span class="wrap-any">{item}</span></div>
-          {/each}
-        </div>
+        <Disclosure scope="detection" section="evidence" title="Event evidence">
+          <div class="stack tight">
+            {#each selected.evidence as item}
+              <div class="notice"><span class="mono small">›</span><span class="wrap-any">{item}</span></div>
+            {/each}
+          </div>
+        </Disclosure>
       {/if}
 
       {#if selected.dns_correlations && selected.dns_correlations.length > 0}
-        <div class="section-title">Pi-hole DNS correlation evidence</div>
-        <div class="notice info small">
-          <span>Correlation is supporting evidence only and never triggers automatic traffic blocking or changes this decision.</span>
-        </div>
-        <div class="stack tight mt-8">
-          {#each selected.dns_correlations as item (`${item.flow_id}-${item.domain}`)}
-            <div class="card">
-              <div class="row wrap between">
-                <div class="row wrap">
-                  <span class="strong">{item.domain}</span>
-                  <span class="badge {correlationTone(item.association)}">{correlationLabel(item.association)}</span>
-                  {#if item.simulated}<span class="badge demo">DEMO DATA</span>{/if}
-                  {#if item.pihole_blocked}<span class="pill drop">{item.pihole_status}</span>{/if}
+        <Disclosure scope="detection" section="correlation" title="Pi-hole DNS correlation evidence">
+          <div class="notice info small">
+            <span>Correlation is supporting evidence only and never triggers automatic traffic blocking or changes this decision.</span>
+          </div>
+          <div class="stack tight mt-8">
+            {#each selected.dns_correlations as item (`${item.flow_id}-${item.domain}`)}
+              <div class="card">
+                <div class="row wrap between">
+                  <div class="row wrap">
+                    <span class="strong">{item.domain}</span>
+                    <span class="badge {correlationTone(item.association)}">{correlationLabel(item.association)}</span>
+                    {#if item.simulated}<span class="badge demo">DEMO DATA</span>{/if}
+                    {#if item.pihole_blocked}<span class="pill drop">{item.pihole_status}</span>{/if}
+                  </div>
+                  <span class="mono small">confidence {percent(item.confidence, 1)}</span>
                 </div>
-                <span class="mono small">confidence {percent(item.confidence, 1)}</span>
-              </div>
-              <div class="small muted mt-8">{item.client_ip} · Pi-hole query {item.query_id !== null ? `#${item.query_id}` : 'record'} at {formatTime(item.dns_timestamp_ms)}{#if item.resolved_ips.length} · resolved {item.resolved_ips.join(', ')}{/if}</div>
-              <ul class="stack tight small mt-8">
-                {#each item.evidence as line}<li>› {line}</li>{/each}
-              </ul>
-              {#if item.caveats.length > 0}
-                <ul class="stack tight small muted mt-8">
-                  {#each item.caveats as line}<li>⚠ {line}</li>{/each}
+                <div class="small muted mt-8">{item.client_ip} · Pi-hole query {item.query_id !== null ? `#${item.query_id}` : 'record'} at {formatTime(item.dns_timestamp_ms)}{#if item.resolved_ips.length} · resolved {item.resolved_ips.join(', ')}{/if}</div>
+                <ul class="stack tight small mt-8">
+                  {#each item.evidence as line}<li>› {line}</li>{/each}
                 </ul>
-              {/if}
-            </div>
-          {/each}
-        </div>
+                {#if item.caveats.length > 0}
+                  <ul class="stack tight small muted mt-8">
+                    {#each item.caveats as line}<li>⚠ {line}</li>{/each}
+                  </ul>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        </Disclosure>
       {/if}
 
       <div class="section-title">What this does not prove</div>
-      <ul class="stack tight small muted">
+      <ul class="evidence-limits stack tight small muted">
         <li>The payload inside TLS/QUIC was not decrypted; findings come from observable metadata and decoded handshakes.</li>
         <li>Each finding has its own confidence; the aggregate flow confidence and proxy heuristic are ranking aids, not protocol proof.</li>
         <li>In monitor mode or dry-run, the action is a policy outcome and no packet was dropped.</li>

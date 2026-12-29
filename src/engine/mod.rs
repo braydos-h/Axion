@@ -349,9 +349,7 @@ impl Engine {
                     let complete = cache.insert(&fragment, self.instant_for_ms(now));
                     (complete, cache.dropped().saturating_sub(before))
                 };
-                for _ in 0..dropped_delta {
-                    self.telemetry.metrics.record_fragment_drop();
-                }
+                self.telemetry.metrics.record_fragment_drops(dropped_delta);
                 if let Some(reassembled) = complete {
                     return self.handle_outcome(
                         packet::parse_reassembled(&reassembled),
@@ -362,6 +360,7 @@ impl Engine {
                 (ProcessingResult::allow("fragment pending"), None)
             }
             ParseOutcome::Unsupported(_) => {
+                self.telemetry.metrics.record_unsupported_frame();
                 (ProcessingResult::malformed("unsupported frame"), None)
             }
             ParseOutcome::Malformed(err) => {
@@ -380,30 +379,17 @@ impl Engine {
         wire_len: usize,
         now: u64,
     ) -> (ProcessingResult, Option<DetectionEvent>) {
+        if packet.truncated {
+            self.telemetry.metrics.record_packet_truncation();
+        }
         let policy = self.rules.snapshot();
         if self.is_bypassed_cidr(&policy, packet.src, packet.dst) {
             return (ProcessingResult::allow("management/allowlist bypass"), None);
         }
 
-        let previous_evictions = self.flows.evictions();
-        let previous_reuses = self.flows.tuple_reuses();
         let (entry, _created) = self.flows.get_or_create(packet, now);
         let mut state = entry.state.lock();
         entry.touch(now);
-        // Core capacity eviction / tuple reuse counters are updated by the
-        // flow table; attribute deltas from this packet before classification.
-        let evictions_now = self.flows.evictions().saturating_sub(previous_evictions);
-        if evictions_now > 0 {
-            self.telemetry
-                .metrics
-                .record_flow_expirations(evictions_now);
-        }
-        let reuses_now = self.flows.tuple_reuses().saturating_sub(previous_reuses);
-        if reuses_now > 0 {
-            for _ in 0..reuses_now {
-                self.telemetry.metrics.record_flow_reuse();
-            }
-        }
         // Management-port bypasses protect traffic to/from the management
         // service (the flow's server port), never an arbitrary client source
         // port chosen by the peer. The flow orientation is derived from TCP
@@ -506,6 +492,8 @@ impl Engine {
             .as_ref()
             .map(|a| a.findings.as_slice())
             .unwrap_or(&[]);
+        let analysis = state.analysis.as_ref();
+        let tls = analysis.and_then(|a| a.tls.as_ref());
         let mut decision = rules.evaluate(&RuleContext {
             src: packet.src,
             dst: packet.dst,
@@ -517,6 +505,12 @@ impl Engine {
             categories,
             confidence,
             sni,
+            fingerprints: crate::rules::ObservedFingerprints {
+                tls_ja3: tls.and_then(|t| t.ja3_hash.as_deref()),
+                tls_ja3s: tls.and_then(|t| t.ja3s_hash.as_deref()),
+                tls_ja4: tls.and_then(|t| t.ja4.as_deref()),
+                quic_ja4: analysis.and_then(|a| a.quic_ja4.as_deref()),
+            },
             dns_names,
             total_bytes,
             duration_ms,
@@ -695,13 +689,18 @@ impl Engine {
             .general
             .flow_idle_timeout_seconds
             * 1000;
-        let expired = self.flows.gc(now, idle_timeout_ms);
-        if expired > 0 {
+        self.flows.gc(now, idle_timeout_ms);
+        self.telemetry
+            .metrics
+            .set_flow_lifecycle(self.flows.evictions(), self.flows.tuple_reuses());
+        {
+            let mut fragments = self.fragments.lock();
+            let before = fragments.dropped();
+            fragments.expire(self.instant_for_ms(now));
             self.telemetry
                 .metrics
-                .record_flow_expirations(expired as u64);
+                .record_fragment_drops(fragments.dropped().saturating_sub(before));
         }
-        self.fragments.lock().expire(self.instant_for_ms(now));
         let active = self.flows.active_flows();
         self.telemetry.metrics.set_active_flows(active);
         self.telemetry
@@ -714,7 +713,9 @@ impl Engine {
             .metrics
             .set_events_dropped(self.telemetry.events.dropped());
         if !self.replay_clock_enabled() {
-            self.telemetry.metrics.sample();
+            self.telemetry
+                .metrics
+                .sample_operations(active, self.flows.capacity_evictions());
         }
     }
 

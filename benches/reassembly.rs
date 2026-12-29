@@ -77,6 +77,7 @@ fn rules_benchmark(c: &mut Criterion) {
         categories: &categories,
         confidence: 0.99,
         sni: Some("www.example.com"),
+        fingerprints: Default::default(),
         dns_names: &[],
         total_bytes: 100_000,
         duration_ms: 1000,

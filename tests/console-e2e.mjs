@@ -245,6 +245,21 @@ async function phaseSetup(browser) {
   await palette.waitFor({ state: 'hidden' });
   await waitText(page, 'Build rules, simulate');
   ok(page.url().includes('#/policies'), 'command palette keyboard navigation reaches Policies');
+
+  // Run PCAP Lab against the real paired TLS capture to verify fingerprint drill-down.
+  await navLink(page, 'PCAP Lab').click();
+  await page.getByRole('heading', { name: 'Recent analyses' }).waitFor({ state: 'visible' });
+  await page.locator('input[type="file"]').setInputFiles(path.join(repoRoot, 'tests', 'fixtures', 'benign_tls_pair.pcap'));
+  const fingerprintSection = page.locator('details > summary').filter({ hasText: /TLS and QUIC fingerprints/ });
+  await fingerprintSection.waitFor({ state: 'visible', timeout: 15_000 });
+  await fingerprintSection.click();
+  const fingerprints = fingerprintSection.locator('..');
+  await fingerprints.getByText('JA3S', { exact: true }).waitFor({ state: 'visible' });
+  ok((await fingerprints.innerText()).includes('JA4 (TLS)'), 'PCAP Lab renders JA3, JA3S and JA4 from the paired TLS capture');
+  await page.getByRole('group', { name: 'PCAP Lab detail sections' }).getByRole('button', { name: 'Collapse all' }).click();
+  await fingerprints.getByText('JA3S', { exact: true }).waitFor({ state: 'hidden' });
+  ok(await page.getByText('Parse errors', { exact: true }).isVisible(), 'collapsing protocol details preserves capture integrity counters');
+
   await assertNoPageErrors(pageErrors, 'setup primary context');
   await context.close();
 
@@ -288,11 +303,34 @@ async function phaseInspect(browser) {
 
   // Flows list from a real capture fixture.
   await navLink(page, 'Flows').click();
-  await waitText(page, 'Flows');
+  await page.getByRole('main').getByRole('heading', { name: 'Flows', exact: true }).waitFor({ state: 'visible' });
   const firstRow = page.locator('[role="link"][aria-label^="Open flow"]').first();
   await firstRow.waitFor({ state: 'visible' });
   ok((await page.locator('[role="link"][aria-label^="Open flow"]').count()) >= 1, 'capture workbench lists observed flows');
   ok((await firstRow.innerText()).toLowerCase().includes('socks5'), 'flow row shows the decoded SOCKS5 protocol');
+
+  // Display mode and column choices are local to this browser and survive reload.
+  const displayMenu = page.locator('.display-settings > summary');
+  await displayMenu.click();
+  await page.getByLabel('Display mode').selectOption('compact');
+  await displayMenu.click();
+  const dnsColumn = page.getByRole('columnheader', { name: 'DNS correlation', exact: true });
+  await dnsColumn.waitFor({ state: 'hidden' });
+  await page.getByText('Flow table columns', { exact: true }).click();
+  await page.getByRole('checkbox', { name: 'DNS correlation' }).check();
+  await dnsColumn.waitFor({ state: 'visible' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await dnsColumn.waitFor({ state: 'visible' });
+  ok(await page.getByRole('columnheader', { name: 'Action', exact: true }).isVisible(), 'essential action and enforcement column stays visible in compact mode');
+  await displayMenu.click();
+  ok((await page.getByLabel('Display mode').inputValue()) === 'compact', 'compact mode and a custom DNS correlation column survive reload');
+  await page.getByLabel('Display mode').selectOption('advanced');
+  await page.getByRole('textbox', { name: 'IP or CIDR' }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Reset layout defaults' }).click();
+  await page.getByRole('textbox', { name: 'IP or CIDR' }).waitFor({ state: 'hidden' });
+  await dnsColumn.waitFor({ state: 'hidden' });
+  ok((await page.getByLabel('Display mode').inputValue()) === 'standard', 'reset restores the standard display mode, sections and columns');
+  await displayMenu.click();
 
   // Error state and recovery.
   await page.route('**/api/v1/flows*', (route) =>
@@ -317,7 +355,7 @@ async function phaseInspect(browser) {
   await firstRow.click();
   const drawer = page.getByRole('dialog', { name: /Flow #/ });
   await drawer.waitFor({ state: 'visible' });
-  await waitText(page, 'Structured findings');
+  await waitText(page, /Detection findings|Structured findings/);
   await waitText(page, 'Handshake stage timeline');
   await waitText(page, 'Decision trace');
   await waitText(page, 'What this does not prove');
@@ -328,6 +366,23 @@ async function phaseInspect(browser) {
   ok(await drawer.evaluate((el) => el.contains(document.activeElement)), 'opening the drawer moves focus into the dialog');
   await page.keyboard.press('Tab');
   ok(await drawer.evaluate((el) => el.contains(document.activeElement)), 'Tab focus stays trapped inside the drawer');
+  const controls = drawer.getByRole('group', { name: 'Flow detail sections' });
+  await controls.getByRole('button', { name: 'Collapse all' }).click();
+  await drawer.getByText('Handshake stage timeline', { exact: true }).waitFor({ state: 'hidden' });
+  ok(await drawer.getByText('What this does not prove', { exact: true }).isVisible(), 'collapsed sections preserve uncertainty guidance');
+  ok(await drawer.getByText(/Monitor\/observation context|Dry-run: policy outcomes were evaluated/).isVisible(), 'collapsed sections preserve enforcement context');
+  const decisionTrace = drawer.locator('details > summary').filter({ hasText: /Decision trace/ });
+  await decisionTrace.focus();
+  await page.keyboard.press('Enter');
+  await drawer.getByText('Handshake stage timeline', { exact: true }).waitFor({ state: 'visible' });
+  ok(await decisionTrace.evaluate((summary) => summary.parentElement.open), 'Enter opens the Decision Trace disclosure with native keyboard support');
+  await controls.getByRole('button', { name: 'Expand all' }).click();
+  await drawer.locator('.structured-evidence').waitFor({ state: 'visible' });
+  ok(JSON.parse(await drawer.locator('.structured-evidence').innerText()).flow.id > 0, 'Expand all reveals the original structured flow evidence');
+  const closeDrawer = drawer.getByRole('button', { name: 'Close panel' });
+  await closeDrawer.focus();
+  await page.keyboard.press('Shift+Tab');
+  ok(await drawer.locator('details > summary').last().evaluate((el) => el === document.activeElement), 'the drawer focus trap includes the final disclosure control');
   await page.keyboard.press('Escape');
   await drawer.waitFor({ state: 'hidden' });
   ok(await firstRow.evaluate((el) => el === document.activeElement), 'closing the drawer returns focus to the flow row');
@@ -360,6 +415,55 @@ async function phaseInspect(browser) {
   await waitText(page, 'Lab data');
   await waitText(page, 'Axion two-VPS lab summary');
   ok(await page.getByText('expected finding').first().isVisible(), 'lab family breakdown renders expected-finding notes');
+
+  const compatibilityInput = page.getByLabel('Sanitized report JSON');
+  const uploadReport = (content) => compatibilityInput.setInputFiles({
+    name: 'compatibility.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(content)),
+  });
+  const sanitized = {
+    schema_version: 1, report_type: 'axion-parser-compatibility', sanitized: true,
+    generated_at: '2026-01-01T00:00:00Z', engines: { tshark: '4.4.0' },
+    corpus: [{
+      id: 'benign-tls', source_repository: 'local', commit: 'working-tree',
+      path: 'tests/fixtures/benign_tls.pcap', sha256: 'a'.repeat(64),
+      license: 'GPL-3.0-only', limitations: ['Handshake metadata only'],
+    }],
+    fields: [{ protocol: 'tls', field: 'ja3', counts: { match: 3, unsupported_field: 1 } }],
+    regressions: [{
+      fixture: 'benign-tls', protocol: 'tls', field: 'ja3', engine: 'tshark',
+      previous: 'match', current: 'unsupported_field', minimum_matches: 4, observed_matches: 3,
+    }],
+    baseline: { label: 'Reviewed TLS fixture baseline', reviewed_at: '2026-01-01T00:00:00Z' },
+  };
+  await uploadReport({ ...sanitized, sanitized: false, rows: [{ flow: '192.0.2.5' }] });
+  await waitText(page, 'Select a sanitized Axion parser compatibility report');
+  await uploadReport(sanitized);
+  await page.getByRole('table', { name: 'Field comparison results' }).waitFor({ state: 'visible' });
+  await waitText(page, 'tshark 4.4.0');
+  await waitText(page, 'Reviewed TLS fixture baseline');
+  await page.getByRole('group', { name: 'Detection page sections' }).getByRole('button', { name: 'Expand all' }).click();
+  await waitText(page, 'Handshake metadata only');
+  await page.getByRole('table', { name: 'Reviewed baseline regressions' }).waitFor({ state: 'visible' });
+  await uploadReport({ ...sanitized, generated_at: '2026-01-02T00:00:00Z', regressions: [] });
+  const importedRuns = page.getByLabel('Imported run history');
+  await importedRuns.waitFor({ state: 'visible' });
+  await waitText(page, 'No regressions reported against the reviewed baseline.');
+  await importedRuns.selectOption({ index: 1 });
+  await page.getByRole('table', { name: 'Reviewed baseline regressions' }).waitFor({ state: 'visible' });
+  ok(await importedRuns.locator('option').count() === 2, 'review the regression history of imported reports');
+  ok(await page.getByText('Axion two-VPS lab summary', { exact: false }).first().isVisible(), 'parser compatibility and detection quality summaries remain independently visible');
+  await page.getByRole('button', { name: 'Clear compatibility report' }).click();
+  await page.getByRole('table', { name: 'Field comparison results' }).waitFor({ state: 'hidden' });
+  ok(!(await page.evaluate(() => localStorage.getItem('axion.display.v1')?.includes('benign-tls'))), 'the imported report is absent from persistent display preferences');
+
+  await navLink(page, 'PCAP Lab').click();
+  await waitText(page, 'Recent analyses');
+  const pcapControls = page.getByRole('group', { name: 'PCAP Lab detail sections' });
+  await pcapControls.getByRole('button', { name: 'Collapse all' }).click();
+  await waitText(page, 'Unlock management to upload captures');
+  await pcapControls.getByRole('button', { name: 'Expand all' }).click();
+  await page.getByRole('button', { name: 'Analyze', exact: true }).first().waitFor({ state: 'visible' });
+  ok(await page.getByRole('button', { name: 'Analyze', exact: true }).first().isDisabled(), 'PCAP Lab keeps read-only restrictions after expanding samples');
 
   // Keyboard shortcuts: palette + reference shortcut.
   await navLink(page, 'Overview').click();
@@ -394,7 +498,7 @@ async function phaseInspect(browser) {
   ok(await menu.isVisible(), 'mobile header exposes the navigation button');
   ok((await menu.getAttribute('aria-expanded')) === 'false', 'mobile menu reports collapsed state');
   await menu.click();
-  const mobileNav = page.getByRole('complementary', { name: 'Primary navigation' });
+  const mobileNav = page.locator('#primary-sidebar');
   ok(await mobileNav.evaluate((el) => el.classList.contains('open')), 'mobile navigation opens');
   ok((await menu.getAttribute('aria-expanded')) === 'true', 'mobile menu reports expanded state');
   ok(await mobileNav.evaluate((el) => el.contains(document.activeElement)), 'opening mobile navigation moves focus inside it');
@@ -404,9 +508,9 @@ async function phaseInspect(browser) {
   await menu.click();
   await mobileNav.waitFor({ state: 'visible' });
   await navLink(page, 'Flows').click();
-  await waitText(page, 'Flows');
+  await page.getByRole('main').getByRole('heading', { name: 'Flows', exact: true }).waitFor({ state: 'visible' });
   await firstRow.waitFor({ state: 'visible' });
-  ok(!(await page.getByRole('complementary', { name: 'Primary navigation' }).evaluate((el) => el.classList.contains('open'))), 'choosing a page closes mobile navigation');
+  ok(!(await mobileNav.evaluate((el) => el.classList.contains('open'))), 'choosing a page closes mobile navigation');
   await noHorizontalOverflow(page, 'mobile flows');
   await firstRow.click();
   const mobileDrawer = page.getByRole('dialog', { name: /Flow #/ });

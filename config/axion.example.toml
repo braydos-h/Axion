@@ -85,6 +85,7 @@ reject_emulation = "drop"
 [detection]
 enabled = true
 enable_quic_initial = true
+# TLS JA3, JA3S and JA4 plus QUIC JA4 when a ClientHello is observable.
 enable_tls_fingerprint = true
 enable_heuristics = true
 

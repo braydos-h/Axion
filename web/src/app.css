@@ -1385,3 +1385,110 @@ pre.code-block {
   background: var(--chart-5);
   min-width: 0;
 }
+
+/* Console layout and progressive disclosure */
+.display-settings > summary,
+.disclosure > summary,
+.table-columns > summary {
+  cursor: pointer;
+}
+
+.display-settings > summary,
+.disclosure > summary {
+  list-style: none;
+}
+
+.display-settings > summary::-webkit-details-marker,
+.disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.display-settings {
+  position: relative;
+}
+
+.display-settings > .card {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 2;
+  width: 188px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.disclosure {
+  margin: 12px 0;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.disclosure > summary {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  gap: 8px;
+  padding: 7px 12px;
+  font-weight: 600;
+}
+
+.disclosure[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+.disclosure[open] > summary svg {
+  transform: rotate(90deg);
+}
+
+.disclosure-content {
+  min-width: 0;
+  padding: 12px;
+}
+
+.disclosure.inline {
+  margin: 0;
+  width: 100%;
+}
+
+.table-columns {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.table-columns > summary {
+  width: fit-content;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.table-columns[open] .row {
+  margin-top: 8px;
+}
+
+.compact-display table.data th,
+.compact-display table.data td {
+  padding: 6px 8px;
+}
+
+.structured-evidence {
+  overflow: auto;
+  max-height: 32rem;
+  margin: 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.evidence-limits {
+  padding-inline-start: 1.15rem;
+}
+
+@media (max-width: 720px) {
+  .topbar { gap: 6px; }
+  .topbar-actions { gap: 4px; }
+  .display-settings > summary { padding: 0 8px; }
+  .display-settings > .card { right: -36px; }
+  .disclosure-content { padding: 8px; }
+}

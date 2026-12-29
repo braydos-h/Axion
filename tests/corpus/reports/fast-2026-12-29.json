@@ -1,0 +1,460 @@
+{
+  "schema_version": 1,
+  "report_type": "axion-parser-compatibility",
+  "sanitized": true,
+  "generated_at": "2026-12-29T06:13:45+00:00",
+  "engines": {
+    "tshark": "4.4.19",
+    "arkime": "5.8.1",
+    "zeek": "7.0.8",
+    "suricata": "7.0.10",
+    "axion": "2.0.0"
+  },
+  "corpus": [
+    {
+      "id": "dns_response",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/dns_response.pcap",
+      "sha256": "bac24c8480f11cab69dcf623d33484d9738d365a551b7c6834f7daf660bb44bb",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "Synthetic query and compressed answer"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "udp",
+        "dns"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "benign_http",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/benign_http.pcap",
+      "sha256": "6b7b9ec8565825dc6532ceaccb239769306593e9cacbcf3c1abb3d6e5aea2e2f",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "Midstream single HTTP request"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "tcp",
+        "http"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "benign_tls_pair",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/benign_tls_pair.pcap",
+      "sha256": "150cc9401843f8c93585bbdc69ff4759438bb8bd2f6ff35ed3a56c2d9ba733ce",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "Synthetic TLS ClientHello and ServerHello"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "tcp",
+        "tls"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    }
+  ],
+  "fields": [
+    {
+      "protocol": "capture",
+      "field": "capture.captured_bytes",
+      "counts": {
+        "match": 5,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 9,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "capture",
+      "field": "capture.original_bytes",
+      "counts": {
+        "match": 5,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 9,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "capture",
+      "field": "capture.timestamp_ms",
+      "counts": {
+        "match": 5,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 9,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "dns",
+      "field": "dns.answer_ips",
+      "counts": {
+        "match": 3,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 1,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "dns",
+      "field": "dns.queries",
+      "counts": {
+        "match": 4,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "ethernet",
+      "field": "ethernet.ethertype",
+      "counts": {
+        "match": 5,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 9,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "flow",
+      "field": "flow.captured_bytes",
+      "counts": {
+        "match": 3,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 9,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "flow",
+      "field": "flow.packets",
+      "counts": {
+        "match": 12,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "flow",
+      "field": "flow.present",
+      "counts": {
+        "match": 12,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "flow",
+      "field": "flow.started_ms",
+      "counts": {
+        "match": 9,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 3,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "http",
+      "field": "http.hosts",
+      "counts": {
+        "match": 2,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 2,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "http",
+      "field": "http.methods",
+      "counts": {
+        "match": 2,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 2,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "ip",
+      "field": "ip.dst",
+      "counts": {
+        "match": 5,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 9,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "ip",
+      "field": "ip.src",
+      "counts": {
+        "match": 5,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 9,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "ip",
+      "field": "ip.transport_protocol",
+      "counts": {
+        "match": 5,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 9,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "ip",
+      "field": "ip.ttl",
+      "counts": {
+        "match": 5,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 9,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tcp",
+      "field": "tcp.acknowledgment",
+      "counts": {
+        "match": 3,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 6,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tcp",
+      "field": "tcp.dst_port",
+      "counts": {
+        "match": 3,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 6,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tcp",
+      "field": "tcp.flags",
+      "counts": {
+        "match": 3,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 6,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tcp",
+      "field": "tcp.sequence",
+      "counts": {
+        "match": 3,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 6,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tcp",
+      "field": "tcp.src_port",
+      "counts": {
+        "match": 3,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 6,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tls",
+      "field": "tls.ja3",
+      "counts": {
+        "match": 2,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 2,
+        "unsupported_field": 1,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tls",
+      "field": "tls.ja3s",
+      "counts": {
+        "match": 2,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 2,
+        "unsupported_field": 1,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tls",
+      "field": "tls.ja4",
+      "counts": {
+        "match": 2,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 1,
+        "unsupported_field": 2,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tls",
+      "field": "tls.sni",
+      "counts": {
+        "match": 1,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 3,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "udp",
+      "field": "udp.dst_port",
+      "counts": {
+        "match": 2,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 3,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "udp",
+      "field": "udp.src_port",
+      "counts": {
+        "match": 2,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 3,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    }
+  ],
+  "totals": {
+    "match": 113,
+    "confirmed_axion_discrepancy": 0,
+    "reference_engine_disagreement": 12,
+    "unsupported_field": 115,
+    "expected_semantic_difference": 10,
+    "invalid_or_incomplete_capture": 0,
+    "test_execution_failure": 0
+  },
+  "regressions": [],
+  "baseline": {
+    "label": "Reviewed synthetic TShark 4.4.19 flow and packet checks",
+    "reviewed_at": "2026-12-29T05:13:31+00:00"
+  }
+}

@@ -1,0 +1,399 @@
+{
+  "schema_version": 1,
+  "label": "Reviewed synthetic TShark 4.4.19 flow and packet checks",
+  "reviewed_at": "2026-12-29T05:13:31+00:00",
+  "checks": [
+    {
+      "fixture": "benign_http",
+      "protocol": "capture",
+      "field": "capture.captured_bytes",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "capture",
+      "field": "capture.original_bytes",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "capture",
+      "field": "capture.timestamp_ms",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "ethernet",
+      "field": "ethernet.ethertype",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "flow",
+      "field": "flow.captured_bytes",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "flow",
+      "field": "flow.packets",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "flow",
+      "field": "flow.present",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "flow",
+      "field": "flow.started_ms",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "http",
+      "field": "http.hosts",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "http",
+      "field": "http.methods",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "ip",
+      "field": "ip.dst",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "ip",
+      "field": "ip.src",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "ip",
+      "field": "ip.transport_protocol",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "ip",
+      "field": "ip.ttl",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "tcp",
+      "field": "tcp.acknowledgment",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "tcp",
+      "field": "tcp.dst_port",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "tcp",
+      "field": "tcp.flags",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "tcp",
+      "field": "tcp.sequence",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_http",
+      "protocol": "tcp",
+      "field": "tcp.src_port",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "capture",
+      "field": "capture.captured_bytes",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "capture",
+      "field": "capture.original_bytes",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "capture",
+      "field": "capture.timestamp_ms",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "ethernet",
+      "field": "ethernet.ethertype",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "flow",
+      "field": "flow.captured_bytes",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "flow",
+      "field": "flow.packets",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "flow",
+      "field": "flow.present",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "flow",
+      "field": "flow.started_ms",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "ip",
+      "field": "ip.dst",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "ip",
+      "field": "ip.src",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "ip",
+      "field": "ip.transport_protocol",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "ip",
+      "field": "ip.ttl",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "tcp",
+      "field": "tcp.acknowledgment",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "tcp",
+      "field": "tcp.dst_port",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "tcp",
+      "field": "tcp.flags",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "tcp",
+      "field": "tcp.sequence",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "tcp",
+      "field": "tcp.src_port",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "tls",
+      "field": "tls.ja3",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "tls",
+      "field": "tls.ja3s",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "tls",
+      "field": "tls.ja4",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "benign_tls_pair",
+      "protocol": "tls",
+      "field": "tls.sni",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "capture",
+      "field": "capture.captured_bytes",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "capture",
+      "field": "capture.original_bytes",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "capture",
+      "field": "capture.timestamp_ms",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "dns",
+      "field": "dns.answer_ips",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "dns",
+      "field": "dns.queries",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "ethernet",
+      "field": "ethernet.ethertype",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "flow",
+      "field": "flow.captured_bytes",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "flow",
+      "field": "flow.packets",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "flow",
+      "field": "flow.present",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "flow",
+      "field": "flow.started_ms",
+      "engine": "tshark",
+      "minimum_matches": 1
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "ip",
+      "field": "ip.dst",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "ip",
+      "field": "ip.src",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "ip",
+      "field": "ip.transport_protocol",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "ip",
+      "field": "ip.ttl",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "udp",
+      "field": "udp.dst_port",
+      "engine": "tshark",
+      "minimum_matches": 2
+    },
+    {
+      "fixture": "dns_response",
+      "protocol": "udp",
+      "field": "udp.src_port",
+      "engine": "tshark",
+      "minimum_matches": 2
+    }
+  ]
+}

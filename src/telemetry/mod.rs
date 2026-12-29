@@ -15,6 +15,27 @@ pub struct RatePoint {
     pub bps: f64,
 }
 
+const MAX_OPERATION_SAMPLES: usize = 1_440;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OperationalPoint {
+    pub ts_ms: u64,
+    pub uptime_seconds: u64,
+    pub cpu_percent: Option<f64>,
+    pub resident_bytes: Option<u64>,
+    pub active_flows: usize,
+    pub capacity_evictions_per_second: Option<f64>,
+    pub pps: f64,
+    pub bps: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CaptureQueueMetrics {
+    pub capacity: u64,
+    pub observed_high_water: u64,
+    pub full_drops: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DetectionEvent {
     pub id: u64,
@@ -55,7 +76,8 @@ pub struct DetectionEvent {
 struct Sampler {
     last_packets: u64,
     last_bytes: u64,
-    last_ts_ms: u64,
+    last_sample: Option<Instant>,
+    last_operations: Option<(Instant, Option<f64>, u64)>,
 }
 
 pub struct Metrics {
@@ -67,8 +89,14 @@ pub struct Metrics {
     allowed_packets: AtomicU64,
     dropped_packets: AtomicU64,
     parse_errors: AtomicU64,
+    packet_truncations: AtomicU64,
+    unsupported_frames: AtomicU64,
     fragment_drops: AtomicU64,
     capture_drops: AtomicU64,
+    kernel_capture_drops: AtomicU64,
+    capture_queue_capacity: AtomicU64,
+    capture_queue_high_water: AtomicU64,
+    capture_queue_full_drops: AtomicU64,
     queue_drops: AtomicU64,
     enforcement_errors: AtomicU64,
     detections_total: AtomicU64,
@@ -85,6 +113,7 @@ pub struct Metrics {
     flow_reuses: AtomicU64,
     protocols: Mutex<BTreeMap<String, u64>>,
     history: Mutex<VecDeque<RatePoint>>,
+    operations: Mutex<VecDeque<OperationalPoint>>,
     sampler: Mutex<Sampler>,
     max_history: usize,
 }
@@ -103,8 +132,14 @@ impl Metrics {
             allowed_packets: AtomicU64::new(0),
             dropped_packets: AtomicU64::new(0),
             parse_errors: AtomicU64::new(0),
+            packet_truncations: AtomicU64::new(0),
+            unsupported_frames: AtomicU64::new(0),
             fragment_drops: AtomicU64::new(0),
             capture_drops: AtomicU64::new(0),
+            kernel_capture_drops: AtomicU64::new(0),
+            capture_queue_capacity: AtomicU64::new(0),
+            capture_queue_high_water: AtomicU64::new(0),
+            capture_queue_full_drops: AtomicU64::new(0),
             queue_drops: AtomicU64::new(0),
             enforcement_errors: AtomicU64::new(0),
             detections_total: AtomicU64::new(0),
@@ -121,6 +156,7 @@ impl Metrics {
             flow_reuses: AtomicU64::new(0),
             protocols: Mutex::new(BTreeMap::new()),
             history: Mutex::new(VecDeque::with_capacity(max_history)),
+            operations: Mutex::new(VecDeque::new()),
             sampler: Mutex::new(Sampler::default()),
             max_history,
         }
@@ -169,8 +205,16 @@ impl Metrics {
         self.parse_errors.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn record_fragment_drop(&self) {
-        self.fragment_drops.fetch_add(1, Ordering::Relaxed);
+    pub fn record_packet_truncation(&self) {
+        self.packet_truncations.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_unsupported_frame(&self) {
+        self.unsupported_frames.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_fragment_drops(&self, count: u64) {
+        self.fragment_drops.fetch_add(count, Ordering::Relaxed);
     }
 
     pub fn record_capture_drop(&self) {
@@ -179,6 +223,38 @@ impl Metrics {
 
     pub fn record_capture_drops(&self, count: u64) {
         self.capture_drops.fetch_add(count, Ordering::Relaxed);
+    }
+
+    pub fn record_kernel_capture_drops(&self, count: u64) {
+        self.record_capture_drops(count);
+        self.kernel_capture_drops
+            .fetch_add(count, Ordering::Relaxed);
+    }
+
+    pub fn start_capture_queue(&self, capacity: usize) {
+        self.capture_queue_capacity
+            .store(capacity as u64, Ordering::Relaxed);
+        self.capture_queue_high_water.store(0, Ordering::Relaxed);
+    }
+
+    pub fn observe_capture_queue(&self, depth: usize) {
+        self.capture_queue_high_water
+            .fetch_max(depth as u64, Ordering::Relaxed);
+    }
+
+    pub fn record_capture_queue_full(&self, capacity: usize) {
+        self.record_capture_drop();
+        self.observe_capture_queue(capacity);
+        self.capture_queue_full_drops
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn capture_queue(&self) -> CaptureQueueMetrics {
+        CaptureQueueMetrics {
+            capacity: self.capture_queue_capacity.load(Ordering::Relaxed),
+            observed_high_water: self.capture_queue_high_water.load(Ordering::Relaxed),
+            full_drops: self.capture_queue_full_drops.load(Ordering::Relaxed),
+        }
     }
 
     pub fn record_queue_drop(&self) {
@@ -217,6 +293,11 @@ impl Metrics {
         self.flow_reuses.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn set_flow_lifecycle(&self, removals: u64, reuses: u64) {
+        self.flow_expirations.fetch_max(removals, Ordering::Relaxed);
+        self.flow_reuses.fetch_max(reuses, Ordering::Relaxed);
+    }
+
     pub fn set_finalized_flows(&self, count: u64) {
         self.finalized_flows.store(count, Ordering::Relaxed);
     }
@@ -244,34 +325,62 @@ impl Metrics {
     }
 
     pub fn sample(&self) -> RatePoint {
-        let now = now_ms();
+        self.sample_inner(None)
+    }
+
+    pub fn sample_operations(&self, active_flows: usize, capacity_evictions: u64) {
+        self.sample_inner(Some((active_flows, capacity_evictions)));
+    }
+
+    fn sample_inner(&self, operational: Option<(usize, u64)>) -> RatePoint {
+        let mut sampler = self.sampler.lock();
+        let instant = Instant::now();
+        let ts_ms = now_ms();
         let packets = self.packets_total.load(Ordering::Relaxed);
         let bytes = self.bytes_total.load(Ordering::Relaxed);
-        let mut sampler = self.sampler.lock();
-        let elapsed_ms = now.saturating_sub(sampler.last_ts_ms);
-        let elapsed = if elapsed_ms == 0 {
-            0.001
-        } else {
-            elapsed_ms as f64 / 1000.0
-        };
-        let pps = if sampler.last_ts_ms == 0 {
-            0.0
-        } else {
-            packets.saturating_sub(sampler.last_packets) as f64 / elapsed
-        };
-        let bps = if sampler.last_ts_ms == 0 {
-            0.0
-        } else {
-            bytes.saturating_sub(sampler.last_bytes) as f64 * 8.0 / elapsed
-        };
+        let elapsed = sampler
+            .last_sample
+            .map(|last| instant.duration_since(last).as_secs_f64().max(0.001));
+        let pps = elapsed.map_or(0.0, |secs| {
+            packets.saturating_sub(sampler.last_packets) as f64 / secs
+        });
+        let bps = elapsed.map_or(0.0, |secs| {
+            bytes.saturating_sub(sampler.last_bytes) as f64 * 8.0 / secs
+        });
         sampler.last_packets = packets;
         sampler.last_bytes = bytes;
-        sampler.last_ts_ms = now;
-        let point = RatePoint {
-            ts_ms: now,
-            pps,
-            bps,
-        };
+        sampler.last_sample = Some(instant);
+        if let Some((active_flows, capacity_evictions)) = operational {
+            let cpu = process_cpu_seconds();
+            let previous = sampler
+                .last_operations
+                .replace((instant, cpu, capacity_evictions));
+            let mut point = OperationalPoint {
+                ts_ms,
+                uptime_seconds: self.uptime_seconds(),
+                cpu_percent: None,
+                resident_bytes: process_rss_bytes(),
+                active_flows,
+                capacity_evictions_per_second: None,
+                pps,
+                bps,
+            };
+            if let Some((last, last_cpu, last_evictions)) = previous {
+                let secs = instant.duration_since(last).as_secs_f64().max(0.001);
+                point.cpu_percent = cpu
+                    .zip(last_cpu)
+                    .map(|(now, last)| (now - last).max(0.0) * 100.0 / secs);
+                point.capacity_evictions_per_second =
+                    Some(capacity_evictions.saturating_sub(last_evictions) as f64 / secs);
+            }
+            let mut operations = self.operations.lock();
+            let limit = self.max_history.min(MAX_OPERATION_SAMPLES);
+            if operations.len() == limit {
+                operations.pop_front();
+            }
+            operations.push_back(point);
+        }
+        let point = RatePoint { ts_ms, pps, bps };
         let mut history = self.history.lock();
         history.push_back(point.clone());
         while history.len() > self.max_history {
@@ -281,7 +390,28 @@ impl Metrics {
     }
 
     pub fn snapshot(&self, active_flows: usize) -> MetricsSnapshot {
-        let (cpu_percent, memory_bytes) = process_usage(self.started.elapsed().as_secs_f64());
+        self.snapshot_inner(active_flows, true)
+    }
+
+    pub fn current(&self, active_flows: usize) -> MetricsSnapshot {
+        self.snapshot_inner(active_flows, false)
+    }
+
+    pub fn operations(&self, limit: usize) -> Vec<OperationalPoint> {
+        let operations = self.operations.lock();
+        operations
+            .iter()
+            .skip(operations.len().saturating_sub(limit))
+            .cloned()
+            .collect()
+    }
+
+    fn snapshot_inner(&self, active_flows: usize, include_history: bool) -> MetricsSnapshot {
+        let uptime = self.started.elapsed().as_secs_f64();
+        let cpu_percent = process_cpu_seconds()
+            .filter(|_| uptime > 0.1)
+            .map_or(0.0, |cpu| (cpu * 100.0 / uptime) as f32);
+        let memory_bytes = process_rss_bytes().unwrap_or(0);
         let history = self.history.lock();
         let last = history.back().cloned();
         let protocols = self.protocols.lock().clone();
@@ -296,8 +426,11 @@ impl Metrics {
             allowed_packets: self.allowed_packets.load(Ordering::Relaxed),
             dropped_packets: self.dropped_packets.load(Ordering::Relaxed),
             parse_errors: self.parse_errors.load(Ordering::Relaxed),
+            packet_truncations: self.packet_truncations.load(Ordering::Relaxed),
+            unsupported_frames: self.unsupported_frames.load(Ordering::Relaxed),
             fragment_drops: self.fragment_drops.load(Ordering::Relaxed),
             capture_drops: self.capture_drops.load(Ordering::Relaxed),
+            kernel_capture_drops: self.kernel_capture_drops.load(Ordering::Relaxed),
             queue_drops: self.queue_drops.load(Ordering::Relaxed),
             enforcement_errors: self.enforcement_errors.load(Ordering::Relaxed),
             detections_total: self.detections_total.load(Ordering::Relaxed),
@@ -317,7 +450,11 @@ impl Metrics {
             cpu_percent,
             memory_bytes,
             protocols,
-            history: history.iter().cloned().collect(),
+            history: if include_history {
+                history.iter().cloned().collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -331,8 +468,11 @@ pub struct MetricsSnapshot {
     pub allowed_packets: u64,
     pub dropped_packets: u64,
     pub parse_errors: u64,
+    pub packet_truncations: u64,
+    pub unsupported_frames: u64,
     pub fragment_drops: u64,
     pub capture_drops: u64,
+    pub kernel_capture_drops: u64,
     pub queue_drops: u64,
     pub enforcement_errors: u64,
     pub detections_total: u64,
@@ -452,46 +592,60 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn process_usage(uptime_secs: f64) -> (f32, u64) {
-    let mut cpu_percent = 0.0f32;
-    if let Ok(stat) = std::fs::read_to_string("/proc/self/stat") {
-        if let Some(end) = stat.rfind(')') {
-            let fields: Vec<&str> = stat[end + 1..].split_whitespace().collect();
-            // After comm, field 14 (utime) and 15 (stime) are at indices 11
-            // and 12 because index 0 is state (field 3).
-            if fields.len() > 12 {
-                let utime: u64 = fields[11].parse().unwrap_or(0);
-                let stime: u64 = fields[12].parse().unwrap_or(0);
-                // SAFETY: sysconf has no pointer or memory-safety
-                // preconditions; _SC_CLK_TCK is a constant name.
-                let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-                let ticks = if ticks > 0 { ticks as f64 } else { 100.0 };
-                if uptime_secs > 0.1 {
-                    cpu_percent = (((utime + stime) as f64 / ticks) / uptime_secs * 100.0) as f32;
-                }
-            }
-        }
+fn process_cpu_seconds() -> Option<f64> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let (_, tail) = stat.rsplit_once(')')?;
+    // After comm, field 14 (utime) is index 11 and stime follows.
+    let mut fields = tail.split_whitespace().skip(11);
+    let user: u64 = fields.next()?.parse().ok()?;
+    let system: u64 = fields.next()?.parse().ok()?;
+    // SAFETY: sysconf has no memory preconditions.
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if ticks <= 0 {
+        return None;
     }
-    let mut memory_bytes = 0u64;
-    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-        for line in status.lines() {
-            if let Some(value) = line.strip_prefix("VmRSS:") {
-                let kb: u64 = value
-                    .split_whitespace()
-                    .next()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0);
-                memory_bytes = kb * 1024;
-                break;
-            }
-        }
-    }
-    (cpu_percent, memory_bytes)
+    Some((user as f64 + system as f64) / ticks as f64)
+}
+
+fn process_rss_bytes() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let rss = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))?;
+    let kb: u64 = rss.split_whitespace().next()?.parse().ok()?;
+    kb.checked_mul(1024)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operational_samples_are_bounded_and_capture_losses_are_distinct() {
+        let metrics = Metrics::new(2, 1000);
+        metrics.start_capture_queue(32);
+        metrics.record_kernel_capture_drops(2);
+        metrics.record_capture_queue_full(32);
+        metrics.record_queue_drop();
+        metrics.sample_operations(12, 0);
+        assert_eq!(metrics.operations(1)[0].capacity_evictions_per_second, None);
+        metrics.record_packet(128);
+        metrics.sample_operations(14, 2);
+        metrics.sample_operations(10, 3);
+
+        let snapshot = metrics.current(10);
+        assert_eq!(snapshot.capture_drops, 3);
+        assert_eq!(snapshot.kernel_capture_drops, 2);
+        assert_eq!(snapshot.queue_drops, 1);
+        assert_eq!(metrics.capture_queue().full_drops, 1);
+        assert_eq!(metrics.capture_queue().observed_high_water, 32);
+        let operations = metrics.operations(10);
+        assert_eq!(operations.len(), 2);
+        assert_eq!(operations[0].active_flows, 14);
+        assert_eq!(operations[1].active_flows, 10);
+        assert!(operations[0].pps > 0.0);
+        assert!(operations[1].capacity_evictions_per_second.unwrap() > 0.0);
+    }
 
     #[test]
     fn counters_and_rate() {

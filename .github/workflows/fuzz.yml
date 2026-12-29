@@ -1,0 +1,58 @@
+name: Parser fuzzing
+
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 3 * * 2'
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '1'
+      FUZZ_TOOLCHAIN: nightly-2026-12-24
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "${FUZZ_TOOLCHAIN}" --profile minimal
+      - uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5 # v2.8.2
+        with:
+          key: axion-fuzz-nightly-2026-12-24
+          workspaces: fuzz
+      - name: Install cargo-fuzz and verify locked inputs
+        run: |
+          cargo install cargo-fuzz --version 0.13.1 --locked
+          cargo "+${FUZZ_TOOLCHAIN}" fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: Exercise each parser target under AddressSanitizer
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          python3 fuzz/seed.py
+          seconds=10
+          if [[ "$EVENT" != pull_request ]]; then seconds=120; fi
+          mkdir -p fuzz/logs
+          failed=0
+          for target in frames application capture reassembly; do
+            if ! cargo "+${FUZZ_TOOLCHAIN}" fuzz run --dev "$target" -- \
+                -max_total_time="$seconds" -timeout=5 -rss_limit_mb=1024 -max_len=65536 \
+                2>&1 | tee "fuzz/logs/$target.log"; then
+              failed=1
+            fi
+          done
+          git diff --exit-code -- fuzz/Cargo.lock
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: parser-fuzz-results
+          path: |
+            fuzz/logs/
+            fuzz/artifacts/

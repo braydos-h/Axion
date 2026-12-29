@@ -56,10 +56,11 @@ const GUIDE_DEFS = [
   { file: 'WIREGUARD.md', slug: 'wireguard', group: 'operate', navLabel: 'WireGuard ingress', order: 10 },
   { file: 'API.md', slug: 'api', group: 'integrate', navLabel: 'API reference', order: 11 },
   { file: 'TESTING.md', slug: 'testing', group: 'integrate', navLabel: 'Testing & measurement', order: 12 },
-  { file: 'DEVELOPMENT.md', slug: 'development', group: 'integrate', navLabel: 'Development', order: 13 },
-  { file: 'RELEASING.md', slug: 'releasing', group: 'integrate', navLabel: 'Releasing', order: 14 },
-  { file: 'RELEASE_NOTES_v2.0.0.md', slug: 'release-notes-v2-0-0', group: 'release', navLabel: 'Release notes v2.0.0', order: 15 },
-  { file: 'RELEASE_NOTES_v1.2.0.md', slug: 'release-notes-v1-2-0', group: 'release', navLabel: 'Release notes v1.2.0', order: 16 }
+  { file: 'COMPATIBILITY.md', slug: 'compatibility', group: 'integrate', navLabel: 'Parser compatibility', order: 13 },
+  { file: 'DEVELOPMENT.md', slug: 'development', group: 'integrate', navLabel: 'Development', order: 14 },
+  { file: 'RELEASING.md', slug: 'releasing', group: 'integrate', navLabel: 'Releasing', order: 15 },
+  { file: 'RELEASE_NOTES_v2.0.0.md', slug: 'release-notes-v2-0-0', group: 'release', navLabel: 'Release notes v2.0.0', order: 16 },
+  { file: 'RELEASE_NOTES_v1.2.0.md', slug: 'release-notes-v1-2-0', group: 'release', navLabel: 'Release notes v1.2.0', order: 17 }
 ];
 
 // Internal progress/checkpoint notes are not part of the public documentation.

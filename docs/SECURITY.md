@@ -445,8 +445,9 @@ possible, the exact commit, configuration (redacted), kernel and privileges.
   environment after validating needed syscalls (AF_PACKET/netlink).
 - No TLS on the management API itself; terminate TLS in a local reverse proxy
   and set `api.cookie_secure = true` plus `api.allowed_hosts`.
-- The classification code is not formally verified; fuzzing harnesses are a
-  useful contribution.
+- Parser test coverage includes bounded AddressSanitizer fuzz campaigns.
+  The classification code remains outside the scope of formal verification.
+  See [Parser fuzzing](TESTING.md#parser-fuzzing).
 - NFQUEUE uses one verdict loop; sustained overload can increase latency and
   queue-full drop/accept behaviour depends on configured fail mode.
 - Enforcement is per packet: early fragments/first payloads may be accepted

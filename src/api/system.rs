@@ -27,6 +27,7 @@ pub(crate) fn router() -> Router<ApiState> {
         .route("/api/v1/system/logs", get(logs))
         .route("/api/v1/system/audit", get(audit_log))
         .route("/api/v1/system/diagnostics", get(diagnostics_bundle))
+        .route("/api/v1/system/operations", get(operations_endpoint))
         .route("/api/v1/capture", get(capture_endpoint))
         .route("/api/v1/capture/start", post(capture_start))
         .route("/api/v1/capture/stop", post(capture_stop))
@@ -694,6 +695,65 @@ async fn audit_log(
     })))
 }
 
+#[derive(Deserialize)]
+struct OperationsQuery {
+    history: Option<usize>,
+}
+
+async fn operations_endpoint(
+    State(state): State<ApiState>,
+    Query(query): Query<OperationsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let runtime = require_runtime(&state)?;
+    let value = tokio::task::spawn_blocking(move || {
+        operational_metrics(&runtime, query.history.unwrap_or(1))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("operations snapshot failed: {err}")))?;
+    Ok(Json(value))
+}
+
+fn operational_metrics(runtime: &Runtime, history: usize) -> Value {
+    let engine = &runtime.engine;
+    let flows = engine.flows();
+    let metrics = &engine.telemetry().metrics;
+    let active = flows.active_flows();
+    let capacity = flows.capacity();
+    let capture = runtime.capture_state();
+    let enforcement = runtime.enforcement_state();
+    let measurement_scope = if engine.replay_clock_enabled() || capture.source.starts_with("pcap:")
+    {
+        "offline_replay"
+    } else if enforcement.running {
+        "inline"
+    } else if capture.running {
+        "passive_live"
+    } else {
+        "no_capture"
+    };
+    json!({
+        "schema_version": 1,
+        "boot_id": runtime.boot_id,
+        "generated_ms": crate::util::now_ms(),
+        "measurement_scope": measurement_scope,
+        "mode": engine.mode().to_string(),
+        "enforcement_active": enforcement.active,
+        "capture_running": capture.running,
+        "capture_failed": capture.last_error.is_some(),
+        "counters": metrics.current(active),
+        "capture_queue": metrics.capture_queue(),
+        "flow_table": {
+            "active": active,
+            "capacity": capacity,
+            "occupancy": active as f64 / capacity as f64,
+            "capacity_evictions": flows.capacity_evictions(),
+            "finalized_classification": flows.finalized_classification(),
+        },
+        "samples": metrics.operations(history),
+        "feedback_source": "console_local_review",
+    })
+}
+
 async fn diagnostics_bundle(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
     let engine = runtime.engine.clone();
@@ -718,6 +778,7 @@ async fn diagnostics_bundle(State(state): State<ApiState>) -> Result<Json<Value>
             "policy_version": policy.version,
             "rules": policy.config.rules,
             "metrics": engine.telemetry().metrics.snapshot(engine.active_flows()),
+            "operations": operational_metrics(&runtime, 60),
             "capture": runtime.capture_state(),
             "enforcement": runtime.enforcement_state(),
             "wireguard": runtime

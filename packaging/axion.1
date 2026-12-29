@@ -73,8 +73,11 @@ without a daemon.
 .TP
 .B inspect --pcap \fIFILE\fR
 Analyze a pcap/pcapng offline in monitor-only mode. Options: \fB--json\fR,
-\fB--limit N\fR, \fB--jsonl\fR, \fB--serve\fR (loopback read-only console
-workbench), \fB--bind ADDR\fR.
+\fB--limit N\fR, \fB--jsonl\fR, \fB--packet-jsonl\fR (decoded packet headers),
+\fB--serve\fR (loopback read-only console
+workbench), \fB--bind ADDR\fR. The flow output includes observed TLS JA3,
+JA3S, JA4 and QUIC JA4 fingerprints when enabled. JSON and flow JSONL
+include JA3 and JA3S canonical strings alongside their MD5 hashes.
 .TP
 .B demo
 Start an isolated, unprivileged Live Demo server on loopback (default). Options:

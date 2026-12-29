@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Disclosure from '../lib/Disclosure.svelte';
+  import DisclosureControls from '../lib/DisclosureControls.svelte';
+  import TableColumns from '../lib/TableColumns.svelte';
+  import { display } from '../lib/display.svelte';
   import { onMount } from 'svelte';
   import { Download, Filter, RefreshCw, Search, X } from '@lucide/svelte';
   import { apiFetch, session } from '../lib/session.svelte';
@@ -185,6 +189,8 @@
     }
   }
 
+  const detailedFilters = $derived([filters.ip, filters.port, filters.min_confidence, filters.max_confidence, filters.since_ms, filters.until_ms, filters.sort !== 'last_seen', filters.order !== 'desc'].some(Boolean));
+  const columnCount = $derived(6 + display.visibleColumns('flows'));
   const items = $derived(response?.items ?? []);
   const total = $derived(response?.total ?? 0);
   const offset = $derived(response?.offset ?? 0);
@@ -200,6 +206,7 @@
     <p>Search observed flows and open any row to see the Decision Trace: evidence, thresholds and the ordered rules considered.</p>
   </div>
   <div class="page-actions">
+    <DisclosureControls scope="flows" label="Flow list sections" />
     {#if refreshing}<span class="spinner"></span>{/if}
     <button class="btn" onclick={() => void load(true)}><RefreshCw size={14} /> Refresh</button>
     <button class="btn" onclick={() => void exportFlows('csv')}><Download size={14} /> CSV</button>
@@ -237,6 +244,8 @@
       <option value="true">Enforced drop</option>
       <option value="false">Not enforced</option>
     </select>
+    <Disclosure scope="flows" section="filters" title={detailedFilters ? 'Advanced filters (active)' : 'Advanced filters'} inline>
+      <div class="row wrap">
     <input class="input small" style="width: 140px" placeholder="IP or CIDR" bind:value={filters.ip} aria-label="IP or CIDR" />
     <input class="input small" style="width: 82px" placeholder="Port" bind:value={filters.port} aria-label="Port" inputmode="numeric" />
     <input class="input small" style="width: 118px" placeholder="Min conf. 0–1" bind:value={filters.min_confidence} aria-label="Minimum confidence" />
@@ -256,25 +265,28 @@
     <button class="btn small" type="button" onclick={() => applyFilters({ order: filters.order === 'desc' ? 'asc' : 'desc' })} title="Toggle sort direction">
       {filters.order === 'desc' ? '↓ Desc' : '↑ Asc'}
     </button>
+      </div>
+    </Disclosure>
     <button class="btn primary small" type="submit"><Filter size={13} /> Apply</button>
     <button class="btn ghost small" type="button" onclick={resetFilters}>Reset</button>
   </form>
 
+  <TableColumns scope="flows" label="Flow table columns" />
   <div class="table-wrap">
     <table class="data">
       <thead>
         <tr>
-          <th>Flow</th><th>Last seen</th><th>Client</th><th>Server</th><th>Protocols</th><th>SNI / host / DNS</th><th>DNS correlation</th>
-          <th class="right">Bytes</th><th class="right">Confidence</th><th>Action</th><th>Matched rule</th>
+          <th>Flow</th>{#if display.column('flows', 'seen')}<th>Last seen</th>{/if}<th>Client</th><th>Server</th><th>Protocols</th>{#if display.column('flows', 'target')}<th>SNI / host / DNS</th>{/if}{#if display.column('flows', 'dns')}<th>DNS correlation</th>{/if}
+          {#if display.column('flows', 'bytes')}<th class="right">Bytes</th>{/if}<th class="right">Confidence</th><th>Action</th>{#if display.column('flows', 'rule')}<th>Matched rule</th>{/if}
         </tr>
       </thead>
       <tbody>
         {#if loading && !response}
           {#each Array(6) as _}
-            <tr>{#each Array(11) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>
+            <tr>{#each Array(columnCount) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>
           {/each}
         {:else if items.length === 0}
-          <tr><td colspan="11" class="empty-row">
+          <tr><td colspan={columnCount} class="empty-row">
             <EmptyState
               title={total === 0 && !Object.values(router.route.query).length ? 'No flows yet' : 'No flows match these filters'}
               message={total === 0 && !Object.values(router.route.query).length ? (session.demoEnabled ? 'Start passive capture or replay a fixture in the Demo Lab. Flows appear here as packets are processed.' : 'Start passive capture or inspect a capture with PCAP Lab. Flows appear here as packets are processed.') : 'Try a broader query or reset the filters.'}
@@ -291,17 +303,17 @@
               onkeydown={(keyEvent) => rowKey(keyEvent, () => openFlow(flow.id))}
             >
               <td class="mono">#{flow.id}</td>
-              <td class="mono muted nowrap">{formatTime(flow.last_seen_ms)}</td>
+              {#if display.column('flows', 'seen')}<td class="mono muted nowrap">{formatTime(flow.last_seen_ms)}</td>{/if}
               <td class="mono small">{flow.client}</td>
               <td class="mono small">{flow.server}</td>
               <td>
                 {#each flow.detected_protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{:else}<span class="muted small">{flow.protocol}</span>{/each}
                 {#if flow.detected_protocols.length > 3}<span class="faint small">+{flow.detected_protocols.length - 3}</span>{/if}
               </td>
-              <td class="small truncate" style="max-width: 230px" title={flow.sni ?? flow.http_host ?? flow.dns_names.join(', ') ?? ''}>
+              {#if display.column('flows', 'target')}<td class="small truncate" style="max-width: 230px" title={flow.sni ?? flow.http_host ?? flow.dns_names.join(', ') ?? ''}>
                 {flow.sni ?? flow.http_host ?? flow.dns_names[0] ?? '—'}
-              </td>
-              <td style="max-width: 190px">
+              </td>{/if}
+              {#if display.column('flows', 'dns')}<td style="max-width: 190px">
                 {#if flow.dns_correlations && flow.dns_correlations.length > 0}
                   {@const correlation = flow.dns_correlations[0]}
                   <div class="small truncate strong" title={correlation.evidence.join(' · ')}>{correlation.domain}</div>
@@ -309,14 +321,14 @@
                 {:else}
                   <span class="muted small">—</span>
                 {/if}
-              </td>
-              <td class="num">{formatBytes(flow.total_bytes)}</td>
+              </td>{/if}
+              {#if display.column('flows', 'bytes')}<td class="num">{formatBytes(flow.total_bytes)}</td>{/if}
               <td class="num">{percent(flow.confidence)}</td>
               <td>
                 <span class="pill {flow.action}">{flow.action}</span>
                 {#if flow.blocked}<span class="badge danger" style="margin-left: 3px">enforced</span>{/if}
               </td>
-              <td class="mono small truncate" style="max-width: 180px">{flow.matched_rule ?? '—'}</td>
+              {#if display.column('flows', 'rule')}<td class="mono small truncate" style="max-width: 180px">{flow.matched_rule ?? '—'}</td>{/if}
             </tr>
           {/each}
         {/if}

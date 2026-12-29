@@ -1,4 +1,9 @@
 <script lang="ts">
+  import Disclosure from '../lib/Disclosure.svelte';
+  import DisclosureControls from '../lib/DisclosureControls.svelte';
+  import TableColumns from '../lib/TableColumns.svelte';
+  import { display } from '../lib/display.svelte';
+  import FingerprintFields from '../lib/FingerprintFields.svelte';
   import { onMount } from 'svelte';
   import {
     Copy,
@@ -265,6 +270,7 @@
     <p>Replay a capture through an isolated, monitor-only Axion engine. Captures are stored in a private temporary directory and removed with the job.</p>
   </div>
   <div class="page-actions">
+    <DisclosureControls scope="pcap" label="PCAP Lab detail sections" />
     <button class="btn" onclick={() => void loadJobs()}><RefreshCw size={14} /> Refresh</button>
     <button class="btn primary" onclick={() => fileInput?.click()} disabled={!session.canManage || uploading}>
       {#if uploading}<span class="spinner"></span>{:else}<Upload size={14} />{/if} Upload capture
@@ -306,31 +312,30 @@
         {#if !session.canManage}<div class="notice info small mt-12">Unlock management to upload captures.</div>{/if}
       </div>
 
-      <div>
-        <div class="section-title">Embedded samples</div>
-        {#if samplesError}
-          <div class="notice danger small"><TriangleAlert size={14} /><span>{samplesError}</span><button class="btn small" onclick={() => void loadSamples()}>Retry</button></div>
-        {/if}
-        <div class="stack tight">
-          {#if samplesLoading && samples.length === 0}
-            <div class="skeleton" style="height: 54px"></div>
-            <div class="skeleton" style="height: 54px"></div>
-          {/if}
-          {#each samples as sample (sample.id)}
-            <div class="card" style="padding: 10px 12px">
-              <div class="row between top">
-                <div class="grow">
-                  <div class="row wrap"><strong class="small">{sample.name}</strong><span class="muted small">{formatBytes(sample.bytes)}</span></div>
-                  <div class="muted small mt-4">{sample.description}</div>
+      {#if samplesError}
+        <div class="notice danger small"><TriangleAlert size={14} /><span>{samplesError}</span><button class="btn small" onclick={() => void loadSamples()}>Retry</button></div>
+      {/if}
+      <Disclosure scope="pcap" section="samples" title="Embedded samples">
+          <div class="stack tight">
+            {#if samplesLoading && samples.length === 0}
+              <div class="skeleton" style="height: 54px"></div>
+              <div class="skeleton" style="height: 54px"></div>
+            {/if}
+            {#each samples as sample (sample.id)}
+              <div class="card" style="padding: 10px 12px">
+                <div class="row between top">
+                  <div class="grow">
+                    <div class="row wrap"><strong class="small">{sample.name}</strong><span class="muted small">{formatBytes(sample.bytes)}</span></div>
+                    <div class="muted small mt-4">{sample.description}</div>
+                  </div>
+                  <button class="btn small" onclick={() => void startSample(sample)} disabled={!session.canManage || startingSample !== null}>
+                    {#if startingSample === sample.id}<span class="spinner"></span>{:else}<Play size={12} />{/if} Analyze
+                  </button>
                 </div>
-                <button class="btn small" onclick={() => void startSample(sample)} disabled={!session.canManage || startingSample !== null}>
-                  {#if startingSample === sample.id}<span class="spinner"></span>{:else}<Play size={12} />{/if} Analyze
-                </button>
               </div>
-            </div>
-          {/each}
-        </div>
-      </div>
+            {/each}
+          </div>
+      </Disclosure>
     </div>
   </section>
 
@@ -338,14 +343,15 @@
     <div class="panel-head">
       <div><h3>Recent analyses</h3><div class="sub">{jobs.length} jobs retained · completed jobs expire after an hour</div></div>
     </div>
+    <TableColumns scope="pcap" label="Analysis table columns" />
     <div class="table-wrap">
       <table class="data">
-        <thead><tr><th>Capture</th><th>Status</th><th class="right">Frames</th><th class="right">Flows</th><th class="right">Events</th><th>Created</th><th></th></tr></thead>
+        <thead><tr><th>Capture</th><th>Status</th>{#if display.column('pcap', 'frames')}<th class="right">Frames</th>{/if}{#if display.column('pcap', 'flows')}<th class="right">Flows</th>{/if}{#if display.column('pcap', 'events')}<th class="right">Events</th>{/if}{#if display.column('pcap', 'created')}<th>Created</th>{/if}<th>Actions</th></tr></thead>
         <tbody>
           {#if !jobsLoaded && jobs.length === 0}
-            <tr>{#each Array(4) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>
+            <tr>{#each Array(3 + display.visibleColumns('pcap')) as _}<td><div class="skeleton" style="width: 70%"></div></td>{/each}</tr>
           {:else if jobs.length === 0}
-            <tr><td colspan="7" class="empty-row">
+            <tr><td colspan={3 + display.visibleColumns('pcap')} class="empty-row">
               <EmptyState title="No capture analyses yet" message="Upload a pcap/pcapng or run an embedded sample to inspect it with the real engine." />
             </td></tr>
           {:else}
@@ -366,10 +372,10 @@
                   <span class="badge {statusBadge(job.status)}">{job.status}</span>
                   {#if job.status === 'running'}<div class="muted small mt-4">{formatNumber(job.progress_records)} frames</div>{/if}
                 </td>
-                <td class="num">{job.records ?? job.progress_records ?? 0}</td>
-                <td class="num">{job.flows ?? '—'}</td>
-                <td class="num">{job.detections ?? '—'}</td>
-                <td class="mono muted small">{formatTime(job.created_ms)}</td>
+                {#if display.column('pcap', 'frames')}<td class="num">{job.records ?? job.progress_records ?? 0}</td>{/if}
+                {#if display.column('pcap', 'flows')}<td class="num">{job.flows ?? '—'}</td>{/if}
+                {#if display.column('pcap', 'events')}<td class="num">{job.detections ?? '—'}</td>{/if}
+                {#if display.column('pcap', 'created')}<td class="mono muted small">{formatTime(job.created_ms)}</td>{/if}
                 <td>
                   <div class="row" style="justify-content: flex-end">
                     {#if ['queued', 'running'].includes(job.status)}
@@ -476,18 +482,31 @@
                   <dt>Protocols</dt><dd>{#each selectedFlow.detected_protocols as p}<span class="pill">{p}</span>{:else}<span class="muted">unknown</span>{/each}</dd>
                   <dt>Confidence</dt><dd class="mono">{percent(selectedFlow.confidence)}</dd>
                   <dt>Proxy score</dt><dd class="mono">{selectedFlow.proxy_score.toFixed(2)}</dd>
-                  {#if selectedFlow.sni}<dt>SNI</dt><dd class="mono">{selectedFlow.sni}</dd>{/if}
-                  {#if selectedFlow.tls_ja3}<dt>JA3-style</dt><dd class="mono wrap-any">{selectedFlow.tls_ja3}</dd>{/if}
-                  {#if selectedFlow.http_host}<dt>HTTP host</dt><dd class="mono">{selectedFlow.http_host}</dd>{/if}
-                  {#if selectedFlow.dns_names.length}<dt>DNS</dt><dd class="mono">{selectedFlow.dns_names.join(', ')}</dd>{/if}
                   <dt>Bytes</dt><dd class="mono">{formatBytes(selectedFlow.client_bytes)} ↑ / {formatBytes(selectedFlow.server_bytes)} ↓</dd>
                   <dt>Matched rule</dt><dd class="mono">{selectedFlow.matched_rule ?? 'default'}</dd>
                 </dl>
+                {#if selectedFlow.incomplete}
+                  <p class="notice warn small mt-8">Incomplete stream. Some metadata may be unavailable.</p>
+                {/if}
+                <Disclosure scope="pcap" section="flowProtocol" title="Application protocol metadata">
+                  <dl class="kv">
+                    {#if selectedFlow.sni}<dt>SNI</dt><dd class="mono wrap-any">{selectedFlow.sni}</dd>{/if}
+                    {#if selectedFlow.http_host}<dt>HTTP host</dt><dd class="mono wrap-any">{selectedFlow.http_host}</dd>{/if}
+                    {#if selectedFlow.dns_names.length}<dt>DNS</dt><dd class="mono wrap-any">{selectedFlow.dns_names.join(', ')}</dd>{/if}
+                    {#if !selectedFlow.sni && !selectedFlow.http_host && !selectedFlow.dns_names.length}
+                      <dt>Metadata</dt><dd class="muted">None observed.</dd>
+                    {/if}
+                  </dl>
+                </Disclosure>
+                <Disclosure scope="pcap" section="flowFingerprints" title="TLS and QUIC fingerprints">
+                  <dl class="kv"><FingerprintFields flow={selectedFlow} canonical /></dl>
+                </Disclosure>
                 {#if selectedFlow.evidence.length > 0}
-                  <div class="section-title">Evidence</div>
-                  <ul class="stack tight small">
-                    {#each selectedFlow.evidence as item}<li>{item}</li>{/each}
-                  </ul>
+                  <Disclosure scope="pcap" section="flowEvidence" title="Flow evidence">
+                    <ul class="stack tight small">
+                      {#each selectedFlow.evidence as item}<li>{item}</li>{/each}
+                    </ul>
+                  </Disclosure>
                 {/if}
               {:else}
                 <p class="muted small">Select a flow to inspect its decoded metadata and evidence.</p>
@@ -526,10 +545,11 @@
               {#if selectedEvent}
                 <div class="row between"><strong>Detection #{selectedEvent.id}</strong><span class="pill {selectedEvent.action}">{selectedEvent.action}</span></div>
                 <p class="muted small mt-8">{selectedEvent.evidence[0] ?? 'No evidence summary.'}</p>
-                <div class="section-title">Evidence</div>
-                <ul class="stack tight small">
-                  {#each selectedEvent.evidence as item}<li>{item}</li>{/each}
-                </ul>
+                <Disclosure scope="pcap" section="eventEvidence" title="Detection evidence">
+                  <ul class="stack tight small">
+                    {#each selectedEvent.evidence as item}<li>{item}</li>{/each}
+                  </ul>
+                </Disclosure>
               {:else}
                 <p class="muted small">Select a detection to see its evidence.</p>
               {/if}

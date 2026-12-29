@@ -161,6 +161,9 @@ struct InspectArgs {
     /// Print one JSON record per finalized flow instance (streaming JSONL)
     #[arg(long)]
     jsonl: bool,
+    /// Stream one JSONL record of decoded header metadata per captured frame
+    #[arg(long, conflicts_with_all = ["json", "jsonl", "serve", "bind"])]
+    packet_jsonl: bool,
     /// Open the read-only console workbench on loopback for this capture
     #[arg(long)]
     serve: bool,
@@ -930,6 +933,9 @@ async fn run_inspect(
     if !args.pcap.exists() {
         bail!("pcap file {} does not exist", args.pcap.display());
     }
+    if args.packet_jsonl {
+        return axion::inspect::write_packet_jsonl(&args.pcap, std::io::stdout().lock());
+    }
     if args.serve {
         return run_inspect_serve(args, config, path, log_buffer).await;
     }
@@ -1031,6 +1037,19 @@ async fn run_inspect(
                     .map(|sni| format!("  sni={sni}"))
                     .unwrap_or_default()
             );
+            for (label, value, canonical) in [
+                ("JA3", &flow.tls_ja3, flow.tls_ja3_string.as_deref()),
+                ("JA3S", &flow.tls_ja3s, flow.tls_ja3s_string.as_deref()),
+                ("JA4", &flow.tls_ja4, None),
+                ("QUIC JA4", &flow.quic_ja4, None),
+            ] {
+                if let Some(value) = value {
+                    println!("      {label}: {value}");
+                    if let Some(canonical) = canonical {
+                        println!("      {label} canonical: {canonical}");
+                    }
+                }
+            }
         }
     }
     let _ = path;

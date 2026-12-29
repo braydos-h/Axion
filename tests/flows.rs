@@ -170,10 +170,107 @@ fn in_order_split_client_hello_is_reanalysed() {
         flows[0].incomplete,
         "partial TLS handshake should be incomplete"
     );
+    assert!(flows[0].tls_ja3.is_none() && flows[0].tls_ja4.is_none());
     engine.process_link_frame(LinkType::Ethernet, &second, None);
     let flows = engine.snapshot_flows(10);
     assert_eq!(flows[0].sni.as_deref(), Some("split.example.com"));
     assert!(!flows[0].incomplete);
+    let expected = axion::protocols::tls::parse_tls(&hello).unwrap();
+    assert_eq!(flows[0].tls_ja3, expected.ja3_hash);
+    assert_eq!(flows[0].tls_ja4, expected.ja4);
+}
+
+#[test]
+fn fingerprint_rule_matches_only_a_complete_reassembled_hello() {
+    let hello = axion::protocols::test_utils::client_hello("rule.example", &["h2"], 0x0304);
+    let expected = axion::protocols::tls::parse_tls(&hello).unwrap();
+    let mut config = Config::default();
+    config.firewall.bypass_cidrs.clear();
+    config.firewall.bypass_tcp_ports.clear();
+    config.rules = vec![RuleConfig {
+        name: "test-tls-fingerprint".into(),
+        action: Action::Monitor,
+        enabled: true,
+        matcher: MatchConfig {
+            tls_ja3: vec![expected.ja3_hash.unwrap()],
+            tls_ja4: vec![expected.ja4.unwrap()],
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    let engine = engine(config);
+    let split = hello.len() - 1;
+    for (seq, bytes) in [(1, &hello[..split]), (1 + split as u32, &hello[split..])] {
+        let packet = tcp_frame(
+            [192, 0, 2, 10],
+            [198, 51, 100, 20],
+            42000,
+            443,
+            seq,
+            0x18,
+            bytes,
+        );
+        engine.process_link_frame(LinkType::Ethernet, &packet, None);
+        let flows = engine.snapshot_flows(1);
+        let expected_rule = (seq > 1).then_some("test-tls-fingerprint");
+        assert_eq!(flows[0].matched_rule.as_deref(), expected_rule);
+        assert!(!flows[0].blocked);
+    }
+}
+
+#[test]
+fn short_server_hello_is_observed_after_large_client_hello() {
+    let engine = engine(Config::default());
+    let mut client = axion::protocols::test_utils::client_hello("padded.example", &["h2"], 0x0304);
+    // The synthetic hello has a 32-byte session ID, two ciphers and null
+    // compression. Append a valid padding extension in its extension block.
+    let ext_length_offset = 9 + 2 + 32 + 1 + 32 + 2 + 4 + 2;
+    let padding = 4_100u16;
+    let extensions = u16::from_be_bytes(
+        client[ext_length_offset..ext_length_offset + 2]
+            .try_into()
+            .unwrap(),
+    );
+    client.extend(21u16.to_be_bytes());
+    client.extend(padding.to_be_bytes());
+    client.resize(client.len() + usize::from(padding), 0);
+    let record_length = (client.len() - 5) as u16;
+    let handshake_length = (client.len() - 9) as u32;
+    client[3..5].copy_from_slice(&record_length.to_be_bytes());
+    client[6..9].copy_from_slice(&handshake_length.to_be_bytes()[1..]);
+    client[ext_length_offset..ext_length_offset + 2]
+        .copy_from_slice(&(extensions + 4 + padding).to_be_bytes());
+    let request = tcp_frame(
+        [192, 0, 2, 10],
+        [198, 51, 100, 20],
+        42000,
+        443,
+        1,
+        0x18,
+        &client,
+    );
+
+    let mut server = vec![22, 3, 3, 0, 42, 2, 0, 0, 38, 3, 3];
+    server.extend([1; 32]);
+    server.extend([0, 0xc0, 0x2f, 0]);
+    let reply = tcp_frame(
+        [198, 51, 100, 20],
+        [192, 0, 2, 10],
+        443,
+        42000,
+        1,
+        0x18,
+        &server,
+    );
+
+    engine.process_link_frame(LinkType::Ethernet, &request, None);
+    let initial = engine.snapshot_flows(1);
+    assert!(initial[0].tls_ja3.is_some());
+    assert!(initial[0].tls_ja3s.is_none());
+    engine.process_link_frame(LinkType::Ethernet, &reply, None);
+    let paired = engine.snapshot_flows(1);
+    assert_eq!(paired[0].tls_ja3, initial[0].tls_ja3);
+    assert_eq!(paired[0].tls_ja3s_string.as_deref(), Some("771,49199,"));
 }
 
 #[test]

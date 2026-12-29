@@ -56,6 +56,11 @@ async function waitText(page, text, timeout = 10_000) {
   return locator;
 }
 
+async function visible(locator, message, timeout = 5_000) {
+  await locator.waitFor({ state: 'visible', timeout });
+  ok(true, message);
+}
+
 async function contrastOf(page, selector) {
   return page.evaluate((sel) => {
     const node = document.querySelector(sel);
@@ -142,7 +147,7 @@ async function phaseSetup(browser) {
   await waitText(page, 'First boot setup');
   await waitText(page, 'Quick Monitor');
   await waitText(page, 'Off — passive monitor');
-  ok(await page.getByRole('button', { name: /Apply Quick Monitor/ }).isVisible(), 'quick monitor action is visible');
+  await visible(page.getByRole('button', { name: /Apply Quick Monitor/ }), 'quick monitor action is visible');
   ok(
     await page.getByRole('button', { name: /Apply Quick Monitor/ }).isDisabled() === false ||
       (await page.getByText(/No usable interface found/).count()) > 0,
@@ -190,13 +195,13 @@ async function phaseSetup(browser) {
   await waitText(page, 'API only');
   const appliedToken = await page.locator('input[aria-label="Applied management token"]').inputValue();
   ok(appliedToken === token, 'setup result shows the applied management token only in the copy field');
-  ok(await page.getByText('Signed in with the management token').isVisible(), 'setup auto-signs in with the new token');
+  await visible(page.getByText('Signed in with the management token'), 'setup auto-signs in with the new token');
   await waitText(page, 'No capture backend is configured');
 
   await page.getByRole('button', { name: /Open dashboard/ }).first().click();
   await waitText(page, 'Overview');
   await waitText(page, 'Axion v2.1.0');
-  ok(await page.getByText('Visibility check').first().isVisible(), 'overview exposes the visibility check');
+  await visible(page.getByText('Visibility check').first(), 'overview exposes the visibility check');
   await navLink(page, 'Flows').click();
   await waitText(page, 'No flows yet');
   await waitText(page, 'Flows appear here as packets are processed.');
@@ -215,7 +220,7 @@ async function phaseSetup(browser) {
   ok((await applyDialog.innerText()).includes('Confirm and arm enforcement'), 'raw config arming uses a danger confirm button');
   await applyDialog.getByRole('button', { name: 'Cancel' }).click();
   await applyDialog.waitFor({ state: 'hidden' });
-  ok(await toml.isVisible(), 'cancelling raw config apply leaves the page intact');
+  await visible(toml, 'cancelling raw config apply leaves the page intact');
   await navLink(page, 'Flows').click();
   await waitText(page, 'No flows yet');
 
@@ -225,7 +230,7 @@ async function phaseSetup(browser) {
   );
   await page.getByRole('button', { name: /Refresh/ }).click();
   await waitText(page, 'simulated backend failure');
-  ok(await page.getByRole('button', { name: 'Retry' }).isVisible(), 'failed request shows a Retry action');
+  await visible(page.getByRole('button', { name: 'Retry' }), 'failed request shows a Retry action');
   await page.unroute('**/api/v1/flows*');
   await page.getByRole('button', { name: 'Retry' }).click();
   await waitText(page, 'No flows yet');
@@ -260,7 +265,7 @@ async function phaseSetup(browser) {
   ok((await fingerprints.innerText()).includes('JA4 (TLS)'), 'PCAP Lab renders JA3, JA3S and JA4 from the paired TLS capture');
   await page.getByRole('group', { name: 'PCAP Lab detail sections' }).getByRole('button', { name: 'Collapse all' }).click();
   await fingerprints.getByText('JA3S', { exact: true }).waitFor({ state: 'hidden' });
-  ok(await page.getByText('Parse errors', { exact: true }).isVisible(), 'collapsing protocol details preserves capture integrity counters');
+  await visible(page.getByText('Parse errors', { exact: true }), 'collapsing protocol details preserves capture integrity counters');
 
   await assertNoPageErrors(pageErrors, 'setup primary context');
   await context.close();
@@ -280,7 +285,8 @@ async function phaseSetup(browser) {
   await loginPage.locator('#login-token').fill(token);
   await loginPage.getByRole('button', { name: /Unlock console/ }).click();
   await waitText(loginPage, 'Overview', 15_000);
-  ok(loginPage.url().includes('#/overview') || (await navLink(loginPage, 'Flows').isVisible()), 'correct token unlocks the console');
+  await navLink(loginPage, 'Flows').waitFor({ state: 'visible', timeout: 5_000 });
+  ok(true, 'correct token unlocks the console');
   await assertNoPageErrors(loginErrors, 'sign-in context');
   await loginContext.close();
 }
@@ -323,7 +329,7 @@ async function phaseInspect(browser) {
   await dnsColumn.waitFor({ state: 'visible' });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await dnsColumn.waitFor({ state: 'visible' });
-  ok(await page.getByRole('columnheader', { name: 'Action', exact: true }).isVisible(), 'essential action and enforcement column stays visible in compact mode');
+  await visible(page.getByRole('columnheader', { name: 'Action', exact: true }), 'essential action and enforcement column stays visible in compact mode');
   await displayMenu.click();
   ok((await page.getByLabel('Display mode').inputValue()) === 'compact', 'compact mode and a custom DNS correlation column survive reload');
   await page.getByLabel('Display mode').selectOption('advanced');
@@ -343,6 +349,7 @@ async function phaseInspect(browser) {
   await page.unroute('**/api/v1/flows*');
   await page.getByRole('button', { name: 'Retry' }).click();
   await firstRow.waitFor({ state: 'visible' });
+  await page.getByText('flow backend unavailable').waitFor({ state: 'hidden' });
   ok((await page.getByText('flow backend unavailable').count()) === 0, 'flow list recovers after Retry');
 
   // Empty search state and reset.
@@ -371,8 +378,8 @@ async function phaseInspect(browser) {
   const controls = drawer.getByRole('group', { name: 'Flow detail sections' });
   await controls.getByRole('button', { name: 'Collapse all' }).click();
   await drawer.getByText('Handshake stage timeline', { exact: true }).waitFor({ state: 'hidden' });
-  ok(await drawer.getByText('What this does not prove', { exact: true }).isVisible(), 'collapsed sections preserve uncertainty guidance');
-  ok(await drawer.getByText(/Monitor\/observation context|Dry-run: policy outcomes were evaluated/).isVisible(), 'collapsed sections preserve enforcement context');
+  await visible(drawer.getByText('What this does not prove', { exact: true }), 'collapsed sections preserve uncertainty guidance');
+  await visible(drawer.getByText(/Monitor\/observation context|Dry-run: policy outcomes were evaluated/), 'collapsed sections preserve enforcement context');
   const decisionTrace = drawer.locator('details > summary').filter({ hasText: /Decision trace/ });
   await decisionTrace.focus();
   await page.keyboard.press('Enter');
@@ -399,7 +406,7 @@ async function phaseInspect(browser) {
   await page.getByRole('button', { name: 'Run simulation' }).click();
   await waitText(page, 'nothing has been applied yet', 15_000);
   await waitText(page, 'Likely collateral damage');
-  ok(await page.getByText(/Evaluated/).first().isVisible(), 'policy preview reports evaluated flows');
+  await visible(page.getByText(/Evaluated/).first(), 'policy preview reports evaluated flows');
   ok(await page.getByRole('button', { name: /Apply draft/ }).isDisabled(), 'read-only workbench cannot apply the draft');
   await page.getByRole('button', { name: /Reset/ }).first().click();
   await waitText(page, 'Matches active policy');
@@ -416,7 +423,7 @@ async function phaseInspect(browser) {
   await page.locator('#quality-file-input').setInputFiles(summaryCandidates[0]);
   await waitText(page, 'Lab data');
   await waitText(page, 'Axion two-VPS lab summary');
-  ok(await page.getByText('expected finding').first().isVisible(), 'lab family breakdown renders expected-finding notes');
+  await visible(page.getByText('expected finding').first(), 'lab family breakdown renders expected-finding notes');
 
   const compatibilityInput = page.getByLabel('Sanitized report JSON');
   const uploadReport = (content) => compatibilityInput.setInputFiles({
@@ -453,7 +460,7 @@ async function phaseInspect(browser) {
   await importedRuns.selectOption({ index: 1 });
   await page.getByRole('table', { name: 'Reviewed baseline regressions' }).waitFor({ state: 'visible' });
   ok(await importedRuns.locator('option').count() === 2, 'review the regression history of imported reports');
-  ok(await page.getByText('Axion two-VPS lab summary', { exact: false }).first().isVisible(), 'parser compatibility and detection quality summaries remain independently visible');
+  await visible(page.getByText('Axion two-VPS lab summary', { exact: false }).first(), 'parser compatibility and detection quality summaries remain independently visible');
   await page.getByRole('button', { name: 'Clear compatibility report' }).click();
   await page.getByRole('table', { name: 'Field comparison results' }).waitFor({ state: 'hidden' });
   ok(!(await page.evaluate(() => localStorage.getItem('axion.display.v1')?.includes('benign-tls'))), 'the imported report is absent from persistent display preferences');
@@ -497,7 +504,7 @@ async function phaseInspect(browser) {
   await waitText(page, 'Visibility check');
   await noHorizontalOverflow(page, 'mobile overview');
   const menu = page.getByRole('button', { name: 'Open navigation' });
-  ok(await menu.isVisible(), 'mobile header exposes the navigation button');
+  await visible(menu, 'mobile header exposes the navigation button');
   ok((await menu.getAttribute('aria-expanded')) === 'false', 'mobile menu reports collapsed state');
   await menu.click();
   const mobileNav = page.locator('#primary-sidebar');

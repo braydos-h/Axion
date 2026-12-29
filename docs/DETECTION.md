@@ -234,12 +234,128 @@ Trojan request layout: 56 hex characters (SHA-224 password hash), CRLF, command,
 address type/address, port, CRLF. Every field is validated and the hash secret
 is not retained; confidence is 0.97. Trojan inside TLS is not visible.
 
-## VMess
+## V2Ray, Xray and Shadowsocks — encrypted proxy streams
 
-Modern VMess is AEAD-encrypted and has no reliable passive signature. Axion
-implements a deliberately weak heuristic: a high-entropy opaque TCP stream on a
-common proxy port produces `vmess-suspected` at 0.16-0.20. It is in the
-`obfuscation` category and never auto-blocks. Do not treat it as identification.
+V2Ray and Xray are proxy platforms supporting multiple inner protocols and
+transports, not individual wire protocols. VMess encrypts its authentication
+and instruction headers (V2Fly VMess AEAD); VLESS is only observable when its
+header is not wrapped in TLS/REALITY/XTLS; Trojan is only observable in
+plaintext; Shadowsocks AEAD 2017 encrypts TCP chunk lengths and payloads and
+protects UDP datagrams independently; Shadowsocks AEAD-2022 (SIP022) changes
+the framing/authentication/UDP session handling and SIP023 adds extensible
+identity headers. TLS/SNI, WebSocket upgrades and gRPC are transports or
+metadata, not proof of proxy usage. Encrypted VMess/Shadowsocks streams cannot
+consistently be distinguished from each other or from benign encrypted
+application data by entropy or port alone.
+
+### Protocol-neutral opaque-stream analysis
+
+`src/protocols/opaque.rs` implements a bounded, protocol-neutral analyzer with
+the registry ID `opaque-encrypted-stream` (`obfuscation`, `weak_heuristic`,
+`auto_action_eligible = false`):
+
+- **Port-independent by construction:** its API receives no port or hostname;
+  confidence is never boosted for 80/443/8080/8443 or any proxy default port.
+- **TCP and UDP:** TCP uses the flow tracker's contiguous reassembled prefix;
+  UDP uses the bounded flattened datagram prefix (multiple datagrams retained
+  in the flow window). Segmented/short prefixes are evaluated only once enough
+  bytes exist (minimum 96 bytes in the larger direction).
+- **Bounded:** at most 4096 bytes per direction, stack-local fixed-size byte
+  histograms (no per-flow heap allocation), no payload retention.
+- **Explicit outcomes:** `InsufficientData` (abstains), `StructuredOrLowEntropy`
+  (abstains), or `EncryptedAmbiguous` (emits the weak finding). Structured text
+  (printable ratio checks) and low-entropy data abstain.
+- **Structured evidence:** reason codes include
+  `opaque_encrypted_stream`, `opaque_no_protocol_signature`,
+  `opaque_ambiguous_with_benign_encrypted`, `opaque_port_independent`,
+  `opaque_bidirectional_high_entropy`, `opaque_sample_bounded`,
+  `opaque_tcp_reassembled_prefix` and `opaque_udp_datagram_prefix`.
+- **Low, bounded confidence:** 0.12–0.22 depending only on sample size and
+  two-direction entropy (never borrowed from TLS or other findings). It never
+  produces a detection event at the default 0.50 monitor threshold and never
+  auto-blocks. Explicit rules or verified endpoint policies are required for
+  enforcement.
+- **No attribution:** Axion does not emit `vmess-suspected` anymore and does
+  not emit a `shadowsocks-suspected` finding either. Evaluation of real
+  OpenSSH/TLS/HTTP/HTTP2/high-entropy benign traffic and real VMess/Shadowsocks
+  sessions showed no reliable protocol-specific differentiation from generic
+  opaque streams, so a separate Shadowsocks signature would be fabricated.
+  `vmess-suspected` remains in the registry as a deprecated legacy identifier;
+  existing rules/configurations that select it are canonicalized to
+  `opaque-encrypted-stream` at compile time (`legacy_aliases` in
+  `/api/v1/catalog`) so they keep working without misattributing traffic.
+- **No confidence inflation through TLS:** opaque analysis runs only when no
+  stronger protocol parser produced a finding; TLS/QUIC/HTTP/VPN findings and
+  the opaque finding never share confidence.
+
+### Coverage matrix
+
+The live matrix is exposed by `/api/v1/catalog` (`proxy_coverage`) and rendered
+in Policy Studio. Status meanings: deterministic recognition = positively
+validated plaintext/observable structure; suspected = weak ambiguous
+observation (never proof/auto-block); endpoint enforcement = explicit
+operator-enrolled policy (no protocol-detection credit).
+
+| Platform / variant | Deterministic recognition | Suspected / ambiguous signal | Endpoint policy | Unsupported / limitation |
+|---|---|---|---|---|
+| VMess AEAD over TCP | None (encrypted auth/instruction headers) | `opaque-encrypted-stream` (weak) | Yes (TCP/UDP, IPv4/IPv6) | No inner VMess identification without keys |
+| VMess over TLS / WebSocket / gRPC | Outer TLS or cleartext WS/gRPC metadata only | `tls` / `websocket-transport` / `grpc-transport` weak hints; inner payload not scored when transport metadata is recognized | Yes | Inner VMess concealed; transport handshake is not proof |
+| Plaintext VLESS | Deterministic `xray-vless` header | N/A | Yes | UUID not retained; encrypted VLESS invisible |
+| VLESS over TLS / REALITY / XTLS Vision | None (outer TLS only) | Weak `reality-suspected` / `xtls-suspected` heuristics | Yes | REALITY mirrors real TLS; browsers match; no deterministic detection |
+| VLESS over WebSocket / gRPC / XHTTP | None for VLESS; transport metadata only if cleartext | `websocket-transport` / `grpc-transport` weak hints | Yes | Transport handshake is not proof; XHTTP inner not decoded |
+| Trojan over TLS | Plaintext `trojan-plaintext` only when visible | Outer TLS metadata only | Yes | Inner Trojan concealed; password hash never retained |
+| Shadowsocks AEAD 2017 (AES-128-GCM, AES-256-GCM, ChaCha20-IETF-Poly1305) TCP/UDP | None (encrypted salt/chunks/datagrams) | `opaque-encrypted-stream` (weak; UDP datagram prefix) | Yes (UDP scope supported) | No passive key validation or protocol-specific attribution |
+| Shadowsocks AEAD-2022 (SIP022) TCP/UDP | None | `opaque-encrypted-stream` (weak) | Yes | No passive key validation |
+| Shadowsocks 2022 extensible identity headers (SIP023) | None (encrypted/authenticated) | `opaque-encrypted-stream` (weak) | Yes | Identities cannot be verified without keys |
+| Shadowsocks with transport/obfuscation plugins | Outer TLS/WebSocket metadata only if visible | `tls`/`websocket-transport` weak hints or `opaque-encrypted-stream` | Yes | Plugin-specific protocols are not parsed |
+
+### Research context and honest limits
+
+Primary references used to design and validate this coverage (implemented
+independently; no external DPI engine or proxy core is embedded):
+
+- V2Fly VMess protocol specification:
+  <https://www.v2fly.org/en_US/developer/protocols/vmess.html>
+- V2Fly transport specification:
+  <https://www.v2fly.org/en_US/config/transport.html>
+- Xray transport documentation:
+  <https://xtls.github.io/en/config/transport.html>
+- Xray REALITY documentation:
+  <https://xtls.github.io/en/config/transports/reality.html>
+- Xray VLESS specification and configuration:
+  <https://xtls.github.io/en/config/inbounds/vless.html>
+- Shadowsocks AEAD specification:
+  <https://shadowsocks.org/doc/aead>
+- Shadowsocks AEAD-2022 (SIP022): <https://shadowsocks.org/doc/sip022.html>
+- Shadowsocks 2022 extensible identity headers (SIP023):
+  <https://shadowsocks.org/doc/sip023.html>
+- USENIX Security 2023, *How the Great Firewall of China Detects and Blocks
+  Fully Encrypted Traffic*:
+  <https://www.usenix.org/conference/usenixsecurity23/presentation/wu-mingshi>
+- nDPI detection methodology (architectural comparison):
+  <https://www.ntop.org/guides/nDPI/FAQ.html>
+
+Axion implements these checks independently from published specifications and
+does not embed Xray-core, V2Ray, nDPI or other DPI engines. The referenced
+USENIX Security 2023 study on detecting fully encrypted traffic estimated
+approximately 0.6% collateral blocking under broad inferred classification
+rules. That estimate is not an accuracy guarantee for Axion and is not used to
+justify default blocking; Axion abstains rather than claims encrypted-proxy
+identification, and requires verified endpoint policies or explicitly scoped
+operator rules for enforcement. Statistical encrypted-traffic classification
+must always be evaluated against substantial benign control traffic; the real
+two-VPS lab reports calibration and held-out sessions separately and records
+abstention rates, false positives and collateral impact.
+
+For verified known endpoints, use `[[endpoint_policies]]` (IPv4/IPv6,
+destination CIDR/port, optional TCP/UDP transport selector, source scope,
+expiry, provenance and rollback). An endpoint policy blocks encrypted or
+unknown inner protocols without earning protocol-detection credit or creating
+a finding. For suspected encrypted traffic that is not a known endpoint,
+operators can create an explicit scoped rule (for example `protocols =
+["opaque-encrypted-stream"]` with a conservative threshold), preview/simulate
+it in Policy Studio, start in monitor mode, review false-positive feedback and
+only then enable a drop rule; blanket blocking is never enabled by default.
 
 ## REALITY / XTLS
 
@@ -296,8 +412,8 @@ false` and never trigger the built-in block.
 - Packet-size histogram per direction (8 buckets), bytes/packets per direction,
   flow duration, first/last timestamps, TCP flags observed.
 - WebSocket/gRPC transport findings are independent of payload contents.
-- VMess/REALITY/XTLS heuristics only see metadata; they are not evidence of
-  decryption.
+- Opaque-encrypted-stream, REALITY and XTLS heuristics only see metadata/shape;
+  they are not evidence of decryption or protocol identity.
 
 ## Replay, timestamps and finalized records
 
@@ -334,13 +450,15 @@ Matching confidence values are scoped to the matched finding.
 
 ## Detection quality and false positives
 
-`tests/detection_quality.rs` scores a 25-case labelled synthetic fixture set by
-exact protocol, handshake stage and disposition (must/none auto-block), not just
+`tests/detection_quality.rs` scores a labelled synthetic fixture set by exact
+protocol, handshake stage and disposition (must/none auto-block), not just
 "any event exists". It checks no-secret/redaction assertions, TLS offered vs
-negotiated pairing, CONNECT auth challenge reasons, tuple reuse finalization and
-multi-datagram retention. These synthetic fixtures are parser regression guards,
-not Internet-wide accuracy evidence; real controlled lab sessions are reported
-separately in `lab/reports/` and never relabeled as synthetic.
+negotiated pairing, CONNECT auth challenge reasons, tuple reuse finalization,
+multi-datagram retention, opaque TCP/segmented/UDP controls (port-independent,
+never attributed to VMess/Shadowsocks, never auto-blocked) and segmented
+plaintext VLESS reassembly. These synthetic fixtures are parser regression
+guards, not Internet-wide accuracy evidence; real controlled lab sessions are
+reported separately in `lab/reports/` and never relabeled as synthetic.
 
 Offline comparisons in [Testing and measurement](TESTING.md#offline-parser-compatibility)
 measure agreement for individual parser fields. Detection precision, recall,
@@ -351,8 +469,9 @@ review of selected cases.
 - Direct proxy findings require structurally valid, fully parsed handshakes.
 - Random payloads can theoretically collide with a plaintext parser; constrained
   field layouts make this unlikely, and explicit allowlists are available.
-- Ordinary TLS never blocks due to TLS mimicry; endpoint policies deny only
-  explicitly enrolled endpoints and are visible/auditable.
+- Ordinary TLS never blocks due to TLS mimicry or opaque-stream suspicion;
+  endpoint policies deny only explicitly enrolled endpoints and are
+  visible/auditable, with global allowlist and ALLOW-rule precedence.
 - IP fragment overlap conflicts discard the set; truncated input is not guessed.
 - TCP retransmissions/out-of-order segments and tuple reuse are handled; data
   beyond the reassembly cap is not classified.

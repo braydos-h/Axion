@@ -3,9 +3,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod coverage;
 pub mod dns;
 pub mod http;
 pub mod http2;
+pub mod opaque;
 pub mod plaintext_proxy;
 pub mod quic;
 pub mod registry;

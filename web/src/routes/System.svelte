@@ -678,7 +678,7 @@
             <dt>Mode</dt><dd>{about.mode ?? status.data?.mode ?? '—'}{about.demo_only ? ' (demo-only)' : ''}</dd>
             <dt>Repository</dt><dd><a href={about.repository} target="_blank" rel="noreferrer">{about.repository}</a></dd>
             <dt>Releases</dt><dd><a href={about.releases} target="_blank" rel="noreferrer">GitHub Releases ↗</a></dd>
-            <dt>Update check</dt><dd>Manual only — no automatic outbound call</dd>
+            <dt>Update check</dt><dd>{about.outbound_update_check ? 'Periodic checks enabled (opt-in)' : 'Off by default'} · <a href="#/updates">Manage updates</a></dd>
           </dl>
         {:else}
           <p class="muted">Build information unavailable.</p>

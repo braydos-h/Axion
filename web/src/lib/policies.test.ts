@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyEndpointPolicyPreset,
   defaultEndpointPolicyForm,
   endpointPolicyExpiryLabel,
   endpointPolicyStateLabel,
   endpointPolicyStateTone,
+  endpointTransportLabel,
   groupSimulation,
   isCollateralChange,
   normalizeCidr,
@@ -73,11 +75,23 @@ describe('endpoint policy helpers', () => {
       action: 'reject',
       dst_cidrs: ['203.0.113.10/32', '2001:db8::1/128'],
       dst_ports: [443, 8443],
+      transports: ['tcp', 'udp'],
       src_cidrs: ['10.0.0.0/8'],
       expires_ms: now + 15 * 60_000,
       created_ms: now,
       enabled: true,
     });
+
+    const udpOnly = parseEndpointPolicyForm({ ...values, transports: ['udp'] }, now);
+    expect(udpOnly.policy?.transports).toEqual(['udp']);
+    const anyTransport = parseEndpointPolicyForm({ ...values, transports: [] }, now);
+    expect(anyTransport.policy?.transports).toEqual([]);
+    const badTransport = parseEndpointPolicyForm(
+      { ...values, transports: ['icmp' as 'tcp'] },
+      now,
+    );
+    expect(badTransport.policy).toBeNull();
+    expect(badTransport.errors.join(' ')).toContain('Unsupported endpoint transport');
 
     const seconds = parseEndpointPolicyForm(
       { ...values, expiryAmount: '30', expiryUnit: 'seconds' as const },
@@ -87,6 +101,20 @@ describe('endpoint policy helpers', () => {
 
     const permanent = parseEndpointPolicyForm({ ...values, expiryEnabled: false }, now);
     expect(permanent.policy?.expires_ms).toBeNull();
+  });
+
+  it('provides V2Ray/Xray and Shadowsocks enrollment presets and transport labels', () => {
+    const base = defaultEndpointPolicyForm();
+    const v2ray = applyEndpointPolicyPreset(base, 'v2ray-xray');
+    expect(v2ray.scope).toBe('v2ray-xray-endpoint');
+    expect(v2ray.dstPorts).toContain('443');
+    expect(v2ray.transports).toEqual(['tcp']);
+    const shadowsocks = applyEndpointPolicyPreset(base, 'shadowsocks');
+    expect(shadowsocks.scope).toBe('shadowsocks-endpoint');
+    expect(shadowsocks.transports).toEqual(['tcp', 'udp']);
+    expect(applyEndpointPolicyPreset(base, 'unknown')).toEqual(base);
+    expect(endpointTransportLabel([])).toBe('any transport');
+    expect(endpointTransportLabel(['tcp', 'udp'])).toBe('TCP + UDP');
   });
 
   it('reports endpoint policy form errors', () => {

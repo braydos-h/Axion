@@ -170,6 +170,16 @@ reconfigures it atomically on validated config apply and stops it on shutdown.
 `axion inspect` and `axion demo` force real integrations disabled, so offline
 workbenches and demos never make outbound calls.
 
+Release checking and updates (`updates` module, `api::updates`) are separate
+from the packet path. `UpdateService` caches GitHub release metadata in the
+state directory and a background task only runs when `[updates] auto_check` is
+enabled. Installing is a hand-off rather than an in-process action: the daemon
+writes a version-only request to a group-writable directory and a root-owned
+systemd oneshot helper validates it, runs the protected signed-release
+installer and writes read-only helper state. That keeps the privileged update
+boundary out of the capture/API process while reusing the installer's
+verification, backup and rollback logic.
+
 Adding an integration means adding a connector module plus its snapshot/health
 types and API routes; core packet parsing, flow tracking, rules and enforcement
 remain unchanged. Future integrations can share the health/backoff/config
@@ -502,8 +512,11 @@ and policy remain centralised.
   server; WireGuard observed on a physical link stays opaque.
 - No predefined “block all proxies” magic rule: positive, eligible direct
   plaintext proxy evidence from a single finding can auto-block, while mimicry
-  categories require explicit operator policy. `[[endpoint_policies]]` can deny
-  an enrolled endpoint explicitly but earns no protocol-detection credit.
+  and protocol-neutral `opaque-encrypted-stream` categories require explicit
+  operator policy. `[[endpoint_policies]]` can deny an enrolled endpoint
+  explicitly (IPv4/IPv6, CIDR/port, optional TCP/UDP transport, source scope,
+  expiry, rollback) but earns no protocol-detection credit; verified endpoints
+  are blockable even when their encrypted inner protocol is unknown.
 - No built-in TLS termination or multi-user RBAC; Axion is a single-operator
   local console/API behind your own TLS reverse proxy.
 - No payload-byte retention: flows store metadata, evidence and bounded

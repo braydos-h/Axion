@@ -76,6 +76,8 @@ jobs:
           test -f smoke/CHANGELOG.md
           test -f smoke/packaging/axion.service
           test -f smoke/packaging/axion.1
+          test -f smoke/packaging/axion-updater.path
+          test -f smoke/packaging/axion-updater.service
           test -f smoke/packaging/release-key.pub
           test -f smoke/scripts/release-manifest.sh
           grep -q 'ExecStart=/usr/local/bin/axion --config /etc/axion/axion.toml start' smoke/packaging/axion.service
@@ -166,6 +168,11 @@ jobs:
           grep -q 'backend = "auto"' "$work/dest/etc/axion/axion.toml"
           grep -q 'bind = "127.0.0.1:8787"' "$work/dest/etc/axion/axion.toml"
           grep -q 'ExecStart=/usr/local/bin/axion --config /etc/axion/axion.toml start' "$work/dest/etc/systemd/system/axion.service"
+          test -f "$work/dest/etc/systemd/system/axion-updater.path"
+          test -f "$work/dest/etc/systemd/system/axion-updater.service"
+          test -f "$work/dest/usr/local/lib/axion/install.sh"
+          test -f "$work/dest/var/lib/axion-updater/state/helper.json"
+          grep -q '"managed": true' "$work/dest/var/lib/axion-updater/state/helper.json"
           ! grep -q 'CAP_NET_ADMIN' "$work/dest/etc/systemd/system/axion.service"
           token=$(sed -n 's/^[[:space:]]*token[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "$work/dest/etc/axion/axion.toml" | head -n 1)
           test -n "$token"
@@ -188,7 +195,11 @@ jobs:
             assets+=(dist/manifest.json dist/manifest.json.sig)
             expected+=(manifest.json manifest.json.sig)
           fi
-          gh release create "$TAG" --draft --verify-tag --generate-notes "${assets[@]}"
+          notes_args=(--generate-notes)
+          if [[ -f "docs/RELEASE_NOTES_${TAG}.md" ]]; then
+            notes_args=(--notes-file "docs/RELEASE_NOTES_${TAG}.md")
+          fi
+          gh release create "$TAG" --draft --verify-tag "${notes_args[@]}" "${assets[@]}"
           gh release view "$TAG" --json assets --jq '.assets[].name' | sort > /tmp/axion-assets
           printf '%s\n' "${expected[@]}" | sort > /tmp/axion-expected
           diff -u /tmp/axion-expected /tmp/axion-assets

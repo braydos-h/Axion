@@ -202,6 +202,19 @@ def http_response(status: int = 200) -> bytes:
     return f"HTTP/1.1 {status} {reason}\r\n{extra}Content-Length: 0\r\n\r\n".encode()
 
 
+def opaque_bytes(length: int, seed: int) -> bytes:
+    """Deterministic high-entropy bytes for opaque-encrypted-stream fixtures."""
+    state = seed & 0xFFFFFFFFFFFFFFFF
+    out = bytearray()
+    while len(out) < length:
+        state ^= (state >> 12) & 0xFFFFFFFFFFFFFFFF
+        state ^= (state << 25) & 0xFFFFFFFFFFFFFFFF
+        state ^= (state >> 27) & 0xFFFFFFFFFFFFFFFF
+        value = (state * 0x2545F4914F6CDD1D) & 0xFFFFFFFFFFFFFFFF
+        out.extend(((value >> 32) & 0xFFFFFFFF).to_bytes(4, "big"))
+    return bytes(out[:length])
+
+
 def tls12_server_hello() -> bytes:
     session_id = bytes([0x22]) * 32
     # The TLS 1.2 server selects one ALPN value and an offered TLS 1.2 suite.
@@ -346,6 +359,47 @@ def main() -> None:
         tcp("192.0.2.10", "198.51.100.60", 50004, 8443, vless_request()))])
     write_pcap(os.path.join(FIXTURES, "proxy_trojan_plaintext.pcap"), [ethernet(
         tcp("192.0.2.10", "198.51.100.70", 50005, 8443, trojan_request()))])
+
+    # Plaintext VLESS split across out-of-order TCP segments: reassembly must
+    # preserve deterministic recognition.
+    vless = vless_request()
+    split_vless = 15
+    write_pcap_timed(os.path.join(FIXTURES, "proxy_vless_split.pcap"), [
+        (1_700_000_069, 500, ethernet(tcp(
+            "192.0.2.10", "198.51.100.60", 50006, 8443, b"", seq=999, flags=0x02))),
+        (1_700_000_070, 2000, ethernet(tcp(
+            "192.0.2.10", "198.51.100.60", 50006, 8443, vless[split_vless:],
+            seq=1000 + split_vless))),
+        (1_700_000_070, 1000, ethernet(tcp(
+            "192.0.2.10", "198.51.100.60", 50006, 8443, vless[:split_vless],
+            seq=1000))),
+    ])
+
+    # Protocol-neutral opaque-encrypted-stream controls: high-entropy TCP (on a
+    # nonstandard port), segmented TCP, UDP datagrams, and short/low-entropy
+    # negatives. None of these may be attributed to VMess/Shadowsocks or blocked.
+    opaque_tcp = opaque_bytes(1500, 0x12345678)
+    write_pcap_timed(os.path.join(FIXTURES, "opaque_tcp_nonstandard.pcap"), [
+        (1_700_000_071, 1000, ethernet(tcp(
+            "192.0.2.10", "198.51.100.80", 51000, 39999, opaque_tcp, seq=1000))),
+        (1_700_000_071, 200000, ethernet(tcp(
+            "198.51.100.80", "192.0.2.10", 39999, 51000, opaque_bytes(600, 0x87654321), seq=5000))),
+    ])
+    write_pcap_timed(os.path.join(FIXTURES, "opaque_tcp_segmented.pcap"), [
+        (1_700_000_072, 1000, ethernet(tcp(
+            "192.0.2.10", "198.51.100.81", 51001, 39998, opaque_tcp[:400], seq=1000))),
+        (1_700_000_072, 20000, ethernet(tcp(
+            "192.0.2.10", "198.51.100.81", 51001, 39998, opaque_tcp[400:1000], seq=1400))),
+        (1_700_000_072, 40000, ethernet(tcp(
+            "192.0.2.10", "198.51.100.81", 51001, 39998, opaque_tcp[1000:], seq=2000))),
+    ])
+    write_pcap(os.path.join(FIXTURES, "opaque_udp.pcap"), [
+        ethernet(udp("192.0.2.10", "198.51.100.82", 51002, 39997, opaque_bytes(512, 0xABCDEF))),
+        ethernet(udp("192.0.2.10", "198.51.100.82", 51002, 39997, opaque_bytes(512, 0x0BADF00D))),
+    ])
+    write_pcap(os.path.join(FIXTURES, "opaque_low_entropy.pcap"), [ethernet(tcp(
+        "192.0.2.10", "198.51.100.83", 51003, 39996,
+        (b"AXION-LAB-BENIGN-PATTERN-" * 80), seq=1000))])
 
     # SOCKS4 / SOCKS4a requests (empty and nonempty user fields).
     write_pcap(os.path.join(FIXTURES, "proxy_socks4_ipv4.pcap"), [ethernet(

@@ -134,12 +134,21 @@ max_cached_queries = 10000
 # owner-only (0600); config responses and diagnostics redact it.
 # password = "use-an-application-password-or-AXION_PIHOLE_PASSWORD"
 
+# Updates are never installed automatically. Periodic release checks are
+# opt-in and off by default; "Check for updates" in the console always works
+# when management is unlocked. Applying a signed release requires the systemd
+# updater helper installed by install.sh.
+[updates]
+auto_check = false
+check_interval_hours = 24
+
 # Example endpoint policy (disabled for safety). Operator-supplied endpoint
 # policies explicitly deny an enrolled destination and earn NO protocol-
 # detection credit. Validation requires a unique id (1-64 chars: letters,
 # digits, '-', '_' or '.'), at least one dst_cidr, non-empty source/owner/scope
 # (1-128 chars), action = "drop" or "reject", dst_ports in 1..65535 (empty =
-# all ports), src_cidrs optional (empty = any client), and optional expires_ms
+# all ports), transports optional [tcp, udp] (empty = any transport, backwards
+# compatible), src_cidrs optional (empty = any client), and optional expires_ms
 # (absolute Unix milliseconds; replay uses capture time). Precedence: global
 # allowlist -> global blocklist -> ALLOW rules (when allow_overrides = true)
 # -> enabled endpoint policies in config order (expired/disabled are trace-only)
@@ -153,6 +162,7 @@ max_cached_queries = 10000
 # action = "drop"
 # dst_cidrs = ["198.51.100.40/32"]
 # dst_ports = [443]
+# transports = ["tcp"]          # tcp | udp; empty/omitted = any transport
 # src_cidrs = ["192.0.2.0/24"]
 # source = "operator"
 # owner = "network-team"

@@ -65,6 +65,22 @@ enum Command {
     Doctor(DoctorArgs),
     /// Query strict machine-readable readiness from a running Axion API
     Readiness(ReadinessArgs),
+    /// Privileged updater helper (invoked by axion-updater.service)
+    #[command(name = "updater-helper", hide = true)]
+    UpdaterHelper(UpdaterHelperArgs),
+}
+
+#[derive(clap::Args)]
+struct UpdaterHelperArgs {
+    /// Directory containing the untrusted request.json (default: /var/lib/axion-updater/requests)
+    #[arg(long, env = "AXION_UPDATER_REQUEST_DIR", value_name = "DIR")]
+    request_dir: Option<PathBuf>,
+    /// Root-owned updater state directory (default: /var/lib/axion-updater/state)
+    #[arg(long, env = "AXION_UPDATER_STATE_DIR", value_name = "DIR")]
+    state_dir: Option<PathBuf>,
+    /// Protected installer copy (default: /usr/local/lib/axion/install.sh)
+    #[arg(long, env = "AXION_UPDATER_INSTALLER", value_name = "FILE")]
+    installer: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -268,6 +284,16 @@ async fn main() -> Result<()> {
         Command::Readiness(args) => {
             init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
             run_readiness(args, &path)
+        }
+        Command::UpdaterHelper(args) => {
+            init_logging("info", cli.verbose, Arc::clone(&log_buffer));
+            let defaults = axion::updates::UpdateOptions::default();
+            let paths = axion::updates::helper::HelperPaths {
+                request_dir: args.request_dir.unwrap_or(defaults.request_dir),
+                state_dir: args.state_dir.unwrap_or(defaults.helper_state_dir),
+                installer_path: args.installer.unwrap_or(defaults.installer_path),
+            };
+            axion::updates::helper::run(&paths)
         }
     }
 }

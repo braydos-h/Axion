@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
 # Status/card and parser globals are intentionally tracked across functions.
-# Axion 2.1 standalone installer.
+# Axion 2.3 standalone installer.
 #
 # Run ./install.sh in the checkout, or create a portable installer with
 # ./install.sh --bundle axion-install.sh and take just that file to the host.
@@ -13,8 +13,8 @@
 set -euo pipefail
 umask 077
 
-INSTALLER_VERSION="2.1.0"
-DEFAULT_RELEASE_VERSION="2.1.0"
+INSTALLER_VERSION="2.3.0"
+DEFAULT_RELEASE_VERSION="2.3.0"
 DEFAULT_PREFIX="/usr/local"
 REPO_URL="https://github.com/braydos-h/Axion"
 RELEASES_BASE="${REPO_URL}/releases/download"
@@ -113,6 +113,17 @@ RESOLVED_SIZE=""
 RESOLVED_DRY_PLAN=""
 EXPECTED_VERSION=""
 TARGET_ARCH=""
+VERIFIED_RELEASE_INSTALLER=""
+VERIFIED_RELEASE_ROOT=""
+UPDATER_LIB_DIR=""
+INSTALLED_UPDATER_INSTALLER=""
+UPDATER_REQUEST_DIR=""
+INSTALLED_UPDATER_REQUEST_DIR=""
+UPDATER_STATE_DIR=""
+INSTALLED_UPDATER_STATE_DIR=""
+UPDATER_PATH_UNIT=""
+UPDATER_SERVICE_UNIT=""
+INSTALLED_UPDATER_THIS_RUN=0
 
 # Install / verification state
 DO_START=0
@@ -120,6 +131,8 @@ ENFORCE_START_DECLINED=0
 PREV_SERVICE_ACTIVE=0
 PREV_ENABLED=0
 ENABLED_THIS_RUN=0
+UPDATER_ENABLED_THIS_RUN=0
+PREV_UPDATER_ENABLED=0
 SERVICE_STARTED_THIS_RUN=0
 INSTALLED_BIN_THIS_RUN=0
 INSTALLED_CONFIG_THIS_RUN=0
@@ -181,6 +194,19 @@ TEST_NOTE=""
 log() { printf '[axion] %s\n' "$*"; }
 warn() { printf '[axion] warning: %s\n' "$*" >&2; }
 die() { printf 'install.sh: error: %s\n' "$*" >&2; exit 1; }
+
+# Optional machine-readable phase markers for the privileged WebUI updater.
+# Only active when axion updater-helper passes an inherited progress fd.
+progress_event() {
+  local fd="${AXION_INSTALL_PROGRESS_FD:-}" phase="$1" detail="${2:-}" line
+  [[ "$fd" =~ ^[0-9]+$ ]] || return 0
+  (( 10#$fd >= 3 )) || return 0
+  detail="${detail//$'\r'/ }"
+  detail="${detail//$'\n'/ }"
+  line="progress ${phase}"
+  [[ -n "$detail" ]] && line+=" ${detail}"
+  { printf '%s\n' "$line" >&"$fd"; } 2>/dev/null || true
+}
 
 section() {
   printf '\n%s%s%s\n' "$BOLD$ACCENT" "$*" "$RESET"
@@ -280,7 +306,7 @@ usage() {
     printf 'Portable installer for Axion %s. Run bash ./%q to begin.\n\n' "$BUNDLE_VERSION" "${SCRIPT_PATH##*/}"
   fi
   cat <<'AXION_USAGE_EOF'
-Axion 2.0 standalone installer (install.sh)
+Axion 2.3 standalone installer (install.sh)
 
 Install Axion and its built-in dashboard on Linux (x86_64 or aarch64).
 
@@ -335,8 +361,8 @@ Options:
   --release-key FILE   Ed25519 public key PEM overriding the embedded key.
   --version [VERSION]  With no argument, print installer version information and
                        exit without installing. With VERSION (for example
-                       2.1.0), pin the target release version instead of the
-                       default v2.1.0 (same as AXION_VERSION=VERSION).
+                       2.3.0), pin the target release version instead of the
+                       default v2.3.0 (same as AXION_VERSION=VERSION).
   --destdir DIR        Stage files under DIR instead of /; skips root checks
                        (when DIR is used as staging), service user creation,
                        systemctl and runtime verification.
@@ -377,7 +403,7 @@ Options:
   -h, --help           Show this help and exit.
 
 Environment:
-  AXION_VERSION        Pin target release version (default: 2.1.0).
+  AXION_VERSION        Pin target release version (default: 2.3.0).
   DESTDIR              Same as --destdir.
   PREFIX               Same as --prefix.
   NO_COLOR             Disable ANSI colors.
@@ -389,12 +415,18 @@ state are preserved. Installer backups live under
 /var/lib/axion-install-backups/<timestamp>/ and include the previous binary,
 config, unit, man page and version; the latest known-good snapshot is retained
 for --rollback and automatic rollback on failed upgrade health checks.
+Systemd installs also include the root-only WebUI updater helper (axion-updater.path
+and axion-updater.service) plus a protected installer copy, so an operator can
+check for and install a newer signed stable release from Operate -> Updates.
+Applying an update still verifies the Ed25519-signed release manifest before
+any file changes; unsigned releases can only be installed manually from a
+trusted local artifact.
 
 Offline candidate test:
   sudo bash ./install.sh --offline --binary ./axion
 
 Offline release archive with signed manifest:
-  sudo bash ./install.sh --offline --archive ./axion-v2.1.0-linux-x86_64.tar.gz \
+  sudo bash ./install.sh --offline --archive ./axion-v2.3.0-linux-x86_64.tar.gz \
     --manifest ./manifest.json --release-key ./release-key.pub
 AXION_USAGE_EOF
 }
@@ -548,6 +580,18 @@ finalize_paths() {
   MAN_FILE="${MAN_DIR}/axion.1"
   STATE_DIR="${DESTDIR}/var/lib/axion"
   INSTALL_STATE="${STATE_DIR}/install-state.env"
+  # Protected installer copy and the WebUI updater request/state directories.
+  # The axion service group can only create request files and read status;
+  # root alone writes state, the installer copy and the helper marker.
+  UPDATER_LIB_DIR="${DESTDIR}${PREFIX}/lib/axion"
+  UPDATER_INSTALLER_FILE="${UPDATER_LIB_DIR}/install.sh"
+  INSTALLED_UPDATER_INSTALLER="${PREFIX}/lib/axion/install.sh"
+  UPDATER_REQUEST_DIR="${DESTDIR}/var/lib/axion-updater/requests"
+  INSTALLED_UPDATER_REQUEST_DIR="/var/lib/axion-updater/requests"
+  UPDATER_STATE_DIR="${DESTDIR}/var/lib/axion-updater/state"
+  INSTALLED_UPDATER_STATE_DIR="/var/lib/axion-updater/state"
+  UPDATER_PATH_UNIT="${SYSTEMD_DIR}/axion-updater.path"
+  UPDATER_SERVICE_UNIT="${SYSTEMD_DIR}/axion-updater.service"
   # Installer rollback snapshots must never live under the service-writable
   # state directory: the axion user owns /var/lib/axion and could otherwise
   # swap snapshots that root later restores and executes.
@@ -759,7 +803,7 @@ preflight_environment() {
     if [[ -z "$GLIBC_VER" ]]; then
       warn "could not detect glibc (musl or unknown libc); binary compatibility will be verified when executing --version"
     elif ! version_ge "$GLIBC_VER" "2.31"; then
-      die "glibc $GLIBC_VER is too old; Axion 2.0 prebuilt binaries require glibc >= 2.31 (Ubuntu 20.04 or newer). Upgrade the OS or build from source with --build."
+      die "glibc $GLIBC_VER is too old; Axion 2.3 prebuilt binaries require glibc >= 2.31 (Ubuntu 20.04 or newer). Upgrade the OS or build from source with --build."
     fi
   fi
 
@@ -1185,9 +1229,50 @@ WantedBy=multi-user.target
 AXION_EMBEDDED_UNIT_EOF
 }
 
+emit_embedded_updater_path() {
+  cat <<'AXION_UPDATER_PATH_EOF'
+[Unit]
+Description=Watch for Axion WebUI update requests
+Documentation=https://github.com/braydos-h/Axion
+After=local-fs.target
+
+[Path]
+PathExists=@AXION_REQUEST_FILE@
+Unit=axion-updater.service
+
+[Install]
+WantedBy=multi-user.target
+AXION_UPDATER_PATH_EOF
+}
+
+emit_embedded_updater_service() {
+  cat <<'AXION_UPDATER_SERVICE_EOF'
+[Unit]
+Description=Axion verified update helper (WebUI request)
+Documentation=https://github.com/braydos-h/Axion
+After=network-online.target axion.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@AXION_BIN@ updater-helper --request-dir @AXION_REQUEST_DIR@ --state-dir @AXION_STATE_DIR@ --installer @AXION_INSTALLER@
+User=root
+Group=root
+UMask=0077
+TimeoutStartSec=1200
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+AXION_UPDATER_SERVICE_EOF
+}
+
 emit_embedded_man() {
   cat <<'AXION_EMBEDDED_MAN_EOF'
-.TH AXION 1 "2026-12-29" "Axion 2.1.0" "User Commands"
+.TH AXION 1 "2026-12-29" "Axion 2.3.0" "User Commands"
 .SH NAME
 axion \- Rust-native deep packet inspection and network enforcement
 .SH SYNOPSIS
@@ -1378,14 +1463,18 @@ AXION_EMBEDDED_MAN_EOF
 }
 
 prepare_template_files() {
-  if [[ -z "$BUNDLE_VERSION" && -f "$SCRIPT_DIR/packaging/axion.service" ]]; then
-    UNIT_TEMPLATE_FILE="$SCRIPT_DIR/packaging/axion.service"
+  local asset_root="$SCRIPT_DIR"
+  if [[ -n "$VERIFIED_RELEASE_ROOT" && -d "$VERIFIED_RELEASE_ROOT/packaging" ]]; then
+    asset_root="$VERIFIED_RELEASE_ROOT"
+  fi
+  if [[ -f "$asset_root/packaging/axion.service" ]]; then
+    UNIT_TEMPLATE_FILE="$asset_root/packaging/axion.service"
   else
     UNIT_TEMPLATE_FILE="$TMP_DIR/embedded-axion.service"
     emit_embedded_unit > "$UNIT_TEMPLATE_FILE"
   fi
-  if [[ -z "$BUNDLE_VERSION" && -f "$SCRIPT_DIR/packaging/axion.1" ]]; then
-    MAN_SOURCE_FILE="$SCRIPT_DIR/packaging/axion.1"
+  if [[ -f "$asset_root/packaging/axion.1" ]]; then
+    MAN_SOURCE_FILE="$asset_root/packaging/axion.1"
   else
     MAN_SOURCE_FILE="$TMP_DIR/embedded-axion.1"
     emit_embedded_man > "$MAN_SOURCE_FILE"
@@ -1516,6 +1605,7 @@ verify_checksums_file() {
 
 verify_release_manifest_and_archive() {
   local manifest="$1" sig="$2" key="$3" archive="$4" checksums="$5" require_checksums="$6"
+  progress_event verifying "Checking signed manifest and archive checksums"
   local entry_file="$TMP_DIR/manifest-entry.json"
   rm -f -- "$entry_file"
 
@@ -1601,6 +1691,19 @@ extract_release_archive() {
     || die "failed to extract archive safely: $archive"
   [[ -f "$dest/axion" && ! -L "$dest/axion" ]] || die "extracted archive is missing the regular axion binary"
   [[ -x "$dest/axion" ]] || die "axion binary in archive does not have an executable mode"
+  # Trusted packaging templates from the signed archive keep systemd units and
+  # the man page in sync with the release being installed, including when this
+  # run was started by the protected updater helper copy.
+  VERIFIED_RELEASE_ROOT="$dest"
+  # The signed release archive carries the matching installer. Keep it as the
+  # protected copy used by the WebUI updater helper after this run commits.
+  if [[ -f "$dest/install.sh" && ! -L "$dest/install.sh" ]]; then
+    cp -- "$dest/install.sh" "$TMP_DIR/verified-release-install.sh" \
+      && chmod 700 -- "$TMP_DIR/verified-release-install.sh" 2>/dev/null || true
+    if [[ -f "$TMP_DIR/verified-release-install.sh" ]]; then
+      VERIFIED_RELEASE_INSTALLER="$TMP_DIR/verified-release-install.sh"
+    fi
+  fi
   printf '%s' "$dest/axion"
 }
 
@@ -1745,6 +1848,7 @@ sibling_prebuilt_binary() {
 download_release_assets() {
   [[ "$OFFLINE" == 0 ]] || die "internal error: download attempted in --offline mode"
   require_cmd curl "Install curl or use --offline --binary FILE / --archive FILE."
+  progress_event downloading "Fetching signed release assets"
   local version="$1" dl="$TMP_DIR/release"
   mkdir -p -- "$dl"
   local archive_name="axion-v${version}-linux-${ARCH}.tar.gz"
@@ -2676,6 +2780,72 @@ validate_generated_unit() {
   fi
 }
 
+generate_updater_units() {
+  local unit_dir="$TMP_DIR/unit" path_src svc_src asset_root="$SCRIPT_DIR"
+  mkdir -p -- "$unit_dir"
+  if [[ -n "$VERIFIED_RELEASE_ROOT" && -d "$VERIFIED_RELEASE_ROOT/packaging" ]]; then
+    asset_root="$VERIFIED_RELEASE_ROOT"
+  fi
+  if [[ -f "$asset_root/packaging/axion-updater.path" ]]; then
+    path_src="$asset_root/packaging/axion-updater.path"
+  else
+    path_src="$unit_dir/axion-updater.path.in"
+    emit_embedded_updater_path > "$path_src"
+  fi
+  if [[ -f "$asset_root/packaging/axion-updater.service" ]]; then
+    svc_src="$asset_root/packaging/axion-updater.service"
+  else
+    svc_src="$unit_dir/axion-updater.service.in"
+    emit_embedded_updater_service > "$svc_src"
+  fi
+  awk -v bin="$INSTALLED_BIN" -v req="$INSTALLED_UPDATER_REQUEST_DIR" \
+      -v state="$INSTALLED_UPDATER_STATE_DIR" -v inst="$INSTALLED_UPDATER_INSTALLER" \
+      -v reqfile="${INSTALLED_UPDATER_REQUEST_DIR}/request.json" '
+    function rep(s, from, to,   out, i) {
+      out = ""
+      while ((i = index(s, from)) > 0) {
+        out = out substr(s, 1, i - 1) to
+        s = substr(s, i + length(from))
+      }
+      return out s
+    }
+    {
+      line = rep($0, "@AXION_BIN@", bin)
+      line = rep(line, "@AXION_REQUEST_DIR@", req)
+      line = rep(line, "@AXION_REQUEST_FILE@", reqfile)
+      line = rep(line, "@AXION_STATE_DIR@", state)
+      line = rep(line, "@AXION_INSTALLER@", inst)
+      print line
+    }
+  ' "$path_src" > "$unit_dir/axion-updater.path" || die "failed to render axion-updater.path"
+  awk -v bin="$INSTALLED_BIN" -v req="$INSTALLED_UPDATER_REQUEST_DIR" \
+      -v state="$INSTALLED_UPDATER_STATE_DIR" -v inst="$INSTALLED_UPDATER_INSTALLER" '
+    function rep(s, from, to,   out, i) {
+      out = ""
+      while ((i = index(s, from)) > 0) {
+        out = out substr(s, 1, i - 1) to
+        s = substr(s, i + length(from))
+      }
+      return out s
+    }
+    {
+      line = rep($0, "@AXION_BIN@", bin)
+      line = rep(line, "@AXION_REQUEST_DIR@", req)
+      line = rep(line, "@AXION_STATE_DIR@", state)
+      line = rep(line, "@AXION_INSTALLER@", inst)
+      print line
+    }
+  ' "$svc_src" > "$unit_dir/axion-updater.service" || die "failed to render axion-updater.service"
+  grep -qF "PathExists=${INSTALLED_UPDATER_REQUEST_DIR}/request.json" "$unit_dir/axion-updater.path" \
+    || die "generated axion-updater.path is missing the request watch path"
+  grep -qF "Unit=axion-updater.service" "$unit_dir/axion-updater.path" \
+    || die "generated axion-updater.path is missing its service unit"
+  grep -qF "ExecStart=${INSTALLED_BIN} updater-helper --request-dir ${INSTALLED_UPDATER_REQUEST_DIR} --state-dir ${INSTALLED_UPDATER_STATE_DIR} --installer ${INSTALLED_UPDATER_INSTALLER}" "$unit_dir/axion-updater.service" \
+    || die "generated axion-updater.service is missing the expected ExecStart line"
+  grep -qF "User=root" "$unit_dir/axion-updater.service" \
+    || die "generated axion-updater.service must run as root"
+}
+
 # ---------------------------------------------------------------------------
 # Files, ownership and backups
 # ---------------------------------------------------------------------------
@@ -2818,7 +2988,7 @@ validate_snapshot_dir() {
   if is_real_install; then
     [[ "$(stat -c '%u' "$dir" 2>/dev/null || echo "")" == "0" ]] || return 1
   fi
-  for f in snapshot.meta axion axion.toml axion.token axion.service axion.1 install-state.env VERSION KNOWN_GOOD; do
+  for f in snapshot.meta axion axion.toml axion.token axion.service axion.1 install-state.env VERSION KNOWN_GOOD updater-install.sh axion-updater.path axion-updater.service updater-helper.json; do
     [[ -L "$dir/$f" ]] && return 1
   done
   [[ -f "$dir/snapshot.meta" ]] || return 1
@@ -2827,6 +2997,7 @@ validate_snapshot_dir() {
 
 create_backup_snapshot() {
   local prefix="${1:-}" mark_known_good="${2:-1}"
+  progress_event backing_up "Saving the current installation for rollback"
   local has_any=0
   [[ -e "$BIN_FILE" || -e "$CONFIG_FILE" || -e "$SERVICE_FILE" || -e "$MAN_FILE" || -e "$TOKEN_FILE" || -e "$INSTALL_STATE" ]] && has_any=1
   if [[ "$has_any" != 1 ]]; then
@@ -2894,6 +3065,34 @@ create_backup_snapshot() {
     echo "state=yes" >> "$meta"
   else
     echo "state=no" >> "$meta"
+  fi
+  if [[ -f "$UPDATER_INSTALLER_FILE" ]]; then
+    cp -- "$UPDATER_INSTALLER_FILE" "$dir/updater-install.sh" || die "failed to back up updater installer copy"
+    chmod 600 -- "$dir/updater-install.sh" 2>/dev/null || true
+    echo "updater_script=yes" >> "$meta"
+  else
+    echo "updater_script=no" >> "$meta"
+  fi
+  if [[ -f "$UPDATER_PATH_UNIT" ]]; then
+    cp -- "$UPDATER_PATH_UNIT" "$dir/axion-updater.path" || die "failed to back up axion-updater.path"
+    chmod 600 -- "$dir/axion-updater.path" 2>/dev/null || true
+    echo "updater_path=yes" >> "$meta"
+  else
+    echo "updater_path=no" >> "$meta"
+  fi
+  if [[ -f "$UPDATER_SERVICE_UNIT" ]]; then
+    cp -- "$UPDATER_SERVICE_UNIT" "$dir/axion-updater.service" || die "failed to back up axion-updater.service"
+    chmod 600 -- "$dir/axion-updater.service" 2>/dev/null || true
+    echo "updater_service=yes" >> "$meta"
+  else
+    echo "updater_service=no" >> "$meta"
+  fi
+  if [[ -f "$UPDATER_STATE_DIR/helper.json" ]]; then
+    cp -- "$UPDATER_STATE_DIR/helper.json" "$dir/updater-helper.json" || die "failed to back up updater helper marker"
+    chmod 600 -- "$dir/updater-helper.json" 2>/dev/null || true
+    echo "updater_marker=yes" >> "$meta"
+  else
+    echo "updater_marker=no" >> "$meta"
   fi
 
   local cur_version="unknown"
@@ -3018,6 +3217,56 @@ restore_snapshot() {
   elif [[ "$(meta_value "$meta" state)" == "no" ]]; then
     rm -f -- "$INSTALL_STATE"
   fi
+
+  # Restore WebUI updater support when the snapshot had it. Older snapshots
+  # without these metadata keys are left untouched.
+  if grep -q '^updater_script=' "$meta" 2>/dev/null; then
+    if [[ "$(meta_value "$meta" updater_script)" == "yes" && -f "$dir/updater-install.sh" ]]; then
+      ensure_dir "$UPDATER_LIB_DIR" 0755 "root:root"
+      install_atomic "$dir/updater-install.sh" "$UPDATER_INSTALLER_FILE" 0755 "root:root"
+    else
+      rm -f -- "$UPDATER_INSTALLER_FILE"
+    fi
+  fi
+  if grep -q '^updater_path=' "$meta" 2>/dev/null; then
+    if [[ "$(meta_value "$meta" updater_path)" == "yes" && -f "$dir/axion-updater.path" ]]; then
+      if [[ "$USE_SYSTEMD" == 1 ]]; then
+        ensure_dir "$SYSTEMD_DIR" 0755 "root:root"
+        install_atomic "$dir/axion-updater.path" "$UPDATER_PATH_UNIT" 0644 "root:root"
+      fi
+    else
+      rm -f -- "$UPDATER_PATH_UNIT"
+    fi
+  fi
+  if grep -q '^updater_service=' "$meta" 2>/dev/null; then
+    if [[ "$(meta_value "$meta" updater_service)" == "yes" && -f "$dir/axion-updater.service" ]]; then
+      if [[ "$USE_SYSTEMD" == 1 ]]; then
+        ensure_dir "$SYSTEMD_DIR" 0755 "root:root"
+        install_atomic "$dir/axion-updater.service" "$UPDATER_SERVICE_UNIT" 0644 "root:root"
+      fi
+    else
+      rm -f -- "$UPDATER_SERVICE_UNIT"
+    fi
+  fi
+  if grep -q '^updater_marker=' "$meta" 2>/dev/null; then
+    if [[ "$(meta_value "$meta" updater_marker)" == "yes" && -f "$dir/updater-helper.json" ]]; then
+      local updater_root="${DESTDIR}/var/lib/axion-updater"
+      ensure_dir "$updater_root" 0755 "root:root"
+      ensure_dir "$UPDATER_REQUEST_DIR" 0730 "root:axion"
+      ensure_dir "$UPDATER_STATE_DIR" 0750 "root:axion"
+      chmod 0755 -- "$updater_root" 2>/dev/null || true
+      chmod 0730 -- "$UPDATER_REQUEST_DIR" 2>/dev/null || true
+      chmod 0750 -- "$UPDATER_STATE_DIR" 2>/dev/null || true
+      if [[ -z "$DESTDIR" ]] && group_exists; then
+        chown root:root -- "$updater_root" 2>/dev/null || true
+        chown root:axion -- "$UPDATER_REQUEST_DIR" 2>/dev/null || true
+        chown root:axion -- "$UPDATER_STATE_DIR" 2>/dev/null || true
+      fi
+      install_atomic "$dir/updater-helper.json" "$UPDATER_STATE_DIR/helper.json" 0644 "root:root"
+    else
+      rm -f -- "$UPDATER_STATE_DIR/helper.json"
+    fi
+  fi
   return 0
 }
 
@@ -3031,6 +3280,11 @@ remove_fresh_partial_install() {
   [[ "$INSTALLED_UNIT_THIS_RUN" == 1 ]] && rm -f -- "$SERVICE_FILE"
   [[ "$INSTALLED_CONFIG_THIS_RUN" == 1 ]] && rm -f -- "$CONFIG_FILE"
   [[ "$INSTALLED_TOKEN_THIS_RUN" == 1 ]] && rm -f -- "$TOKEN_FILE"
+  if [[ "$INSTALLED_UPDATER_THIS_RUN" == 1 ]]; then
+    systemctl disable --now axion-updater.path >/dev/null 2>&1 || true
+    rm -f -- "$UPDATER_PATH_UNIT" "$UPDATER_SERVICE_UNIT" "$UPDATER_INSTALLER_FILE"
+    rm -rf -- "${DESTDIR}/var/lib/axion-updater" 2>/dev/null || true
+  fi
   if [[ "${PREV_CONFIG_DIR_EXISTED:-1}" == 0 ]]; then
     rm -rf -- "$CONFIG_DIR" 2>/dev/null || true
   fi
@@ -3056,6 +3310,7 @@ emergency_rollback() {
   ROLLBACK_DONE=1
   SWAP_ACTIVE=0
   set +e
+  progress_event rolling_back "Restoring the previous installation"
   warn "restoring previous installation state..."
   if [[ "$BACKUP_TAKEN" == 1 && -n "$BACKUP_DIR" && -d "$BACKUP_DIR" ]]; then
     if restore_snapshot "$BACKUP_DIR"; then
@@ -3063,6 +3318,15 @@ emergency_rollback() {
         systemctl daemon-reload >/dev/null 2>&1 || true
         if [[ "$ENABLED_THIS_RUN" == 1 && "$PREV_ENABLED" == 0 ]]; then
           systemctl disable axion.service >/dev/null 2>&1 || true
+        fi
+        if [[ "$UPDATER_ENABLED_THIS_RUN" == 1 && "$PREV_UPDATER_ENABLED" == 0 ]]; then
+          systemctl disable axion-updater.path >/dev/null 2>&1 || true
+        fi
+        if [[ -f "$UPDATER_PATH_UNIT" ]]; then
+          systemctl restart axion-updater.path >/dev/null 2>&1 || true
+        else
+          systemctl stop axion-updater.path >/dev/null 2>&1 || true
+          systemctl disable axion-updater.path >/dev/null 2>&1 || true
         fi
         if [[ "$PREV_SERVICE_ACTIVE" == 1 ]]; then
           systemctl restart axion.service >/dev/null 2>&1 || true
@@ -3086,6 +3350,7 @@ emergency_rollback() {
       else
         warn "rolled back binary/unit/config to the previous snapshot"
       fi
+      progress_event rolled_back "Previous installation restored"
     else
       warn "failed to restore backup $BACKUP_DIR completely; inspect it manually"
     fi
@@ -3334,6 +3599,7 @@ fail_after_swap() {
 }
 
 run_post_install_verification() {
+  progress_event verifying_service "Checking service health, readiness and running version"
   local base token code ready_json test_json
   base="$(api_base_url "$PLAN_API_BIND")"
   token="$(read_installed_token)"
@@ -3422,6 +3688,75 @@ run_post_install_verification() {
 # ---------------------------------------------------------------------------
 # Install execution
 # ---------------------------------------------------------------------------
+# Choose the installer copy used later by the root updater helper. A signed
+# release archive carries the matching installer; local source builds use this
+# script; a locally built portable bundle is reduced to its plain script body.
+updater_installer_source() {
+  if [[ -n "$VERIFIED_RELEASE_INSTALLER" && -f "$VERIFIED_RELEASE_INSTALLER" && ! -L "$VERIFIED_RELEASE_INSTALLER" ]]; then
+    printf '%s' "$VERIFIED_RELEASE_INSTALLER"
+    return 0
+  fi
+  if [[ -z "$BUNDLE_VERSION" ]]; then
+    printf '%s' "$SCRIPT_PATH"
+    return 0
+  fi
+  local plain="$TMP_DIR/updater-plain-install.sh"
+  awk '
+    /^# asset / { found = 1; exit }
+    { lines[++n] = $0 }
+    END {
+      if (found && n > 0 && lines[n] == "exit 0") n--
+      for (i = 1; i <= n; i++) {
+        line = lines[i]
+        if (line ~ /^BUNDLE_VERSION=/) line = "BUNDLE_VERSION=\"\""
+        if (line ~ /^BUNDLE_BINARY_SHA=/) line = "BUNDLE_BINARY_SHA=\"\""
+        print line
+      }
+    }
+  ' "$SCRIPT_PATH" > "$plain" 2>/dev/null || true
+  if [[ -s "$plain" ]] && grep -q '^main "\$@"' "$plain"; then
+    printf '%s' "$plain"
+  fi
+}
+
+install_updater_support() {
+  [[ "$USE_SYSTEMD" == 1 ]] || return 0
+  local src
+  src="$(updater_installer_source)"
+  if [[ -z "$src" || ! -f "$src" ]]; then
+    die "could not prepare the protected installer copy for WebUI updates"
+  fi
+
+  ensure_dir "$UPDATER_LIB_DIR" 0755 "root:root"
+  install_atomic "$src" "$UPDATER_INSTALLER_FILE" 0755 "root:root"
+  log "installed protected updater installer copy: $UPDATER_INSTALLER_FILE"
+
+  ensure_dir "$SYSTEMD_DIR" 0755 "root:root"
+  install_atomic "$TMP_DIR/unit/axion-updater.path" "$UPDATER_PATH_UNIT" 0644 "root:root"
+  install_atomic "$TMP_DIR/unit/axion-updater.service" "$UPDATER_SERVICE_UNIT" 0644 "root:root"
+  INSTALLED_UPDATER_THIS_RUN=1
+  log "installed systemd updater units: axion-updater.path, axion-updater.service"
+
+  local updater_root="${DESTDIR}/var/lib/axion-updater"
+  ensure_dir "$updater_root" 0755 "root:root"
+  ensure_dir "$UPDATER_REQUEST_DIR" 0730 "root:axion"
+  ensure_dir "$UPDATER_STATE_DIR" 0750 "root:axion"
+  chmod 0755 -- "$updater_root" 2>/dev/null || true
+  chmod 0730 -- "$UPDATER_REQUEST_DIR" 2>/dev/null || true
+  chmod 0750 -- "$UPDATER_STATE_DIR" 2>/dev/null || true
+  if [[ -z "$DESTDIR" ]] && group_exists; then
+    chown root:root -- "$updater_root" || die "failed to set ownership on $updater_root"
+    chown root:axion -- "$UPDATER_REQUEST_DIR" || die "failed to set ownership on $UPDATER_REQUEST_DIR"
+    chown root:axion -- "$UPDATER_STATE_DIR" || die "failed to set ownership on $UPDATER_STATE_DIR"
+  fi
+
+  local marker="$TMP_DIR/updater-helper.json"
+  printf '{\n  "schema": 1,\n  "installed_version": "%s",\n  "managed": true\n}\n' \
+    "${RESOLVED_VERSION:-$TARGET_VERSION}" > "$marker"
+  chmod 0644 -- "$marker" 2>/dev/null || true
+  install_atomic "$marker" "$UPDATER_STATE_DIR/helper.json" 0644 "root:root"
+}
+
 prepare_service_sources() {
   prepare_template_files
 }
@@ -3451,15 +3786,18 @@ execute_install() {
   # Capture previous state before changing anything.
   PREV_SERVICE_ACTIVE=0
   PREV_ENABLED=0
+  PREV_UPDATER_ENABLED=0
   if systemd_live; then
     if systemctl is-active --quiet axion.service 2>/dev/null; then PREV_SERVICE_ACTIVE=1; fi
     if systemctl is-enabled --quiet axion.service 2>/dev/null; then PREV_ENABLED=1; fi
+    if systemctl is-enabled --quiet axion-updater.path 2>/dev/null; then PREV_UPDATER_ENABLED=1; fi
   fi
 
   create_backup_snapshot "" 1
 
   SWAP_ACTIVE=1
   ROLLBACK_DONE=0
+  progress_event installing "Installing the verified Axion files"
 
   local bin_mode
   bin_mode="$(binary_mode_from_source "$RESOLVED_BINARY")"
@@ -3507,6 +3845,10 @@ execute_install() {
     log "skipped systemd unit (--no-systemd)"
   fi
 
+  if [[ "$USE_SYSTEMD" == 1 ]]; then
+    install_updater_support
+  fi
+
   if [[ -z "$DESTDIR" ]]; then
     ensure_dir "$STATE_DIR" 0700 "axion:axion"
     if id -u axion >/dev/null 2>&1 && group_exists; then
@@ -3530,8 +3872,22 @@ execute_install() {
       else
         log "left boot enablement unchanged (--no-enable)"
       fi
+      if [[ "$ENABLE_SERVICE" == 1 ]]; then
+        if systemctl enable axion-updater.path >/dev/null 2>&1; then
+          if [[ "$PREV_UPDATER_ENABLED" == 0 ]]; then UPDATER_ENABLED_THIS_RUN=1; fi
+          log "enabled axion-updater.path at boot"
+        else
+          fail_after_swap "could not enable axion-updater.path at boot"
+        fi
+      fi
+      if systemctl restart axion-updater.path >/dev/null 2>&1; then
+        log "started the WebUI updater request watcher (axion-updater.path)"
+      else
+        fail_after_swap "could not start axion-updater.path; WebUI updates require the systemd path unit"
+      fi
       if [[ "$DO_START" == 1 ]]; then
         log "starting/restarting axion.service..."
+        progress_event restarting "Restarting axion.service"
         if systemctl restart axion.service >/dev/null 2>&1; then
           SERVICE_STARTED_THIS_RUN=1
         else
@@ -3771,6 +4127,7 @@ run_install_flow() {
     unit_out="$TMP_DIR/unit/axion.service"
     generate_unit_file "$unit_out" "$UNIT_TEMPLATE_FILE"
     validate_generated_unit "$unit_out"
+    generate_updater_units
   fi
 
   execute_install
@@ -3860,6 +4217,11 @@ do_status() {
   echo "  Config:       $CONFIG_FILE"
   echo "  Unit:         $SERVICE_FILE"
   echo "  Man page:     $MAN_FILE"
+  if [[ -f "$UPDATER_STATE_DIR/helper.json" && -f "$UPDATER_PATH_UNIT" ]]; then
+    echo "  Updater:      WebUI updates enabled (axion-updater.path; helper marker present)"
+  else
+    echo "  Updater:      WebUI update helper not installed (run install.sh --repair)"
+  fi
   echo "  State:        $STATE_DIR"
   echo
   return 0
@@ -3916,7 +4278,7 @@ do_diagnostics() {
   echo "  Installation files:"
   echo "    state: $(classify_installation >/dev/null 2>&1; echo "${STATE_KIND:-unknown}")"
   local f
-  for f in "$BIN_FILE" "$CONFIG_FILE" "$TOKEN_FILE" "$SERVICE_FILE" "$MAN_FILE" "$INSTALL_STATE"; do
+  for f in "$BIN_FILE" "$CONFIG_FILE" "$TOKEN_FILE" "$SERVICE_FILE" "$MAN_FILE" "$INSTALL_STATE" "$UPDATER_INSTALLER_FILE" "$UPDATER_PATH_UNIT" "$UPDATER_SERVICE_UNIT" "$UPDATER_STATE_DIR/helper.json"; do
     if [[ -e "$f" ]]; then
       echo "    $(stat -c '%a %U:%G %s bytes' "$f" 2>/dev/null || echo '?') $f"
     else
@@ -4056,6 +4418,11 @@ do_rollback() {
 
   if systemd_live; then
     systemctl daemon-reload >/dev/null 2>&1 || true
+    if [[ -f "$UPDATER_PATH_UNIT" ]]; then
+      systemctl restart axion-updater.path >/dev/null 2>&1 || warn "could not restart axion-updater.path after rollback"
+    else
+      systemctl disable --now axion-updater.path >/dev/null 2>&1 || true
+    fi
     if [[ -f "$SERVICE_FILE" ]]; then
       if systemctl restart axion.service >/dev/null 2>&1; then
         if wait_service_active 20; then
@@ -4154,7 +4521,7 @@ do_uninstall() {
   fi
 
   if [[ "$DRY_RUN" == 1 ]]; then
-    echo "dry-run: would stop/disable axion.service, remove $BIN_FILE, $MAN_FILE, $SERVICE_FILE"
+    echo "dry-run: would stop/disable axion.service and axion-updater.path, remove $BIN_FILE, $MAN_FILE, $SERVICE_FILE, updater units, protected installer copy and /var/lib/axion-updater"
     if [[ "$PURGE" == 1 ]]; then
       echo "dry-run: would also remove $CONFIG_DIR, $STATE_DIR, $BACKUP_ROOT${DESTDIR:+ (staged; no user removal)}${DESTDIR:- and the axion user/group}"
     else
@@ -4164,6 +4531,10 @@ do_uninstall() {
   fi
 
   if systemd_live; then
+    if systemctl is-active --quiet axion-updater.path 2>/dev/null || systemctl is-enabled --quiet axion-updater.path 2>/dev/null; then
+      systemctl disable --now axion-updater.path >/dev/null 2>&1 || true
+      log "stopped and disabled axion-updater.path"
+    fi
     if systemctl is-active --quiet axion.service 2>/dev/null || systemctl is-enabled --quiet axion.service 2>/dev/null; then
       systemctl disable --now axion.service >/dev/null 2>&1 || true
       log "stopped and disabled axion.service"
@@ -4179,7 +4550,10 @@ do_uninstall() {
     [[ -d /etc/axion ]] && paths+=("etc/axion")
     [[ -d /var/lib/axion ]] && paths+=("var/lib/axion")
     [[ -d /var/lib/axion-install-backups ]] && paths+=("var/lib/axion-install-backups")
+    [[ -d /var/lib/axion-updater ]] && paths+=("var/lib/axion-updater")
     [[ -f /etc/systemd/system/axion.service ]] && paths+=("etc/systemd/system/axion.service")
+    [[ -f /etc/systemd/system/axion-updater.path ]] && paths+=("etc/systemd/system/axion-updater.path")
+    [[ -f /etc/systemd/system/axion-updater.service ]] && paths+=("etc/systemd/system/axion-updater.service")
     if [[ "${#paths[@]}" -gt 0 ]]; then
       if ! (umask 077 && tar -czf "$purge_backup" -C / "${paths[@]}") 2>/dev/null; then
         die "could not create purge backup archive $purge_backup; refusing to purge without a backup (free space or set a writable /root, then retry)"
@@ -4191,11 +4565,13 @@ do_uninstall() {
     fi
   fi
 
-  rm -f -- "$BIN_FILE" "$MAN_FILE" "$SERVICE_FILE"
-  log "removed (if present): $BIN_FILE, $MAN_FILE, $SERVICE_FILE"
+  rm -f -- "$BIN_FILE" "$MAN_FILE" "$SERVICE_FILE" "$UPDATER_PATH_UNIT" "$UPDATER_SERVICE_UNIT" "$UPDATER_INSTALLER_FILE"
+  rm -rf -- "${DESTDIR}/var/lib/axion-updater" 2>/dev/null || true
+  rmdir -- "$UPDATER_LIB_DIR" 2>/dev/null || true
+  log "removed (if present): $BIN_FILE, $MAN_FILE, $SERVICE_FILE and updater helper support"
 
   if [[ "$PURGE" == 1 ]]; then
-    rm -rf -- "$CONFIG_DIR" "$STATE_DIR" "$BACKUP_ROOT"
+    rm -rf -- "$CONFIG_DIR" "$STATE_DIR" "$BACKUP_ROOT" "${DESTDIR}/var/lib/axion-updater"
     log "removed config/state/installer backups: $CONFIG_DIR, $STATE_DIR, $BACKUP_ROOT"
     if [[ -z "$DESTDIR" ]]; then
       if id -u axion >/dev/null 2>&1; then

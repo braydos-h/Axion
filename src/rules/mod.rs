@@ -107,6 +107,39 @@ pub struct RuleStatView {
     pub last_hit_ms: Option<u64>,
 }
 
+#[derive(Debug, Default)]
+struct EndpointPolicyStats {
+    /// Matched packets (evaluation hits).
+    hits: AtomicU64,
+    /// Flow instances whose decision transitioned to this endpoint policy.
+    matched_flows: AtomicU64,
+    /// Flow instances where a drop/reject verdict was actually enforced.
+    blocked_flows: AtomicU64,
+    /// Flow instances where policy evaluated drop/reject but enforcement was
+    /// inactive (monitor or dry-run): simulated/dry-run drops, never counted as
+    /// actual enforced drops.
+    would_block_flows: AtomicU64,
+    last_hit_ms: AtomicU64,
+}
+
+impl EndpointPolicyStats {
+    fn hit(&self) {
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        self.last_hit_ms
+            .store(crate::flow::unix_ms(), Ordering::Relaxed);
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EndpointPolicyStatView {
+    pub id: String,
+    pub hits: u64,
+    pub matched_flows: u64,
+    pub blocked_flows: u64,
+    pub would_block_flows: u64,
+    pub last_hit_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RuleTraceStep {
     pub rule: String,
@@ -185,12 +218,15 @@ struct CompiledEndpointPolicy {
     dst_cidrs: Vec<IpNet>,
     dst_ports: Vec<u16>,
     src_cidrs: Vec<IpNet>,
+    /// Empty means any transport; otherwise normalized lowercase `tcp`/`udp`.
+    transports: Vec<String>,
     source: String,
     owner: String,
     scope: String,
     expires_ms: Option<u64>,
     reason: String,
     enabled: bool,
+    stats: Arc<EndpointPolicyStats>,
 }
 
 #[derive(Debug, Clone)]
@@ -361,7 +397,12 @@ impl Rules {
                 || policy.src_cidrs.iter().any(|net| net.contains(&ctx.src));
             let dst_ok = policy.dst_cidrs.iter().any(|net| net.contains(&ctx.dst));
             let port_ok = policy.dst_ports.is_empty() || policy.dst_ports.contains(&ctx.dst_port);
-            let matched = policy.enabled && !expired && src_ok && dst_ok && port_ok;
+            let transport_ok = policy.transports.is_empty()
+                || policy
+                    .transports
+                    .iter()
+                    .any(|transport| transport.eq_ignore_ascii_case(ctx.transport.as_str()));
+            let matched = policy.enabled && !expired && src_ok && dst_ok && port_ok && transport_ok;
             let trace_reason = if !policy.enabled {
                 "endpoint policy disabled"
             } else if expired {
@@ -369,7 +410,7 @@ impl Rules {
             } else if matched {
                 "enrolled endpoint matched"
             } else {
-                "destination/source/port did not match enrolled endpoint"
+                "destination/source/port/transport did not match enrolled endpoint"
             };
             if let Some(steps) = trace.as_deref_mut() {
                 steps.push(RuleTraceStep {
@@ -378,8 +419,15 @@ impl Rules {
                     action: policy.action,
                     matched,
                     reason: format!(
-                        "{trace_reason}; scope={} owner={} source={}",
-                        policy.scope, policy.owner, policy.source
+                        "{trace_reason}; scope={} owner={} source={} transports={}",
+                        policy.scope,
+                        policy.owner,
+                        policy.source,
+                        if policy.transports.is_empty() {
+                            "any".to_string()
+                        } else {
+                            policy.transports.join(",")
+                        }
                     ),
                     source: "endpoint_policy".to_string(),
                     finding_protocol: None,
@@ -394,15 +442,19 @@ impl Rules {
                 });
             }
             if matched {
+                if record_hits {
+                    policy.stats.hit();
+                }
                 return Decision {
                     action: policy.action,
                     matched_rule: Some(format!("endpoint:{}", policy.id)),
                     reason: format!(
-                        "enrolled endpoint policy {} ({}) denied {}:{}; scope={} owner={} source={}",
+                        "enrolled endpoint policy {} ({}) denied {}:{}; transport={} scope={} owner={} source={}",
                         policy.id,
                         policy.reason,
                         ctx.dst,
                         ctx.dst_port,
+                        ctx.transport,
                         policy.scope,
                         policy.owner,
                         policy.source
@@ -577,6 +629,41 @@ impl Rules {
 
     pub fn rule_count(&self) -> usize {
         self.rules.len()
+    }
+
+    pub fn endpoint_policy_stats(&self) -> Vec<EndpointPolicyStatView> {
+        self.endpoint_policies
+            .iter()
+            .map(|policy| {
+                let last = policy.stats.last_hit_ms.load(Ordering::Relaxed);
+                EndpointPolicyStatView {
+                    id: policy.id.clone(),
+                    hits: policy.stats.hits.load(Ordering::Relaxed),
+                    matched_flows: policy.stats.matched_flows.load(Ordering::Relaxed),
+                    blocked_flows: policy.stats.blocked_flows.load(Ordering::Relaxed),
+                    would_block_flows: policy.stats.would_block_flows.load(Ordering::Relaxed),
+                    last_hit_ms: (last > 0).then_some(last),
+                }
+            })
+            .collect()
+    }
+
+    /// Record a flow-level transition to an endpoint policy. `blocked` is true
+    /// only when a drop/reject verdict was actually enforced (enforce mode,
+    /// not dry-run); monitor and dry-run outcomes increment `would_block_flows`.
+    pub fn record_endpoint_policy_flow(&self, id: &str, blocked: bool, action_blocking: bool) {
+        let Some(policy) = self.endpoint_policies.iter().find(|policy| policy.id == id) else {
+            return;
+        };
+        policy.stats.matched_flows.fetch_add(1, Ordering::Relaxed);
+        if blocked {
+            policy.stats.blocked_flows.fetch_add(1, Ordering::Relaxed);
+        } else if action_blocking {
+            policy
+                .stats
+                .would_block_flows
+                .fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub fn detection_enabled(&self) -> bool {
@@ -805,7 +892,11 @@ fn compile_rule(rule: &RuleConfig) -> Result<CompiledRule> {
             ports: m.ports.clone(),
             src_ports: m.src_ports.clone(),
             transports: m.transports.iter().map(|s| s.to_lowercase()).collect(),
-            protocols: m.protocols.iter().map(|s| s.to_lowercase()).collect(),
+            protocols: m
+                .protocols
+                .iter()
+                .map(|s| crate::protocols::registry::canonical_id(s.trim()).to_ascii_lowercase())
+                .collect(),
             categories: m.categories.iter().map(|s| s.to_lowercase()).collect(),
             sni: m.sni.iter().map(|s| s.to_ascii_lowercase()).collect(),
             tls_ja3: m.tls_ja3.clone(),
@@ -823,25 +914,50 @@ fn compile_rule(rule: &RuleConfig) -> Result<CompiledRule> {
     })
 }
 
+fn parse_endpoint_nets(values: &[String], field: &str) -> Result<Vec<IpNet>> {
+    values
+        .iter()
+        .map(|value| {
+            if let Ok(net) = value.parse::<IpNet>() {
+                return Ok(net);
+            }
+            // Accept bare IPv4/IPv6 addresses as single-host endpoints/prefixes.
+            if let Ok(ip) = value.parse::<std::net::IpAddr>() {
+                return Ok(match ip {
+                    std::net::IpAddr::V4(v4) => IpNet::from(ipnet::Ipv4Net::new(v4, 32)?),
+                    std::net::IpAddr::V6(v6) => IpNet::from(ipnet::Ipv6Net::new(v6, 128)?),
+                });
+            }
+            anyhow::bail!("invalid address/CIDR {value:?} in {field}")
+        })
+        .collect()
+}
+
 fn compile_endpoint_policy(policy: &EndpointPolicyConfig) -> Result<CompiledEndpointPolicy> {
     Ok(CompiledEndpointPolicy {
         id: policy.id.clone(),
         action: policy.action,
-        dst_cidrs: parse_nets(
+        dst_cidrs: parse_endpoint_nets(
             &policy.dst_cidrs,
             &format!("endpoint policy {} dst_cidrs", policy.id),
         )?,
         dst_ports: policy.dst_ports.clone(),
-        src_cidrs: parse_nets(
+        src_cidrs: parse_endpoint_nets(
             &policy.src_cidrs,
             &format!("endpoint policy {} src_cidrs", policy.id),
         )?,
+        transports: policy
+            .transports
+            .iter()
+            .map(|transport| transport.trim().to_ascii_lowercase())
+            .collect(),
         source: policy.source.clone(),
         owner: policy.owner.clone(),
         scope: policy.scope.clone(),
         expires_ms: policy.expires_ms,
         reason: policy.reason.clone(),
         enabled: policy.enabled,
+        stats: Arc::new(EndpointPolicyStats::default()),
     })
 }
 
@@ -1447,6 +1563,153 @@ mod tests {
             .steps
             .iter()
             .any(|s| s.rule == "allow-endpoint-owner" && s.matched));
+    }
+
+    #[test]
+    fn endpoint_policy_transport_ipv6_and_per_flow_counters() {
+        let cfg = Config {
+            endpoint_policies: vec![EndpointPolicyConfig {
+                id: "udp-v6-endpoint".into(),
+                description: "IPv6 UDP proxy endpoint".into(),
+                action: Action::Drop,
+                dst_cidrs: vec!["2001:db8::42/128".into()],
+                dst_ports: vec![8388],
+                transports: vec!["udp".into()],
+                src_cidrs: vec!["2001:db8:1::/48".into()],
+                source: "operator".into(),
+                owner: "lab".into(),
+                scope: "ipv6-udp".into(),
+                created_ms: 1_700_000_000_000,
+                expires_ms: None,
+                reason: "verified shadowsocks udp endpoint".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rules = Rules::from_config(&cfg).unwrap();
+        let protocols = vec![];
+        let categories = std::collections::BTreeMap::new();
+        let mut c = ctx(&protocols, &categories, None);
+        c.src = "2001:db8:1::10".parse().unwrap();
+        c.dst = "2001:db8::42".parse().unwrap();
+        c.dst_port = 8388;
+        c.transport = IpProtocol::UDP;
+        let d = rules.evaluate(&c);
+        assert_eq!(d.action, Action::Drop);
+        assert_eq!(d.matched_rule.as_deref(), Some("endpoint:udp-v6-endpoint"));
+        assert_eq!(d.matched_protocol, None);
+        assert!(d
+            .reason_codes
+            .contains(&"no_protocol_detection_credit".to_string()));
+
+        // TCP to the same IPv6 endpoint is outside the UDP transport scope.
+        let mut tcp = ctx(&protocols, &categories, None);
+        tcp.src = c.src;
+        tcp.dst = c.dst;
+        tcp.dst_port = 8388;
+        tcp.transport = IpProtocol::TCP;
+        assert_eq!(rules.evaluate(&tcp).action, Action::Allow);
+
+        // Wrong source CIDR is out of scope.
+        let mut other_src = ctx(&protocols, &categories, None);
+        other_src.src = "2001:db8:2::10".parse().unwrap();
+        other_src.dst = c.dst;
+        other_src.dst_port = 8388;
+        other_src.transport = IpProtocol::UDP;
+        assert_eq!(rules.evaluate(&other_src).action, Action::Allow);
+
+        // Packet hits are recorded on evaluation, not on trace/simulation.
+        let stats = rules.endpoint_policy_stats();
+        assert_eq!(stats[0].id, "udp-v6-endpoint");
+        assert_eq!(stats[0].hits, 1);
+        // Flow-level enforcement counters are distinct from packet hits.
+        rules.record_endpoint_policy_flow("udp-v6-endpoint", true, true);
+        rules.record_endpoint_policy_flow("udp-v6-endpoint", false, true);
+        let stats = rules.endpoint_policy_stats();
+        assert_eq!(stats[0].matched_flows, 2);
+        assert_eq!(stats[0].blocked_flows, 1);
+        assert_eq!(stats[0].would_block_flows, 1);
+        let _ = rules.evaluate_with_trace(&c);
+        assert_eq!(rules.endpoint_policy_stats()[0].hits, 1);
+    }
+
+    #[test]
+    fn endpoint_policy_accepts_bare_addresses_as_host_endpoints() {
+        let cfg = Config {
+            endpoint_policies: vec![EndpointPolicyConfig {
+                id: "bare-address".into(),
+                action: Action::Drop,
+                dst_cidrs: vec!["198.51.100.90".into(), "2001:db8::99".into()],
+                dst_ports: vec![443],
+                transports: vec!["tcp".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rules = Rules::from_config(&cfg).unwrap();
+        let protocols = vec![];
+        let categories = std::collections::BTreeMap::new();
+        let mut c = ctx(&protocols, &categories, None);
+        c.dst = "198.51.100.90".parse().unwrap();
+        assert_eq!(rules.evaluate(&c).action, Action::Drop);
+        c.dst = "2001:db8::99".parse().unwrap();
+        assert_eq!(rules.evaluate(&c).action, Action::Drop);
+    }
+
+    #[test]
+    fn allowlist_precedes_endpoint_policy_even_without_allow_overrides() {
+        let mut cfg = Config {
+            endpoint_policies: vec![EndpointPolicyConfig {
+                id: "deny-endpoint".into(),
+                action: Action::Drop,
+                dst_cidrs: vec!["198.51.100.77/32".into()],
+                dst_ports: vec![443],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        cfg.policy.allowlist_cidrs = vec!["198.51.100.77/32".into()];
+        cfg.policy.allow_overrides = false;
+        let rules = Rules::from_config(&cfg).unwrap();
+        let protocols = vec![];
+        let categories = std::collections::BTreeMap::new();
+        let mut c = ctx(&protocols, &categories, None);
+        c.dst = "198.51.100.77".parse().unwrap();
+        let d = rules.evaluate(&c);
+        assert_eq!(d.action, Action::Allow);
+        assert_eq!(d.matched_rule.as_deref(), Some("global:allowlist"));
+    }
+
+    #[test]
+    fn legacy_vmess_suspected_rule_matches_opaque_encrypted_stream() {
+        let mut m = MatchConfig::default();
+        m.protocols = vec!["vmess-suspected".into()];
+        m.min_confidence = 0.1;
+        let rules = Rules::from_config(&config_with_rules(vec![rule(
+            "legacy-vmess-rule",
+            10,
+            Action::Monitor,
+            m,
+        )]))
+        .unwrap();
+        let finding = Finding::new(
+            "opaque-encrypted-stream",
+            crate::dpi::CAT_OBFUSCATION,
+            0.16,
+            vec!["bounded opaque stream".into()],
+        );
+        let findings = [finding];
+        let protocols = vec!["opaque-encrypted-stream".to_string()];
+        let categories = std::collections::BTreeMap::new();
+        let mut c = ctx(&protocols, &categories, None);
+        c.findings = &findings;
+        let d = rules.evaluate(&c);
+        assert_eq!(d.action, Action::Monitor);
+        assert_eq!(d.matched_rule.as_deref(), Some("legacy-vmess-rule"));
+        assert_eq!(
+            d.matched_protocol.as_deref(),
+            Some("opaque-encrypted-stream")
+        );
     }
 
     #[test]

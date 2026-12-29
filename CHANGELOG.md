@@ -4,6 +4,80 @@ All notable changes to Axion are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
+## [2.3.0] - 2026-12-29
+
+### Added
+
+- **WebUI update checker and signed updater**: the new **Updates** console
+  page checks GitHub Releases (manually, or opt-in periodic checks with
+  `[updates] auto_check = true`, off by default), shows release notes and
+  eligible status, and installs a newer signed stable release after explicit
+  confirmation. A root-owned systemd oneshot helper (`axion-updater.path` →
+  `axion-updater.service`) accepts only a strict version request written by the
+  daemon, re-validates it, and runs the protected installer copy with fixed
+  arguments. The installer verifies the Ed25519 manifest, SHA-256 digests,
+  archive members and binary version/architecture, backs up, atomically swaps,
+  restarts, checks health and rolls back automatically on failure. The console
+  polls through the restart and shows progress, success (reload) or rollback.
+  Enforcement deployments require an extra confirmation acknowledging the
+  brief interruption and mode restoration. Configuration/state are preserved;
+  manual non-systemd installs show the equivalent CLI command. API:
+  `GET /api/v1/updates`, `POST /api/v1/updates/check`,
+  `POST /api/v1/updates/apply`.
+- **V2Ray / Xray / Shadowsocks workflow**: bounded protocol-neutral
+  `opaque-encrypted-stream` analysis for high-entropy encrypted TCP/UDP streams
+  (minimum 96 bytes, 4096-byte bounded sample per direction, fixed-size
+  histograms, port-independent, structured reason codes, confidence capped at
+  0.22, never auto-action eligible). Applied to TCP reassembled prefixes and
+  UDP datagram prefixes; explicit abstention outcomes for insufficient data and
+  low-entropy/structured traffic.
+- **Proxy coverage matrix** exposed in `/api/v1/catalog` (`proxy_coverage`) and
+  Policy Studio, distinguishing deterministic recognition, ambiguous suspected
+  signals, explicit endpoint-policy enforcement and unsupported variants for
+  VMess AEAD TCP/TLS/WS/gRPC, plaintext/VLESS-TLS/REALITY/XTLS/WS/gRPC/XHTTP,
+  Trojan-TLS and Shadowsocks AEAD-2017/2022 TCP/UDP/plugins. No
+  protocol-specific `shadowsocks-suspected` finding is claimed.
+- **Endpoint policy transport scope**: optional `transports = ["tcp"]`,
+  `["udp"]` (or both) on `[[endpoint_policies]]`, backwards compatible with
+  existing configs (empty/omitted = any transport), validated for IPv4/IPv6
+  CIDRs/ports and enforced through the real NFQUEUE path.
+- **Endpoint policy operations**: per-policy `hits`, `matched_flows`,
+  `blocked_flows` (actual enforced drops) and `would_block_flows`
+  (monitor/dry-run) counters, update auditing, candidate `endpoint_policies`
+  preview through `/api/v1/rules/simulate`, Policy Studio presets for
+  V2Ray/Xray and Shadowsocks, TCP/UDP selection, coverage/detection/enforcement
+  status display, confidence/evidence display in simulation, local
+  false-positive feedback hooks, and endpoint audit history/rollback.
+- Expanded two-VPS lab: sequential real Xray VMess TCP/TLS/WS/gRPC,
+  VLESS WS/gRPC/XHTTP, Shadowsocks AEAD-2017 (AES-128-GCM, AES-256-GCM,
+  ChaCha20-IETF-Poly1305), AEAD-2022, WS/TLS wrappers and TCP/UDP relays;
+  legitimate WebSocket, streaming, high-entropy HTTP/HTTPS downloads,
+  high-entropy UDP, isolated SSH/SFTP controls; UDP endpoint-policy
+  enforcement; calibration/held-out dataset split with precision, recall, FPR,
+  abstention and timing metrics.
+
+### Changed
+
+- `vmess-suspected` is no longer emitted. Existing rules/configurations that
+  select `vmess-suspected` continue to match `opaque-encrypted-stream` through
+  the documented legacy alias (`legacy_aliases` in `/api/v1/catalog`); the
+  legacy registry ID remains for API compatibility with deprecation metadata.
+- Opaque-stream suspicion is port-independent, cannot borrow TLS confidence,
+  and is separate from deterministic proxy findings.
+- Policy Studio clearly distinguishes detected protocol, suspected encrypted
+  traffic, operator-enrolled endpoint, actual enforced drops and
+  simulated/dry-run drops; rule expiry wording corrected and endpoint previews
+  simulate collateral impact before enrollment.
+
+### Fixed
+
+- Shadowsocks and other high-entropy encrypted traffic is no longer
+  misleadingly attributed to VMess solely because it is opaque/high-entropy.
+- Legitimate HTTPS/TLS flows never receive an opaque-stream finding or
+  automatic block from weak TLS/obfuscation hints.
+- Endpoint policy counters distinguish actual enforced drops from simulated
+  monitor/dry-run outcomes; endpoint update operations are now audited.
+
 ## [2.1.0] - 2026-12-29
 
 ### Added
@@ -646,6 +720,7 @@ Initial pre-release: packet parsing, flows/TCP reassembly, DPI/protocol parsers,
 detection scoring, rules, AF_PACKET/libpcap capture, NFQUEUE enforcement, API,
 legacy dashboard, offline inspect, Live Demo fixtures and CI/release workflows.
 
+[2.3.0]: https://github.com/braydos-h/Axion/releases/tag/v2.3.0
 [2.1.0]: https://github.com/braydos-h/Axion/releases/tag/v2.1.0
 [2.0.0]: https://github.com/braydos-h/Axion/releases/tag/v2.0.0
 [1.2.0]: https://github.com/braydos-h/Axion/releases/tag/v1.2.0

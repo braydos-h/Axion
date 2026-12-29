@@ -23,29 +23,41 @@
 
   let selectedArch = $state<Arch | null>(null);
 
-  const V2_OFFLINE_CANDIDATE_COMMAND = 'sudo bash ./install.sh --offline --binary ./axion';
-  const V2_OFFLINE_ARCHIVE_COMMAND = [
+  const release = releaseModel.latestStable;
+  const installerPrepared = sourceAheadOfRelease;
+  const installerTag = installerPrepared ? `v${sourceVersion}` : (release?.tag ?? `v${sourceVersion}`);
+  const hasSignedManifest = Boolean(
+    release?.assets.some((asset) => asset.name === 'manifest.json') &&
+      release?.assets.some((asset) => asset.name === 'manifest.json.sig')
+  );
+  const OFFLINE_CANDIDATE_COMMAND = 'sudo bash ./install.sh --offline --binary ./axion';
+  const OFFLINE_ARCHIVE_COMMAND = [
     'sudo bash ./install.sh --offline \\',
-    '  --archive ./axion-v2.1.0-linux-x86_64.tar.gz \\',
+    `  --archive ./axion-v${sourceVersion}-linux-x86_64.tar.gz \\`,
     '  --manifest ./manifest.json --release-key ./release-key.pub'
   ].join('\n');
-  const V2_INSTALL_COMMAND = [
-    '# Prepared for the v2.1.0 release. Run only after the release is published.',
-    'curl -fsSL -o install.sh \\',
-    '  https://github.com/braydos-h/Axion/releases/download/v2.1.0/install.sh',
-    'sudo bash ./install.sh'
-  ].join('\n');
-  const V2_VERIFY_COMMAND = [
+  const INSTALL_COMMAND = installerPrepared
+    ? [
+        `# Prepared for the ${installerTag} release. Run only after the release is published.`,
+        'curl -fsSL -o install.sh \\',
+        `  https://github.com/braydos-h/Axion/releases/download/${installerTag}/install.sh`,
+        'sudo bash ./install.sh'
+      ].join('\n')
+    : [
+        'curl -fsSL -o install.sh \\',
+        `  https://github.com/braydos-h/Axion/releases/download/${installerTag}/install.sh`,
+        'sudo bash ./install.sh'
+      ].join('\n');
+  const VERIFY_COMMAND = [
     '# Verify the downloaded script against the release checksum manifest:',
-    'gh release download v2.1.0 --pattern install.sh --pattern SHA256SUMS',
+    `gh release download ${installerTag} --pattern install.sh --pattern SHA256SUMS`,
     'sha256sum --check --ignore-missing SHA256SUMS'
   ].join('\n');
-  const V2_MANIFEST_VERIFY_COMMAND = [
+  const MANIFEST_VERIFY_COMMAND = [
     'openssl pkeyutl -verify -pubin -inkey packaging/release-key.pub -rawin \\',
     '  -in manifest.json -sigfile manifest.json.sig'
   ].join('\n');
 
-  const release = releaseModel.latestStable;
   const sourceLabel =
     releaseModel.source === 'live'
       ? `Live GitHub Releases data · fetched ${releaseModel.checkedLabel}`
@@ -83,7 +95,9 @@
 
 <Seo
   title="Download Axion for Linux | Axion"
-  description="Install Axion with the prepared v2.1.0 one-file verified installer, test a local candidate offline with Quick Monitor, or download the latest published v1.0.0 archive."
+  description={installerPrepared
+    ? `Install Axion with the prepared ${installerTag} one-file verified installer, test a local candidate offline with Quick Monitor, or download the latest published ${release?.tag ?? 'release'} archive.`
+    : `Install Axion ${sourceVersion} with the one-file verified installer or download the latest published Linux x86_64 and aarch64 archives, with verification commands.`}
   path="/download/"
 />
 
@@ -96,10 +110,18 @@
       </p>
       <h1>Run Axion on Linux</h1>
       <p class="download-lead">
-        Axion 2.1 is prepared with a one-file verified installer, hardened root-only rollback snapshots and
-        Quick Monitor defaults, but v2.1.0 is <strong>not yet published</strong>. The latest published release is
-        v1.0.0: download its archive for your architecture below, or test a v2.1.0 local candidate offline. Source
-        builds stay a separate, documented path.
+        {#if installerPrepared}
+          Axion {sourceVersion} is prepared with a one-file verified installer, hardened root-only rollback
+          snapshots and Quick Monitor defaults, but v{sourceVersion} is <strong>not yet published</strong>. The
+          latest published release is {release?.tag ?? 'not listed'}: download its archive for your architecture
+          below, or test a v{sourceVersion} local candidate offline. Source builds stay a separate, documented
+          path.
+        {:else}
+          Axion {sourceVersion} is the latest published release, with a one-file verified installer, hardened
+          root-only rollback snapshots, Quick Monitor defaults and an in-console update checker. Download the
+          archive for your architecture below, or build from source. The one-file installer requires signed
+          manifest assets; if a release is unsigned, use the verified archive and offline binary path below.
+        {/if}
       </p>
       <div class="source-status">
         <span class="status-dot" aria-hidden="true"></span>
@@ -113,18 +135,32 @@
   <section class="section installer-section" id="one-file-installer" aria-labelledby="installer-heading">
     <div class="container">
       <div class="section-head">
-        <h2 id="installer-heading">Axion 2.1 one-file installer (prepared, not published)</h2>
+        <h2 id="installer-heading">
+          {installerPrepared
+            ? `Axion ${sourceVersion} one-file installer (prepared, not published)`
+            : `Axion ${sourceVersion} one-file installer`}
+        </h2>
         <p>
-          v2.1.0 is prepared in the source tree and docs, not published on GitHub. Do not run the v2.1.0
-          download URL as if it were live until the release page shows v2.1.0. <code>install.sh</code> is a
-          standalone release asset with embedded assets and the Ed25519 release public key; it verifies a signed
-          manifest over the release archives before installing.
+          {#if installerPrepared}
+            v{sourceVersion} is prepared in the source tree and docs, not published on GitHub. Do not run the
+            v{sourceVersion} download URL as if it were live until the release page shows v{sourceVersion}.
+            <code>install.sh</code> is a standalone release asset with embedded assets and the Ed25519 release
+            public key; it verifies a signed manifest over the release archives before installing.
+          {:else}
+            {release?.tag ?? `v${sourceVersion}`} is the latest published release. <code>install.sh</code> is a
+            standalone release asset with embedded assets and the Ed25519 release public key; it verifies a signed
+            manifest over the release archives before installing when signed manifest assets are attached.
+          {/if}
         </p>
       </div>
 
       <div class="installer-grid">
         <article class="installer-card">
-          <h3>After v2.1.0 is published: download, verify and run one file</h3>
+          <h3>
+            {installerPrepared
+              ? `After v${sourceVersion} is published: download, verify and run one file`
+              : 'Download, verify and run one file'}
+          </h3>
           <p>
             The pinned installer resolves Linux x86_64 or aarch64, verifies the signed <code>manifest.json</code>
             records for the archives (version, architecture, filename, size, SHA-256), checks safe archive members
@@ -132,30 +168,43 @@
             monitor, blocking off, loopback console, a generated token that is never printed, and tokens must be at
             least 12 characters). Installed binaries are mode 0755 with setuid/setgid/sticky bits stripped.
           </p>
-          <CodeSample
-            code={V2_INSTALL_COMMAND}
-            lang="bash"
-            label="prepared one-file install"
-            ariaDescription="prepared one-file install command for v2.1.0, only after publication"
-          />
-          <p>
-            Verify the downloaded script against the co-hosted release <code>SHA256SUMS</code>
-            (integrity/transport only; fetch <code>install.sh</code> over a trusted channel or independently verify
-            its digest). The signed manifest establishes release identity for the archives; verify it with the
-            repository public key or let the installer check its embedded key:
-          </p>
-          <CodeSample
-            code={V2_VERIFY_COMMAND}
-            lang="bash"
-            label="verify installer checksum"
-            ariaDescription="verify the downloaded installer against SHA256SUMS"
-          />
-          <CodeSample
-            code={V2_MANIFEST_VERIFY_COMMAND}
-            lang="bash"
-            label="verify signed manifest"
-            ariaDescription="verify the signed release manifest with the public key"
-          />
+          {#if installerPrepared || hasSignedManifest}
+            <CodeSample
+              code={INSTALL_COMMAND}
+              lang="bash"
+              label={installerPrepared ? 'prepared one-file install' : 'one-file install'}
+              ariaDescription={installerPrepared
+                ? `prepared one-file install command for ${installerTag}, only after publication`
+                : `one-file install command for ${installerTag}`}
+            />
+            <p>
+              Verify the downloaded script against the co-hosted release <code>SHA256SUMS</code>
+              (integrity/transport only; fetch <code>install.sh</code> over a trusted channel or independently verify
+              its digest). The signed manifest establishes release identity for the archives; verify it with the
+              repository public key or let the installer check its embedded key:
+            </p>
+            <CodeSample
+              code={VERIFY_COMMAND}
+              lang="bash"
+              label="verify installer checksum"
+              ariaDescription="verify the downloaded installer against SHA256SUMS"
+            />
+            <CodeSample
+              code={MANIFEST_VERIFY_COMMAND}
+              lang="bash"
+              label="verify signed manifest"
+              ariaDescription="verify the signed release manifest with the public key"
+            />
+          {:else}
+            <p class="installer-note">
+              <strong>Unsigned release:</strong> {release?.tag ?? `v${sourceVersion}`} does not attach
+              <code>manifest.json</code>/<code>manifest.json.sig</code> because the repository signing secret is not
+              configured. The remote <code>install.sh</code> and <code>--archive</code> paths require those signed
+              assets and will refuse. Download the checksummed archive above, verify it with
+              <code>sha256sum --check --ignore-missing SHA256SUMS</code>, extract it, then install the local binary
+              with <code>sudo ./install.sh --offline --binary ./axion</code> (see the offline card below).
+            </p>
+          {/if}
           <p class="installer-note">
             Quick Monitor writes <code>/etc/axion/axion.toml</code> (0640 root:axion) and a root-only
             <code>/etc/axion/axion.token</code> (0600). For a remote host, use the printed
@@ -173,11 +222,16 @@
         <article class="installer-card installer-card--offline">
           <h3>Test a local candidate now (offline, no network)</h3>
           <p>
-            Use the exact offline command to exercise a local v2.1.0 binary or release archive before
-            publication. No v2.1.0 URL is contacted:
+            {#if installerPrepared}
+              Use the exact offline command to exercise a local v{sourceVersion} binary or release archive before
+              publication. No v{sourceVersion} URL is contacted:
+            {:else}
+              Use the exact offline command to exercise a local binary or release archive without contacting
+              GitHub:
+            {/if}
           </p>
           <CodeSample
-            code={V2_OFFLINE_CANDIDATE_COMMAND}
+            code={OFFLINE_CANDIDATE_COMMAND}
             lang="bash"
             label="offline local candidate"
             ariaDescription="offline local candidate install command"
@@ -186,7 +240,7 @@
             For a local archive verified against a signed manifest (release key or test key):
           </p>
           <CodeSample
-            code={V2_OFFLINE_ARCHIVE_COMMAND}
+            code={OFFLINE_ARCHIVE_COMMAND}
             lang="bash"
             label="offline signed archive"
             ariaDescription="offline signed archive install command"
@@ -261,8 +315,8 @@
             <p>
               <strong>Source tree: v{sourceVersion} is prepared but not yet published; the latest published release is {release.tag}.</strong>
               It has no published v{sourceVersion} binary yet, so every archive download below comes only from {release.tag} assets.
-              The prepared v2.1.0 installer can be tested with the offline local-candidate command above. Read the
-              <a href={href('/docs/release-notes-v2-0-0/')}>v2.0.0 release notes (prepared)</a> or
+              The prepared v{sourceVersion} installer can be tested with the offline local-candidate command above. Read the
+              <a href={href('/docs/release-notes-v2-3-0/')}>v2.3.0 release notes (prepared)</a> or
               <a href={repoMeta.links.changelog} target="_blank" rel="noopener noreferrer">CHANGELOG.md</a>.
             </p>
           </div>
@@ -383,7 +437,7 @@
       <div class="section-head">
         <h2 id="first-run-heading">Published archive: verify, extract and start the demo</h2>
         <p>
-          These steps use only the published release assets shown above (currently v1.0.0). The extracted archive
+          These steps use only the published release assets shown above (currently {release?.tag ?? 'the latest release'}). The extracted archive
           contains the <code>axion</code> binary at its top level, along with README, LICENSE, CHANGELOG, example
           configs, docs, scripts and packaging files.
         </p>

@@ -3,9 +3,11 @@
 Axion exposes a small HTTP management API and serves the embedded operator
 console from the same listener (default `127.0.0.1:8787`). There are no CORS
 headers and no external frontend assets. Normally Axion makes no outbound
-network calls; enabling the optional Pi-hole integration adds bounded
-read-only polling of the operator-configured Pi-hole v6 endpoint (and opt-in
-alert webhooks remain separately configured).
+network calls; a manual update check from the console contacts the fixed GitHub
+Releases API once, opt-in periodic checks require `[updates] auto_check = true`,
+and enabling the optional Pi-hole integration adds bounded read-only polling of
+the operator-configured Pi-hole v6 endpoint (and opt-in alert webhooks remain
+separately configured).
 
 - [Authentication and safety model](#authentication-and-safety-model)
 - [Conventions](#conventions)
@@ -20,6 +22,7 @@ alert webhooks remain separately configured).
 - [Alerts](#alerts)
 - [Integrations](#integrations)
 - [WireGuard](#wireguard)
+- [Updates](#updates)
 - [System and diagnostics](#system-and-diagnostics)
 - [Legacy endpoints](#legacy-endpoints)
 - [Demo endpoints](#demo-endpoints)
@@ -365,7 +368,8 @@ registry with these fields:
 
 `confidence` and `score` belong to that finding only; they are never borrowed
 from another finding on the flow. `GET /api/v1/catalog` exposes
-`protocol_registry`, `finding_fields` and `match_semantics` (finding-scoped
+`protocol_registry`, `legacy_aliases`, `proxy_coverage`, `endpoint_policy_fields`,
+`finding_fields` and `match_semantics` (finding-scoped
 matching plus legacy flow-level semantics for rules without protocol/category
 selectors).
 
@@ -389,7 +393,7 @@ cache entries/payloads; `flow_reuses` counts atomic tuple-reuse resets.
 
 ```text
 event: status
-data: {"version":"2.1.0","mode":"monitor", ... }
+data: {"version":"2.3.0","mode":"monitor", ... }
 ```
 
 `curl -N http://127.0.0.1:8787/api/v1/stream` is useful for debugging. At most
@@ -430,14 +434,14 @@ concurrency uses the policy version (`expected_version`); stale writes return
 | `PUT` / `DELETE` | `/api/v1/rules/{name}` | Update or delete one rule by name. |
 | `POST` | `/api/v1/rules/{name}/toggle` | `{"enabled": true}` or `{"enabled": false}`. |
 | `POST` | `/api/v1/rules/lint` | `{rules, allow_overrides?}` - returns duplicate/unguarded/disabled warnings without writing. Allowed in read-only mode. |
-| `POST` | `/api/v1/rules/simulate` | `{rules?, policy?, auto_block_confidence?, monitor_confidence?, detection_enabled?, source: "recent_flows", "fixture" or "pcap_job", sample_id?, job_id?, limit?}` - evaluates a draft in isolation and returns per-flow current vs candidate decisions, traces, lint and explicit limits. Allowed in read-only mode; unknown sources return 400. A `pcap_job` source truncates the stored report flows to `limit` rather than returning more than requested. |
+| `POST` | `/api/v1/rules/simulate` | `{rules?, policy?, endpoint_policies?, auto_block_confidence?, monitor_confidence?, detection_enabled?, source: "recent_flows", "fixture" or "pcap_job", sample_id?, job_id?, limit?}` - evaluates a draft in isolation and returns per-flow current vs candidate decisions (including structured `findings` with confidence/evidence and `transport`), traces, lint and explicit limits. Candidate `endpoint_policies` preview a planned enrollment without writing; all candidate inputs compile with the same validation as live config. Allowed in read-only mode; unknown sources return 400. A `pcap_job` source truncates the stored report flows to `limit` rather than returning more than requested. |
 | `PUT` | `/api/v1/policy` | Update policy settings and thresholds without replacing rules. |
-| `GET` | `/api/v1/catalog` | Allowed actions, transports, directions, protocol registry entries, categories, finding fields, match fields and match semantics. |
+| `GET` | `/api/v1/catalog` | Allowed actions, transports, directions, protocol registry entries, `legacy_aliases` (`vmess-suspected` → `opaque-encrypted-stream`), `proxy_coverage` V2Ray/Xray/Shadowsocks matrix, categories, finding fields, endpoint-policy fields, match fields and match semantics. `opaque-encrypted-stream` is weak/ambiguous and `vmess-suspected` is retained only as a deprecated alias; no `shadowsocks-suspected` ID exists. |
 | `GET` | `/api/v1/samples` | Embedded sample capture list for simulation and PCAP Lab. |
-| `GET` | `/api/v1/endpoint-policies` | List enrolled endpoint policies with computed `state` (`active`/`expired`/`disabled`), `now_ms` and semantics note. |
-| `POST` | `/api/v1/endpoint-policies` | Create/enroll one `EndpointPolicyConfig`. Body fields: `id` (required, 1-64 `[A-Za-z0-9._-]`, unique), `description`, `enabled`, `action` (`drop` or `reject`), `dst_cidrs` (at least one valid CIDR), `dst_ports` (empty = all, ports 1-65535), `src_cidrs` (empty = any client), `source`, `owner`, `scope` (each 1-128 non-empty chars), `created_ms` (0 = now), `expires_ms` (optional absolute Unix ms), `reason`. Writes validated TOML atomically with backup and audit `endpoint_policy.enroll`; duplicate id returns 409. |
-| `PUT` | `/api/v1/endpoint-policies/{id}` | Replace an existing policy; body `id` must match path. Preserves `created_ms` when 0; audited through config apply. Returns `{message, outcome, policies}`. |
-| `DELETE` | `/api/v1/endpoint-policies/{id}` | Remove/roll back a policy; audited as `endpoint_policy.rollback`. Returns `{message, outcome, policies}`. |
+| `POST` | `/api/v1/endpoint-policies` | Create/enroll one `EndpointPolicyConfig`. Body fields: `id` (required, 1-64 `[A-Za-z0-9._-]`, unique), `description`, `enabled`, `action` (`drop` or `reject`), `dst_cidrs` (at least one valid IPv4/IPv6 address or CIDR; bare addresses are treated as /32 or /128), `dst_ports` (empty = all, ports 1-65535), `transports` (optional list, `tcp` and/or `udp`; empty/omitted = any transport, backwards compatible), `src_cidrs` (empty = any client), `source`, `owner`, `scope` (each 1-128 non-empty chars), `created_ms` (0 = now), `expires_ms` (optional absolute Unix ms), `reason`. Writes validated TOML atomically with backup and audit `endpoint_policy.enroll`; duplicate id returns 409. |
+| `PUT` | `/api/v1/endpoint-policies/{id}` | Replace an existing policy; body `id` must match path, including `transports`. Preserves `created_ms` when 0; audited as `endpoint_policy.update` (and config apply audit). Returns `{message, outcome, policies}`. |
+| `DELETE` | `/api/v1/endpoint-policies/{id}` | Remove/roll back a policy immediately; audited as `endpoint_policy.rollback`. Returns `{message, outcome, policies}`. |
+| `GET` | `/api/v1/endpoint-policies` | Returns `{policies, now_ms, mode, dry_run, enforcement_active, semantics}`. Each policy includes computed `state` (`active`/`expired`/`disabled`), `transports`, and counters: `hits` (matched packets), `matched_flows`, `blocked_flows` (actual enforced drops), `would_block_flows` (monitor/dry-run simulated drops), `last_hit_ms`. Endpoint policies earn no protocol-detection credit; global allowlist and ALLOW rules (`allow_overrides = true`) take precedence. |
 
 Rule `expires_ms` is an optional absolute Unix-millisecond timestamp evaluated on
 the engine clock (capture timestamps during replay). Once `now_ms > expires_ms`
@@ -592,6 +596,27 @@ header is used only when it is a valid non-loopback hostname/IP (loopback or
 unspecified fallbacks are rejected with a message asking to set
 `endpoint_host`). Peers are capped at 128; peer names 1–64 printable characters.
 
+## Updates
+
+The console **Updates** page and these endpoints never replace binaries from
+the web process. `POST /api/v1/updates/apply` only queues a narrow version
+request for the root-owned `axion-updater.path` / `axion-updater.service`
+helper installed by `install.sh`; the helper re-validates the request and runs
+the signed-release installer. See [UPGRADING.md](UPGRADING.md#webui-updates).
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/v1/updates` | Update-check cache, current build, eligible release, updater-helper availability and active/last operation. Supported in tokenless read-only mode for status display. In demo/inspect runtimes returns `supported: false` and performs no outbound calls. |
+| `POST` | `/api/v1/updates/check` | Management authentication required. Runs one bounded request to the fixed GitHub Releases API, caches the last successful result and returns the updated status document. `429` when rate limited, `409` when a check is already running, `502` for other upstream failures. Audited as `updates.check`. |
+| `POST` | `/api/v1/updates/apply` | Management authentication + CSRF + matching Host/Origin. Body `{"version":"X.Y.Z","confirm_restart":true}`. Accepts only the newer, installable release from the current check result, verifies the updater helper has no pending/active operation, atomically writes `request.json` to the root-watched request directory and returns `202` with the queued operation. Rejects missing confirmation (`400`), tokenless mode (`403 read_only`), demo mode (`403 demo_read_only`), unavailable helper (`403`), ineligible/duplicate version or in-flight update (`409`). Audited as `updates.apply`; terminal helper outcomes are recorded once after the restart. |
+
+The apply request contains only `schema`, a 16-hex `operation_id`, a strict
+stable `version` and `created_ms`. The helper rejects symlinks, oversized or
+expired requests, unknown fields, downgrades and any installer copy that is not
+root-owned and non-writable by group/others. It never accepts URLs, paths or
+arbitrary commands from the daemon. Helper state is reported from root-owned
+`state.json` in `/var/lib/axion-updater/state`; the daemon can only read it.
+
 ## System and diagnostics
 
 ### Operational metrics
@@ -623,7 +648,7 @@ payloads, event evidence or console feedback notes.
 
 | Method | Path | Notes |
 |---|---|---|
-| `GET` | `/api/v1/system/about` | Build/version/commit/target/license metadata; no update check is performed. |
+| `GET` | `/api/v1/system/about` | Build/version/commit/target/license metadata; no network request is performed. `outbound_update_check` reflects the `[updates] auto_check` setting and `manual_update_check` is always true. |
 | `GET` | `/api/v1/system/doctor` | Capability, interface, capture, enforcement and config preflight checks. |
 | `GET` | `/api/v1/system/interfaces` | Enumerated network interfaces. |
 | `GET` | `/api/v1/system/logs?limit=N&level=warn` | Bounded in-process log ring (secrets redacted). |

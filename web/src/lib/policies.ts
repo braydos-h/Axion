@@ -4,6 +4,7 @@ import { isBlockingAction } from './findings';
 import type { Tone } from './readiness';
 
 export type ExpiryUnit = 'seconds' | 'minutes';
+export type EndpointTransport = 'tcp' | 'udp';
 
 export interface EndpointPolicyFormValues {
   id: string;
@@ -11,6 +12,7 @@ export interface EndpointPolicyFormValues {
   action: 'drop' | 'reject';
   dstCidrs: string;
   dstPorts: string;
+  transports: EndpointTransport[];
   srcCidrs: string;
   source: string;
   owner: string;
@@ -28,6 +30,7 @@ export function defaultEndpointPolicyForm(): EndpointPolicyFormValues {
     action: 'drop',
     dstCidrs: '',
     dstPorts: '',
+    transports: ['tcp', 'udp'],
     srcCidrs: '',
     source: 'operator',
     owner: 'operator',
@@ -37,6 +40,63 @@ export function defaultEndpointPolicyForm(): EndpointPolicyFormValues {
     expiryAmount: '15',
     expiryUnit: 'minutes',
   };
+}
+
+export interface EndpointPolicyPreset {
+  id: string;
+  label: string;
+  description: string;
+  dstPorts: string;
+  transports: EndpointTransport[];
+  scope: string;
+  reason: string;
+}
+
+/**
+ * Operator presets for known V2Ray/Xray and Shadowsocks endpoints. These are
+ * enrollment helpers only: they never claim protocol detection or create a
+ * protocol finding. Default ports are examples and can be edited before saving.
+ */
+export const ENDPOINT_POLICY_PRESETS: EndpointPolicyPreset[] = [
+  {
+    id: 'v2ray-xray',
+    label: 'V2Ray / Xray endpoint',
+    description: 'Operator-enrolled V2Ray/Xray endpoint (not protocol detection)',
+    dstPorts: '443, 80, 8080, 8443',
+    transports: ['tcp'],
+    scope: 'v2ray-xray-endpoint',
+    reason: 'Verified V2Ray/Xray endpoint enrolled by operator; explicit endpoint policy only',
+  },
+  {
+    id: 'shadowsocks',
+    label: 'Shadowsocks endpoint',
+    description: 'Operator-enrolled Shadowsocks endpoint (not protocol detection)',
+    dstPorts: '8388, 443, 80, 1080',
+    transports: ['tcp', 'udp'],
+    scope: 'shadowsocks-endpoint',
+    reason: 'Verified Shadowsocks endpoint enrolled by operator; explicit endpoint policy only',
+  },
+];
+
+export function applyEndpointPolicyPreset(
+  values: EndpointPolicyFormValues,
+  presetId: string,
+): EndpointPolicyFormValues {
+  const preset = ENDPOINT_POLICY_PRESETS.find((item) => item.id === presetId);
+  if (!preset) return values;
+  return {
+    ...values,
+    description: values.description.trim() ? values.description : preset.description,
+    dstPorts: preset.dstPorts,
+    transports: [...preset.transports],
+    scope: preset.scope,
+    reason: preset.reason,
+  };
+}
+
+export function endpointTransportLabel(transports: string[] | null | undefined): string {
+  if (!transports || transports.length === 0) return 'any transport';
+  return transports.map((item) => item.toUpperCase()).join(' + ');
 }
 
 function parseIpv4(value: string): boolean {
@@ -95,6 +155,15 @@ export function parseEndpointPolicyForm(
   if (values.action !== 'drop' && values.action !== 'reject') {
     errors.push('Endpoint policy action must be drop or reject.');
   }
+  const transports: EndpointTransport[] = [];
+  for (const raw of values.transports ?? []) {
+    const transport = String(raw).trim().toLowerCase();
+    if (transport !== 'tcp' && transport !== 'udp') {
+      errors.push(`Unsupported endpoint transport "${raw}": expected tcp or udp.`);
+    } else if (!transports.includes(transport)) {
+      transports.push(transport);
+    }
+  }
   const dstRaw = parseList(values.dstCidrs);
   if (dstRaw.length === 0) errors.push('At least one destination CIDR is required.');
   const dst_cidrs: string[] = [];
@@ -148,6 +217,7 @@ export function parseEndpointPolicyForm(
       action: values.action,
       dst_cidrs,
       dst_ports,
+      transports,
       src_cidrs,
       source,
       owner,
@@ -167,6 +237,7 @@ export function endpointPolicyToInput(policy: EndpointPolicy): EndpointPolicyInp
     action: policy.action === 'reject' ? 'reject' : 'drop',
     dst_cidrs: [...policy.dst_cidrs],
     dst_ports: [...policy.dst_ports],
+    transports: [...(policy.transports ?? [])],
     src_cidrs: [...policy.src_cidrs],
     source: policy.source,
     owner: policy.owner,

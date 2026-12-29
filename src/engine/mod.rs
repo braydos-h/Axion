@@ -659,6 +659,27 @@ impl Engine {
                 analysis.compact();
             }
         }
+        // Endpoint-policy per-flow counters: count a flow once when its
+        // decision transitions to that policy. Actual enforced drops are kept
+        // distinct from monitor/dry-run would-block flows.
+        if let Some(policy_id) = decision
+            .matched_rule
+            .as_deref()
+            .and_then(|rule| rule.strip_prefix("endpoint:"))
+        {
+            if state
+                .decision
+                .as_ref()
+                .and_then(|d| d.matched_rule.as_deref())
+                != decision.matched_rule.as_deref()
+            {
+                rules.record_endpoint_policy_flow(
+                    policy_id,
+                    effective_blocked,
+                    decision.action.is_blocking(),
+                );
+            }
+        }
         state.record_decision(decision.clone(), effective_blocked, now);
 
         let result = ProcessingResult {
@@ -913,5 +934,144 @@ mod tests {
         assert!(result.malformed);
         let status = engine.telemetry.metrics.snapshot(0);
         assert_eq!(status.parse_errors, 1);
+    }
+
+    fn ipv6_udp_l3(
+        src: [u8; 16],
+        dst: [u8; 16],
+        sport: u16,
+        dport: u16,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let udp_len = 8 + payload.len();
+        let mut packet = vec![0u8; 40 + udp_len];
+        packet[0] = 0x60;
+        packet[4..6].copy_from_slice(&(udp_len as u16).to_be_bytes());
+        packet[6] = 17;
+        packet[7] = 64;
+        packet[8..24].copy_from_slice(&src);
+        packet[24..40].copy_from_slice(&dst);
+        packet[40..42].copy_from_slice(&sport.to_be_bytes());
+        packet[42..44].copy_from_slice(&dport.to_be_bytes());
+        packet[44..46].copy_from_slice(&(udp_len as u16).to_be_bytes());
+        packet[48..].copy_from_slice(payload);
+        packet
+    }
+
+    fn endpoint_policy_config(mode: Mode) -> Config {
+        use crate::config::EndpointPolicyConfig;
+        let mut config = Config::default();
+        config.general.mode = mode;
+        config.endpoint_policies = vec![EndpointPolicyConfig {
+            id: "udp-v6".into(),
+            description: "IPv6 UDP enrolled endpoint".into(),
+            action: Action::Drop,
+            dst_cidrs: vec!["2001:db8::42/128".into()],
+            dst_ports: vec![8388],
+            transports: vec!["udp".into()],
+            source: "test".into(),
+            owner: "test".into(),
+            scope: "test".into(),
+            reason: "verified endpoint".into(),
+            ..Default::default()
+        }];
+        config
+    }
+
+    #[test]
+    fn endpoint_policy_enforces_ipv6_udp_and_counts_actual_drops() {
+        let enforce_engine = engine(endpoint_policy_config(Mode::Enforce));
+        let packet = ipv6_udp_l3(
+            [
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+            ],
+            [
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42,
+            ],
+            50000,
+            8388,
+            b"opaque-udp-payload",
+        );
+        let result = enforce_engine.process_l3_frame(&packet, None);
+        assert!(result.blocked, "IPv6 UDP endpoint policy must drop");
+        assert_eq!(result.matched_rule.as_deref(), Some("endpoint:udp-v6"));
+        let stats = enforce_engine.rules().current().endpoint_policy_stats();
+        assert_eq!(stats[0].matched_flows, 1);
+        assert_eq!(stats[0].blocked_flows, 1);
+        assert_eq!(stats[0].would_block_flows, 0);
+        // A TCP flow to the same endpoint is outside the UDP transport scope.
+        let mut config = endpoint_policy_config(Mode::Enforce);
+        config.endpoint_policies[0].transports = vec!["tcp".into()];
+        let tcp_scoped = engine(config);
+        let result = tcp_scoped.process_l3_frame(&packet, None);
+        assert!(
+            !result.blocked,
+            "UDP must not match a TCP-scoped endpoint policy"
+        );
+    }
+
+    #[test]
+    fn endpoint_policy_expiry_uses_deterministic_replay_clock() {
+        let mut config = endpoint_policy_config(Mode::Enforce);
+        config.endpoint_policies[0].expires_ms = Some(1_700_000_000_500);
+        let engine = engine(config);
+        engine.set_replay_clock(true);
+        let before = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_000);
+        let after = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_001_000);
+        let packet = ipv6_udp_l3(
+            [
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+            ],
+            [
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42,
+            ],
+            50000,
+            8388,
+            b"before-expiry",
+        );
+        let result = engine.process_l3_frame(&packet, Some(before));
+        assert!(result.blocked, "policy must apply before expires_ms");
+        let expired_packet = ipv6_udp_l3(
+            [
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11,
+            ],
+            [
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42,
+            ],
+            50001,
+            8388,
+            b"after-expiry",
+        );
+        let result = engine.process_l3_frame(&expired_packet, Some(after));
+        assert!(
+            !result.blocked,
+            "expired policy must be inert using capture clock"
+        );
+        let stats = engine.rules().current().endpoint_policy_stats();
+        assert_eq!(stats[0].matched_flows, 1);
+        assert_eq!(stats[0].blocked_flows, 1);
+    }
+
+    #[test]
+    fn endpoint_policy_monitor_counts_would_block_not_actual_drop() {
+        let engine = engine(endpoint_policy_config(Mode::Monitor));
+        let packet = ipv6_udp_l3(
+            [
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+            ],
+            [
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42,
+            ],
+            50000,
+            8388,
+            b"opaque-udp-payload",
+        );
+        let result = engine.process_l3_frame(&packet, None);
+        assert!(!result.blocked);
+        assert_eq!(result.action, Action::Drop);
+        let stats = engine.rules().current().endpoint_policy_stats();
+        assert_eq!(stats[0].matched_flows, 1);
+        assert_eq!(stats[0].blocked_flows, 0);
+        assert_eq!(stats[0].would_block_flows, 1);
     }
 }

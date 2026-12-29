@@ -1,9 +1,9 @@
 {
   "revision": {
-    "label": "Axion 2.1.0 source tree (main@cc6f9ae + local changes)",
-    "version": "2.1.0",
+    "label": "Axion 2.3.0 source tree (main@4c38348 + local changes)",
+    "version": "2.3.0",
     "ref": "main",
-    "commit": "cc6f9ae",
+    "commit": "4c38348",
     "dirty": true,
     "docsUrl": "https://github.com/braydos-h/Axion/tree/main/docs"
   },
@@ -31,7 +31,7 @@
     {
       "id": "release",
       "label": "Release notes",
-      "description": "Prepared notes for the current development release."
+      "description": "Release notes and prepared notes for current and previous versions."
     }
   ],
   "guides": [
@@ -43,7 +43,7 @@
       "group": "start",
       "order": 1,
       "description": "The Axion 2.0 console is a self-contained Svelte 5 application compiled into the axion binary. It is served from the same listener as the management API - no Node.js…",
-      "headingCount": 22,
+      "headingCount": 23,
       "topHeadings": [
         "Display preferences",
         "Opening the console",
@@ -51,7 +51,7 @@
         "Screens"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/CONSOLE.md",
-      "wordCount": 3942
+      "wordCount": 4541
     },
     {
       "slug": "demos",
@@ -87,7 +87,7 @@
         "WireGuard ingress"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/ARCHITECTURE.md",
-      "wordCount": 3947
+      "wordCount": 4061
     },
     {
       "slug": "detection",
@@ -97,7 +97,7 @@
       "group": "understand",
       "order": 4,
       "description": "Axion classifies only bytes and metadata that are observable on the wire. It never decrypts TLS/QUIC application data, VPN payloads or encrypted proxy tunnels. Every…",
-      "headingCount": 18,
+      "headingCount": 21,
       "topHeadings": [
         "Findings, scores, stages and evidence strength",
         "Incremental reanalysis and bounds",
@@ -105,7 +105,7 @@
         "QUIC Initial"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DETECTION.md",
-      "wordCount": 2730
+      "wordCount": 3610
     },
     {
       "slug": "rules",
@@ -123,7 +123,7 @@
         "Endpoint policy semantics"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RULES.md",
-      "wordCount": 2600
+      "wordCount": 3161
     },
     {
       "slug": "deployment",
@@ -141,7 +141,7 @@
         "Inline enforcement with nftables"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DEPLOYMENT.md",
-      "wordCount": 4349
+      "wordCount": 4491
     },
     {
       "slug": "security",
@@ -151,7 +151,7 @@
       "group": "operate",
       "order": 7,
       "description": "Axion consumes hostile packet data and exposes an optional local management API and operator console, plus an optional WireGuard ingress that terminates remote clien…",
-      "headingCount": 16,
+      "headingCount": 17,
       "topHeadings": [
         "Threat model",
         "Installer and release verification",
@@ -159,7 +159,7 @@
         "Privilege model"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/SECURITY.md",
-      "wordCount": 3655
+      "wordCount": 4135
     },
     {
       "slug": "upgrading",
@@ -168,16 +168,16 @@
       "navLabel": "Upgrading",
       "group": "operate",
       "order": 8,
-      "description": "Axion 2.0 makes install.sh the entire user-facing installer. Download one file and run it; no Git clone, Rust toolchain, Node.js, TOML editing or interface name is r…",
-      "headingCount": 19,
+      "description": "Axion 2.3 adds a WebUI update checker and updater (Operate → Updates). It is built around the existing signed-release installer so there is one verified upgrade path…",
+      "headingCount": 25,
       "topHeadings": [
-        "Upgrading to Axion 2.0",
-        "Upgrading to Axion 1.2",
-        "Upgrading to Axion 1.1",
-        "Upgrading to Axion 1.0"
+        "Migrating V2Ray/Xray/Shadowsocks detection and endpoint policies",
+        "WebUI updates",
+        "Upgrading to Axion 2.3",
+        "Upgrading to Axion 1.2"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/UPGRADING.md",
-      "wordCount": 3149
+      "wordCount": 4308
     },
     {
       "slug": "integrations",
@@ -223,7 +223,7 @@
       "group": "integrate",
       "order": 11,
       "description": "Axion exposes a small HTTP management API and serves the embedded operator console from the same listener (default 127.0.0.1:8787). There are no CORS headers and no…",
-      "headingCount": 26,
+      "headingCount": 27,
       "topHeadings": [
         "Authentication and safety model",
         "Conventions",
@@ -231,7 +231,7 @@
         "Session endpoints"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/API.md",
-      "wordCount": 4616
+      "wordCount": 5024
     },
     {
       "slug": "testing",
@@ -240,7 +240,7 @@
       "navLabel": "Testing & measurement",
       "group": "integrate",
       "order": 12,
-      "description": "The WSL build used native Rust 1.101 and Node 24.24. The prepared Linux x8664 artifact was built with cargo-zigbuild targeting glibc 2.28 for Ubuntu 24.04 compatibil…",
+      "description": "The two-VPS smoke/full report records per-session records with a deterministic alternating datasetsplit (calibration / heldout), confusion counts, precision, recall…",
       "headingCount": 13,
       "topHeadings": [
         "Local/CI commands",
@@ -249,7 +249,7 @@
         "Parser fuzzing"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/TESTING.md",
-      "wordCount": 3770
+      "wordCount": 4581
     },
     {
       "slug": "compatibility",
@@ -284,7 +284,7 @@
         "Running locally"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DEVELOPMENT.md",
-      "wordCount": 1390
+      "wordCount": 1405
     },
     {
       "slug": "releasing",
@@ -293,7 +293,7 @@
       "navLabel": "Releasing",
       "group": "integrate",
       "order": 15,
-      "description": "Axion releases are cut from main with a signed/annotated-style tag matching Cargo.toml (vX.Y.Z). The release workflow verifies the tag, runs CI, builds Linux x86_64…",
+      "description": "Axion releases are cut from main with a signed/annotated-style tag matching Cargo.toml (vX.Y.Z). The release workflow verifies the tag, runs CI, builds Linux x8664 a…",
       "headingCount": 10,
       "topHeadings": [
         "One-file install (user-facing)",
@@ -302,7 +302,25 @@
         "Release checklist"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RELEASING.md",
-      "wordCount": 1992
+      "wordCount": 2175
+    },
+    {
+      "slug": "release-notes-v2-3-0",
+      "file": "RELEASE_NOTES_v2.3.0.md",
+      "title": "Axion v2.3.0 - Encrypted Proxy Coverage, Scoped Endpoint Policies and In-Console Updates",
+      "navLabel": "Release notes v2.3.0",
+      "group": "release",
+      "order": 16,
+      "description": "The v2.3.0 release publishes install.sh, both Linux archives (axion-v2.3.0-linux-x86_64.tar.gz, axion-v2.3.0-linux-aarch64.tar.gz) and SHA256SUMS. The repository sig…",
+      "headingCount": 6,
+      "topHeadings": [
+        "Highlights",
+        "Upgrade and compatibility notes",
+        "Install and verify",
+        "Configuration and API additions"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RELEASE_NOTES_v2.3.0.md",
+      "wordCount": 1306
     },
     {
       "slug": "release-notes-v2-0-0",
@@ -310,7 +328,7 @@
       "title": "Axion v2.0.0 - Verified Install, Structured Evidence and Real-Traffic Lab",
       "navLabel": "Release notes v2.0.0",
       "group": "release",
-      "order": 16,
+      "order": 17,
       "description": "Use the one-command installer or download a copy and check its checksum in an empty folder.",
       "headingCount": 5,
       "topHeadings": [
@@ -328,7 +346,7 @@
       "title": "Axion v1.2.0 — Unified Network Intelligence",
       "navLabel": "Release notes v1.2.0",
       "group": "release",
-      "order": 17,
+      "order": 18,
       "description": "Release status: prepared, not published. No tag, push or GitHub release was created.",
       "headingCount": 5,
       "topHeadings": [

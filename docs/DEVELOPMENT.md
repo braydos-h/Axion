@@ -76,9 +76,11 @@ npm run test:e2e   # requires Playwright Chromium; skip/report if unavailable
 npm run prepare:content   # regenerates guide HTML/search/repo metadata from ../docs
 ```
 
-`site/data/release.snapshot.json` stays the last published release (currently
-v1.0.0) while source docs/metadata report 2.1.0 prepared/unpublished. Do not
-claim a release is published in generated data or tests without a real release.
+`site/data/release.snapshot.json` is the validated offline fallback and
+`site/data/releases.json` (when present after `npm run refresh:releases`) holds
+live GitHub Releases metadata. Generated content always records which source it
+used. Do not claim a release is published in generated data or tests without a
+corresponding real GitHub release.
 
 ### Frontend
 

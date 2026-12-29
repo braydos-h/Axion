@@ -1,16 +1,179 @@
 # Upgrading
 
-## Upgrading to Axion 2.0
+## Migrating V2Ray/Xray/Shadowsocks detection and endpoint policies
 
-Axion 2.0 makes `install.sh` the entire user-facing installer. Download one
-file and run it; no Git clone, Rust toolchain, Node.js, TOML editing or
-interface name is required.
+- Existing configs and rules remain valid. `[[endpoint_policies]]` gains an
+  optional `transports = ["tcp"]` / `["udp"]` field; omitting it means any
+  transport, matching previous behavior. IPv4 and IPv6 CIDRs continue to work.
+- `vmess-suspected` is no longer emitted. Existing rules selecting
+  `protocols = ["vmess-suspected"]` are canonicalized to the new
+  protocol-neutral `opaque-encrypted-stream` finding (also listed under
+  `legacy_aliases` in `GET /api/v1/catalog`), so they keep operating without
+  attributing high-entropy traffic to VMess. Update rule labels to
+  `opaque-encrypted-stream` when convenient. Confidence is lower/bounded
+  (0.12–0.22), port-independent and never auto-blocks; rules with a higher
+  `min_confidence` threshold (for example 0.5) will no longer match and should
+  be reviewed. No `shadowsocks-suspected` finding exists.
+- Verified known V2Ray/Xray/Shadowsocks endpoints should be enrolled as
+  `[[endpoint_policies]]` (or via Policies → presets/enroll/preview), with
+  TCP/UDP scope, expiry, provenance and rollback. Endpoint policies earn no
+  protocol-detection credit and remain subject to global allowlist and ALLOW
+  rule precedence (`allow_overrides = true`).
+- `POST /api/v1/rules/simulate` accepts optional candidate `endpoint_policies`
+  for previewing enrollments without writing. Policy Studio and `/api/v1/catalog`
+  expose the proxy coverage matrix (`proxy_coverage`), per-policy counters
+  (`hits`, `matched_flows`, `blocked_flows`, `would_block_flows`) and explicit
+  detected/suspected/enrolled/dry-run distinctions.
+
+## WebUI updates
+
+Axion 2.3 adds a WebUI update checker and updater (Operate → Updates). It is
+built around the existing signed-release installer so there is one verified
+upgrade path for the CLI and the console.
+
+### Checking for updates
+
+```toml
+[updates]
+auto_check = false          # default: no periodic outbound calls
+check_interval_hours = 24   # 1..720
+```
+
+- **Check for updates** works with management unlocked and makes one bounded
+  request to the fixed GitHub Releases API. It sends no identifiers beyond the
+  HTTP client's normal connection metadata and `Axion/<version>` as User-Agent.
+- Set `auto_check = true` to opt into periodic checks. The last successful check
+  is cached in the Axion state directory (`update-check.json`) so the console
+  can show it after a restart. Checks never install anything.
+- Only newer stable `vX.Y.Z` releases are eligible. The release must publish the
+  target archive, `manifest.json`, `manifest.json.sig` and `SHA256SUMS`. If the
+  release lacks signed assets, the UI marks it manual-only and shows why.
+- Automatic checking is disabled in `axion demo` and `axion inspect --serve`.
+
+### Installing from the console (systemd installs)
+
+`install.sh` installs:
+
+- `/usr/local/lib/axion/install.sh` — a root-owned protected copy of the
+  installer (on upgrades, the verified installer from the new release archive).
+- `axion-updater.path` — watches
+  `/var/lib/axion-updater/requests/request.json` and starts the oneshot helper.
+- `axion-updater.service` — runs
+  `axion updater-helper --request-dir ... --state-dir ... --installer ...` as
+  root with a scrubbed environment and fixed arguments.
+
+`/var/lib/axion-updater/requests` is `root:axion` mode `0730`: the Axion
+service user can create a request file but cannot list or modify state.
+`/var/lib/axion-updater/state` is `root:axion` mode `0750`; only root writes
+`state.json` and `helper.json`, and the daemon can only read them.
+
+When an operator confirms **Install and restart**, Axion:
+
+1. checks that the request is for the installable newer release from the last
+   check result, that the helper marker exists and that no operation is active;
+2. atomically writes a small `request.json` containing only `schema`,
+   `operation_id`, strict stable `version` and `created_ms`.
+
+The helper then independently:
+
+1. reads the request without following symlinks (4 KiB cap, strict JSON schema,
+   10-minute expiry), removes it and takes an exclusive lock;
+2. checks that the target `X.Y.Z` is strictly newer than the running helper
+   binary, and that the protected installer copy is a root-owned regular file
+   not writable by group/others;
+3. writes `state.json` and runs the protected installer with
+   `--update --yes --no-build --version X.Y.Z`, a minimal `PATH`, no shell
+   interpolation and no user-controlled URLs/paths/arguments.
+
+The installer performs the same checks as any CLI upgrade: Ed25519 manifest
+signature over the embedded release key, SHA-256 archive/checksum checks, safe
+archive extraction, ELF architecture, binary `--version`, config validation
+with the candidate, staging in root-owned parent directories, a known-good
+backup snapshot (now including the updater installer copy, units and marker),
+atomic replacement, daemon reload, restart and health/readiness verification.
+On failure or interruption it restores the previous binary, config, units
+(including the updater units), man page and install state and restarts the
+service. The helper reports the sanitized outcome and the console records it.
+
+The service restart briefly interrupts capture and enforcement. If
+`general.mode = "enforce"` is configured, the confirmation dialog requires an
+extra acknowledgment; the restart restores the configured mode just like a
+manual upgrade. Keep the normal emergency disarm path available during
+maintenance.
+
+After a successful update the console shows **Reload console**. Reloading makes
+the browser use the new embedded frontend; the API and runtime already run the
+new version. The installer also preserves `/etc/axion/axion.toml`, the token
+copy and runtime state.
+
+### Manual and non-systemd installs
+
+- If the updater helper is not installed (manual binary, `--no-systemd` or a
+  host without systemd), the Updates page still checks releases but disables
+  **Install** and shows:
+  ```bash
+  sudo bash ./install.sh --update --version X.Y.Z
+  ```
+- Run `sudo bash ./install.sh --repair` to install or restore the helper units
+  and protected installer copy on a systemd host.
+- `--no-enable` still starts `axion-updater.path` for the current boot, but does
+  not enable it at boot; enable it with
+  `sudo systemctl enable --now axion-updater.path`.
+- `--uninstall` stops/disables `axion-updater.path`, removes the updater units,
+  protected installer copy and `/var/lib/axion-updater`; `--purge` includes the
+  updater state in its backup/purge list. `--status` and `--diagnostics` report
+  updater support files.
+- Manual rollback remains `sudo bash ./install.sh --rollback` (restores the
+  latest known-good snapshot, including updater support files, and restarts the
+  path unit when present).
+- Updating from the WebUI requires `curl`, `tar`, `sha256sum`, `openssl`,
+  `install`, `awk`, `sed` and `mktemp` on the host, as with the CLI installer.
+
+### Threat model and troubleshooting
+
+- The management token/session is the operator credential: anyone who can
+  authenticate to the management API can request a signed newer release and a
+  restart. Keep the API loopback-only/SSH-forwarded as documented.
+- The daemon cannot substitute a binary, URL, path or command. A compromised
+  `axion` account can at most queue a signed newer release (or a stale/duplicate
+  request that is rejected) and cause a restart. Root-owned helper files and the
+  release signature remain the update authority.
+- The helper is root because the installer replaces root-owned files and
+  restarts systemd units; its systemd unit enables `NoNewPrivileges`,
+  `ProtectHome`, `PrivateTmp`, `ProtectKernelTunables` and
+  `ProtectKernelModules`, with a 1200-second timeout. The installer child needs
+  normal root filesystem access to install files.
+- If the console shows "The updater helper has not picked up this request yet",
+  check `systemctl status axion-updater.path` and
+  `journalctl -u axion-updater -n 100 --no-pager`. Queued requests expire after
+  10 minutes.
+- If an update fails, the page reports whether the previous installation was
+  restored. `journalctl -u axion-updater` has the installer output;
+  `sudo bash ./install.sh --status` shows the current installation state.
+- Update checks contact `api.github.com`; releases/downloads contact
+  `github.com` and its asset hosts (for example `objects.githubusercontent.com`).
+
+## Upgrading to Axion 2.3
+
+Axion 2.3 keeps the one-file `install.sh` user-facing installer introduced in
+2.0 and adds the in-console updater, protocol-neutral encrypted proxy analysis
+and transport-scoped endpoint policies. Download one file and run it; no Git
+clone, Rust toolchain, Node.js, TOML editing or interface name is required.
 
 ```bash
 curl -fsSL -o install.sh \
-  https://github.com/braydos-h/Axion/releases/download/v2.1.0/install.sh
+  https://github.com/braydos-h/Axion/releases/download/v2.3.0/install.sh
 sudo bash ./install.sh
 ```
+
+> **Unsigned release note.** The repository `AXION_RELEASE_SIGNING_KEY` secret
+> is not configured at the time of v2.3.0, so the v2.3.0 release publishes
+> `install.sh`, both archives and `SHA256SUMS` without
+> `manifest.json`/`manifest.json.sig`. `install.sh` remote and archive
+> verification requires the signed manifest assets and will refuse until
+> signing is configured. For unsigned installation, download the archive,
+> verify it against `SHA256SUMS`, extract it, then run
+> `sudo ./install.sh --offline --binary ./axion` (or build from source).
 
 Before running the downloaded script, verify it against the release
 `SHA256SUMS` (`sha256sum --check --ignore-missing SHA256SUMS`, where
@@ -41,7 +204,7 @@ sudo bash ./install.sh --offline --binary ./axion
 
 # Offline release archive with signed manifest (release key or test key):
 sudo bash ./install.sh --offline \
-  --archive ./axion-v2.1.0-linux-x86_64.tar.gz \
+  --archive ./axion-v2.3.0-linux-x86_64.tar.gz \
   --manifest ./manifest.json --release-key ./release-key.pub
 ```
 
@@ -199,7 +362,7 @@ unit, failed service) choose repair.
 | `--offline` | Never network; use `--binary`/`--archive`/sibling prebuilt artifact |
 | `--binary FILE` | Explicit local binary; ELF/arch/`--version`/SHA-256 checked, hash logged |
 | `--archive FILE`, `--manifest FILE`, `--release-key FILE` | Local signed archive verification with key override |
-| `--version [VERSION]` | No arg: print installer info, no install. With arg: pin target release (default 2.1.0; `AXION_VERSION` env also works) |
+| `--version [VERSION]` | No arg: print installer info, no install. With arg: pin target release (default 2.3.0; `AXION_VERSION` env also works) |
 | `--yes`, `--non-interactive`, `--dry-run` | Noninteractive consent (Quick Monitor defaults), no prompts, plan only |
 | `--destdir DIR`, `--prefix DIR` | Unprivileged staging root and custom install prefix |
 | `--config FILE`, `--force-config` | Supplied config; replace existing config (with backup) |

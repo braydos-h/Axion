@@ -476,6 +476,76 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
 }
 
 #[test]
+fn opaque_encrypted_streams_are_neutral_port_independent_and_not_auto_blocked() {
+    for file in [
+        "opaque_tcp_nonstandard.pcap",
+        "opaque_tcp_segmented.pcap",
+        "opaque_udp.pcap",
+    ] {
+        let (report, text) = run_inspect(file);
+        let findings = snapshot_findings(&report);
+        let opaque = findings
+            .iter()
+            .find(|f| f["protocol"] == "opaque-encrypted-stream")
+            .unwrap_or_else(|| {
+                panic!("{file}: missing opaque-encrypted-stream finding; got {findings:?}")
+            });
+        assert_eq!(opaque["category"], "obfuscation", "{file}");
+        assert_eq!(opaque["evidence_strength"], "weak_heuristic", "{file}");
+        assert_eq!(opaque["auto_action_eligible"], false, "{file}");
+        assert!(
+            opaque["confidence"].as_f64().unwrap_or(1.0) <= 0.22,
+            "{file}: opaque confidence must stay bounded"
+        );
+        let reasons = opaque["reason_codes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            reasons.iter().any(|r| r == "opaque_port_independent"),
+            "{file}: missing port-independent reason"
+        );
+        assert!(
+            findings.iter().all(|f| f["protocol"] != "vmess-suspected"),
+            "{file}: opaque streams must not be attributed to VMess"
+        );
+        assert!(
+            findings
+                .iter()
+                .all(|f| f["protocol"] != "shadowsocks-suspected"),
+            "{file}: no unjustified Shadowsocks-specific finding"
+        );
+        let snapshots = flow_snapshots(&report);
+        assert!(
+            snapshots
+                .iter()
+                .all(|s| !matches!(s["action"].as_str().unwrap_or("allow"), "drop" | "reject")),
+            "{file}: opaque suspicion must never auto-block"
+        );
+        if file == "opaque_tcp_segmented.pcap" {
+            assert!(text.contains("opaque_tcp_reassembled_prefix"));
+        }
+        if file == "opaque_udp.pcap" {
+            assert!(text.contains("opaque_udp_datagram_prefix"));
+        }
+    }
+    // Short/low-entropy control must not emit the opaque finding.
+    let (_, text) = run_inspect("opaque_low_entropy.pcap");
+    assert!(!text.contains("opaque-encrypted-stream"));
+}
+
+#[test]
+fn segmented_plaintext_vless_remains_deterministic() {
+    let (report, _) = run_inspect("proxy_vless_split.pcap");
+    let findings = snapshot_findings(&report);
+    let vless = findings
+        .iter()
+        .find(|f| f["protocol"] == "xray-vless")
+        .expect("xray-vless finding after reassembly");
+    assert_eq!(vless["auto_action_eligible"], true);
+}
+
+#[test]
 fn replay_is_deterministic_and_finalizes_every_flow() {
     let (report_a, _) = run_inspect("proxy_socks5_split.pcap");
     let (report_b, _) = run_inspect("proxy_socks5_split.pcap");

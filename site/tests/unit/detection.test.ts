@@ -132,7 +132,7 @@ describe('detection matrix data', () => {
 
     const never = filterDetectionRows(detectionRows, { query: 'never auto-block', group: 'all' });
     expect(never.map((row) => row.id)).toEqual(
-      expect.arrayContaining(['vmess-suspected', 'reality-suspected', 'xtls-suspected'])
+      expect.arrayContaining(['opaque-encrypted-stream', 'reality-suspected', 'xtls-suspected'])
     );
 
     expect(filterDetectionRows(detectionRows, { query: 'no-such-signal-xyz', group: 'all' })).toEqual([]);

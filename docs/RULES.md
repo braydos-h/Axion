@@ -109,8 +109,9 @@ id = "lab-dedicated-endpoint"   # required, unique, 1-64 [A-Za-z0-9._-]
 description = "Reviewed dedicated endpoint"
 enabled = true
 action = "drop"                 # drop | reject (reject maps to DROP in NFQUEUE)
-dst_cidrs = ["198.51.100.40/32"] # at least one destination CIDR
+dst_cidrs = ["198.51.100.40/32"] # at least one destination CIDR (IPv4/IPv6)
 dst_ports = [443]               # empty = all destination ports
+transports = ["tcp", "udp"]     # optional: tcp | udp; empty/omitted = any transport
 src_cidrs = ["192.0.2.0/24"]    # empty = any client
 source = "operator"             # provenance (non-empty, <=128 chars)
 owner = "network-team"          # provenance (non-empty, <=128 chars)
@@ -289,9 +290,20 @@ eligibility. Protocol IDs currently include:
 ```text
 tls, tls-in-connect, http1, http-connect, http-forward, http2, websocket,
 websocket-transport, grpc, grpc-transport, dns, quic, socks4, socks5,
-socks5-udp, xray-vless, trojan-plaintext, vmess-suspected, reality-suspected,
+socks5-udp, xray-vless, trojan-plaintext, opaque-encrypted-stream,
+vmess-suspected (deprecated legacy alias), reality-suspected,
 xtls-suspected, wireguard, openvpn, ikev2, ssh, dtls, esp
 ```
+
+`opaque-encrypted-stream` is the protocol-neutral weak observation for
+high-entropy encrypted TCP/UDP streams (VMess, Shadowsocks AEAD/2022,
+encrypted VLESS/Trojan or benign encrypted data). It is capped at confidence
+0.22, is never auto-action eligible and uses no port score. Rules that still
+reference `vmess-suspected` are compiled as `opaque-encrypted-stream`
+selectors for backwards compatibility; new deployments should use
+`opaque-encrypted-stream`. No `shadowsocks-suspected` finding is emitted
+because real-traffic evaluation showed no reliable differentiation from other
+encrypted traffic.
 
 Categories: `proxy`, `proxy_transport`, `obfuscation`, `encrypted`, `http`,
 `dns`. Only complete, deterministic direct-proxy findings in `proxy` with
@@ -334,11 +346,25 @@ GREASE-bearing ClientHellos before applying the rules.
 `[[endpoint_policies]]` is an explicit, time-bound operator deny for enrolled
 destinations and is deliberately separate from protocol observation:
 
-- At least one `dst_cidrs` entry is required; `src_cidrs`/`dst_ports` empty
-  means any source/port. `src_cidrs` must match the flow's source client.
+- At least one `dst_cidrs` entry is required (IPv4/IPv6 address or CIDR;
+  bare addresses are treated as `/32`/`/128`);
+  `src_cidrs`/`dst_ports`/`transports` empty means any source/port/transport.
+  `src_cidrs` must match the flow's source client. `transports` accepts `tcp`
+  and/or `udp` (case-insensitive); this field is optional and backwards
+  compatible with older configs.
 - Only `drop` and `reject` are allowed (`reject` is enforced as DROP by
   NFQUEUE). `enabled = false` or `now_ms > expires_ms` makes the policy inert;
   Decision Trace still records the skipped step.
+- Per-policy counters are exposed by `GET /api/v1/endpoint-policies`:
+  `hits` (matched packets), `matched_flows` (flow instances whose decision
+  transitioned to the policy), `blocked_flows` (actual enforced drops in
+  enforce mode) and `would_block_flows` (monitor/dry-run simulated drops).
+  Endpoint policy enforcement is never counted as DPI protocol detection.
+- Provenance (`source`, `owner`, `scope`, `description`, `reason`,
+  `created_ms`, `expires_ms`) is stored with the config and mirrored in
+  Decision Trace and the audit trail (`endpoint_policy.enroll`,
+  `endpoint_policy.update`, `endpoint_policy.rollback`). CRUD applies
+  immediately with validated atomic config replacement, backups and rollback.
 - Endpoint policies create **no** protocol findings and earn no
   protocol-detection credit. They appear in Decision Trace as `endpoint:<id>`
   with source `endpoint_policy`, the policy's scope/owner/source/reason and the
@@ -349,9 +375,11 @@ destinations and is deliberately separate from protocol observation:
   so an allowed client/destination is not denied by an endpoint policy. With
   `allow_overrides = false`, endpoint policies run before non-allowlist rules.
 - CRUD via console or `/api/v1/endpoint-policies` validates, compiles, backs up
-  the previous config, writes atomically and audits enrollment/removal
-  (`endpoint_policy.enroll`, `endpoint_policy.rollback`). Expiry is evaluated
-  using the engine clock, so offline replay uses capture timestamps.
+  the previous config, writes atomically and audits enrollment/update/removal.
+  Expiry is evaluated using the engine clock, so offline replay uses capture
+  timestamps. Policy Studio can preview an enrollment through
+  `POST /api/v1/rules/simulate` with candidate `endpoint_policies` before any
+  write; rollback removes the policy immediately or restores a config backup.
 
 ## Precedence
 
@@ -381,6 +409,87 @@ ALLOW and disappear after removal/expiry (audited).
 
 ## Examples
 
+Block known V2Ray/Xray and Shadowsocks endpoints (verified enrollment; TCP/UDP
+and IPv4/IPv6 supported; no protocol detection credit):
+
+```toml
+[[endpoint_policies]]
+id = "verified-xray-edge"
+description = "Reviewed V2Ray/Xray endpoint (not protocol detection)"
+enabled = true
+action = "drop"
+dst_cidrs = ["203.0.113.10/32", "2001:db8:100::10/128"]
+dst_ports = [443, 8443]
+transports = ["tcp"]
+src_cidrs = ["192.0.2.0/24"]      # optional client restriction
+source = "operator"
+owner = "network-team"
+scope = "egress-blocklist"
+expires_ms = 1798502400000        # optional absolute Unix ms; expired = inert
+reason = "Verified dedicated proxy endpoint"
+
+[[endpoint_policies]]
+id = "verified-shadowsocks-edge"
+description = "Reviewed Shadowsocks endpoint (TCP+UDP)"
+enabled = true
+action = "drop"
+dst_cidrs = ["198.51.100.40/32"]
+dst_ports = [8388, 443]
+transports = ["tcp", "udp"]
+reason = "Verified Shadowsocks endpoint"
+```
+
+Monitor suspected opaque encrypted streams before considering a scoped deny
+rule (weak evidence; never auto-blocks; keep experimental selectors distinct
+from deterministic protocol detection):
+
+```toml
+[[rules]]
+name = "monitor-opaque-encrypted-streams"
+priority = 20
+action = "monitor"
+log = true
+
+[rules.match]
+protocols = ["opaque-encrypted-stream"]
+min_confidence = 0.15
+min_bytes = 512
+```
+
+After reviewing simulation collateral and false-positive feedback, an operator
+who accepts the risk may change the action to `drop` for scoped destinations,
+ports, source CIDRs or a small threshold. Do not enable blanket blocking on
+opaque-stream suspicion by default. Existing rules using `protocols =
+["vmess-suspected"]` keep matching the same weak finding via the documented
+legacy alias, but no longer attribute traffic to VMess.
+
+Restricted outbound allowlist policy (denies unknown proxy endpoints too, at
+the cost of denying unlisted destinations): set `policy.default_action =
+"drop"` and add explicit ALLOW rules/CIDRs for approved destinations, or
+combine `policy.allowlist_cidrs` with scoped endpoint policies. Global
+allowlist CIDRs and ALLOW rules (when `allow_overrides = true`, the default)
+take precedence over endpoint policies, so an allowed partner or management
+destination is not denied by an endpoint policy. Preview and simulate first:
+this mode can block legitimate unlisted traffic and is never enabled by
+default.
+
+```toml
+[policy]
+default_action = "drop"           # explicit operator choice; high collateral risk
+allow_overrides = true
+allowlist_cidrs = ["10.0.0.0/8", "192.0.2.0/24"]
+
+[[rules]]
+name = "allow-approved-upstreams"
+priority = 500
+action = "allow"
+
+[rules.match]
+dst_cidrs = ["198.51.100.20/32"]
+ports = [443]
+transports = ["tcp"]
+```
+
 Allow a partner before any block rule:
 
 ```toml
@@ -393,7 +502,8 @@ action = "allow"
 sni = ["*.partner.example"]
 ```
 
-Block plaintext VLESS/Trojan on non-standard ports:
+Block plaintext VLESS/Trojan requests (deterministic complete headers only;
+encrypted variants require verified endpoint policies):
 
 ```toml
 [[rules]]

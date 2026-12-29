@@ -811,6 +811,10 @@ struct SimulateRequest {
     rules: Option<Vec<RuleConfig>>,
     #[serde(default)]
     policy: Option<PolicyConfig>,
+    /// Optional candidate endpoint policies (e.g. previewing a new enrollment
+    /// before writing it). When omitted the active endpoint policies are kept.
+    #[serde(default)]
+    endpoint_policies: Option<Vec<EndpointPolicyConfig>>,
     #[serde(default)]
     auto_block_confidence: Option<f32>,
     #[serde(default)]
@@ -849,7 +853,9 @@ fn simulate_flow(flow: &FlowSnapshot, active: &Rules, candidate: &Rules) -> Opti
             "client": flow.client,
             "server": flow.server,
             "protocol": flow.protocol,
+            "transport": flow.protocol,
             "protocols": flow.detected_protocols,
+            "findings": flow.findings,
             "sni": flow.sni,
             "tls_ja3": flow.tls_ja3,
             "tls_ja3s": flow.tls_ja3s,
@@ -884,6 +890,9 @@ async fn simulate(
         }
         if let Some(policy) = request.policy {
             candidate_config.policy = policy;
+        }
+        if let Some(endpoint_policies) = request.endpoint_policies {
+            candidate_config.endpoint_policies = endpoint_policies;
         }
         if let Some(value) = request.auto_block_confidence {
             candidate_config.general.auto_block_confidence = value;
@@ -967,6 +976,7 @@ async fn simulate(
             "lint": lint_rule_set(&candidate_config.rules, candidate_config.policy.allow_overrides),
             "candidate": {
                 "rule_count": candidate_config.rules.len(),
+                "endpoint_policy_count": candidate_config.endpoint_policies.len(),
                 "allow_overrides": candidate_config.policy.allow_overrides,
                 "default_action": candidate_config.policy.default_action,
                 "auto_block_confidence": candidate_config.general.auto_block_confidence,
@@ -994,6 +1004,8 @@ async fn catalog(State(state): State<ApiState>) -> Result<Json<Value>, ApiError>
         "directions": ["either", "client_to_server", "server_to_client"],
         "protocols": protocols,
         "protocol_registry": registry,
+        "legacy_aliases": crate::protocols::registry::legacy_aliases_json(),
+        "proxy_coverage": crate::protocols::coverage::catalog_json(),
         "categories": ["proxy", "proxy_transport", "obfuscation", "encrypted", "http", "dns"],
         "finding_fields": [
             "protocol", "family", "category", "observed_layer", "direction",
@@ -1004,8 +1016,24 @@ async fn catalog(State(state): State<ApiState>) -> Result<Json<Value>, ApiError>
         "match_semantics": {
             "finding_scoped": "When protocols or categories are set, one finding must satisfy the protocol selector, category selector and min/max confidence together.",
             "legacy": "Rules without protocol/category selectors compare min/max confidence to the flow-level maximum and never borrow a finding confidence for a protocol claim.",
-            "endpoint_policies": "Explicit operator-supplied endpoint deny with scope, source, owner and expiry; separate from protocol detection."
+            "endpoint_policies": "Explicit operator-supplied endpoint deny with scope, source, destination CIDRs/ports, optional TCP/UDP transport selector, owner, provenance and expiry; separate from protocol detection and earns no protocol-detection credit. Global allowlist and ALLOW rules (when allow_overrides is on) take precedence."
         },
+        "endpoint_policy_fields": [
+            {"key": "id", "type": "string"},
+            {"key": "description", "type": "string"},
+            {"key": "enabled", "type": "bool"},
+            {"key": "action", "type": "enum", "values": ["drop", "reject"]},
+            {"key": "dst_cidrs", "type": "cidr_list"},
+            {"key": "dst_ports", "type": "port_list"},
+            {"key": "transports", "type": "enum_list", "values": ["tcp", "udp"], "help": "Empty/omitted = any transport (backwards compatible)"},
+            {"key": "src_cidrs", "type": "cidr_list"},
+            {"key": "source", "type": "string"},
+            {"key": "owner", "type": "string"},
+            {"key": "scope", "type": "string"},
+            {"key": "created_ms", "type": "u64"},
+            {"key": "expires_ms", "type": "u64_nullable"},
+            {"key": "reason", "type": "string"}
+        ],
         "match_fields": [
             {"key": "src_cidrs", "type": "cidr_list"},
             {"key": "dst_cidrs", "type": "cidr_list"},
@@ -1056,8 +1084,18 @@ fn set_endpoint_policies_in_doc(
 
 async fn list_endpoint_policies(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
+    let snapshot = runtime.engine.rules().snapshot();
     let config = runtime.engine.config();
+    let stats: BTreeMap<String, crate::rules::EndpointPolicyStatView> = snapshot
+        .rules
+        .endpoint_policy_stats()
+        .into_iter()
+        .map(|stat| (stat.id.clone(), stat))
+        .collect();
     let now = crate::flow::unix_ms();
+    let enforcement_active = runtime.engine.enforcement_active();
+    let mode = runtime.engine.mode().to_string();
+    let dry_run = runtime.engine.dry_run();
     let policies: Vec<Value> = config
         .endpoint_policies
         .iter()
@@ -1072,13 +1110,23 @@ async fn list_endpoint_policies(State(state): State<ApiState>) -> Result<Json<Va
             };
             let mut value = serde_json::to_value(policy).unwrap_or_else(|_| json!({}));
             value["state"] = json!(status);
+            let stat = stats.get(&policy.id);
+            value["hits"] = json!(stat.map(|s| s.hits).unwrap_or(0));
+            value["matched_flows"] = json!(stat.map(|s| s.matched_flows).unwrap_or(0));
+            value["blocked_flows"] = json!(stat.map(|s| s.blocked_flows).unwrap_or(0));
+            value["would_block_flows"] = json!(stat.map(|s| s.would_block_flows).unwrap_or(0));
+            value["last_hit_ms"] = json!(stat.and_then(|s| s.last_hit_ms));
+            value["enforcement_active"] = json!(enforcement_active);
             value
         })
         .collect();
     Ok(Json(json!({
         "policies": policies,
         "now_ms": now,
-        "semantics": "Operator-supplied endpoint deny. This earns no protocol-detection credit; scope/source/owner/expiry/rollback are recorded in the audit trail.",
+        "mode": mode,
+        "dry_run": dry_run,
+        "enforcement_active": enforcement_active,
+        "semantics": "Operator-supplied endpoint deny (TCP/UDP, IPv4/IPv6, optional source/port/transport scope, expiry and rollback). This earns no protocol-detection credit; blocked_flows counts actual enforced drops while would_block_flows counts monitor/dry-run outcomes. scope/source/owner/expiry/rollback are recorded in the audit trail.",
     })))
 }
 
@@ -1124,7 +1172,7 @@ async fn create_endpoint_policy(
             .map(|policy| policy.id.clone())
             .unwrap_or_default(),
         format!(
-            "enrolled endpoint deny scope={} owner={} source={} expires_ms={:?}",
+            "enrolled endpoint deny scope={} owner={} source={} transports={} dst_ports={} expires_ms={:?}",
             config
                 .endpoint_policies
                 .last()
@@ -1140,6 +1188,25 @@ async fn create_endpoint_policy(
                 .last()
                 .map(|p| p.source.as_str())
                 .unwrap_or(""),
+            config
+                .endpoint_policies
+                .last()
+                .map(|p| if p.transports.is_empty() {
+                    "any".to_string()
+                } else {
+                    p.transports.join(",")
+                })
+                .unwrap_or_default(),
+            config
+                .endpoint_policies
+                .last()
+                .map(|p| p
+                    .dst_ports
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","))
+                .unwrap_or_default(),
             config.endpoint_policies.last().and_then(|p| p.expires_ms)
         ),
         "ok",
@@ -1189,6 +1256,30 @@ async fn update_endpoint_policy(
             auth.remote.clone(),
         )
         .map_err(map_apply_error)?;
+    runtime.audit.record(
+        &auth.actor,
+        "endpoint_policy.update",
+        &id,
+        format!(
+            "updated endpoint deny enabled={} action={} transports={} dst_ports={} expires_ms={:?}",
+            config.endpoint_policies[index].enabled,
+            config.endpoint_policies[index].action,
+            if config.endpoint_policies[index].transports.is_empty() {
+                "any".to_string()
+            } else {
+                config.endpoint_policies[index].transports.join(",")
+            },
+            config.endpoint_policies[index]
+                .dst_ports
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            config.endpoint_policies[index].expires_ms
+        ),
+        "ok",
+        auth.remote.clone(),
+    );
     Ok(Json(json!({
         "message": "endpoint policy updated",
         "outcome": outcome,

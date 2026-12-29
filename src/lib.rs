@@ -26,5 +26,6 @@ pub mod rules;
 pub mod runtime;
 pub mod samples;
 pub mod telemetry;
+pub mod updates;
 pub mod util;
 pub mod wireguard;

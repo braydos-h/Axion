@@ -59,8 +59,9 @@ const GUIDE_DEFS = [
   { file: 'COMPATIBILITY.md', slug: 'compatibility', group: 'integrate', navLabel: 'Parser compatibility', order: 13 },
   { file: 'DEVELOPMENT.md', slug: 'development', group: 'integrate', navLabel: 'Development', order: 14 },
   { file: 'RELEASING.md', slug: 'releasing', group: 'integrate', navLabel: 'Releasing', order: 15 },
-  { file: 'RELEASE_NOTES_v2.0.0.md', slug: 'release-notes-v2-0-0', group: 'release', navLabel: 'Release notes v2.0.0', order: 16 },
-  { file: 'RELEASE_NOTES_v1.2.0.md', slug: 'release-notes-v1-2-0', group: 'release', navLabel: 'Release notes v1.2.0', order: 17 }
+  { file: 'RELEASE_NOTES_v2.3.0.md', slug: 'release-notes-v2-3-0', group: 'release', navLabel: 'Release notes v2.3.0', order: 16 },
+  { file: 'RELEASE_NOTES_v2.0.0.md', slug: 'release-notes-v2-0-0', group: 'release', navLabel: 'Release notes v2.0.0', order: 17 },
+  { file: 'RELEASE_NOTES_v1.2.0.md', slug: 'release-notes-v1-2-0', group: 'release', navLabel: 'Release notes v1.2.0', order: 18 }
 ];
 
 // Internal progress/checkpoint notes are not part of the public documentation.
@@ -71,7 +72,7 @@ const GUIDE_GROUPS = [
   { id: 'understand', label: 'Understand traffic', description: 'How packets become flows, findings and policy decisions.' },
   { id: 'operate', label: 'Operate', description: 'Capabilities, deployment, security, upgrades and optional integrations.' },
   { id: 'integrate', label: 'Integrate and contribute', description: 'HTTP API, testing, the development workflow and releases.' },
-  { id: 'release', label: 'Release notes', description: 'Prepared notes for the current development release.' },
+  { id: 'release', label: 'Release notes', description: 'Release notes and prepared notes for current and previous versions.' },
   { id: 'additional', label: 'Additional guides', description: 'Other guides discovered in the repository docs directory.' }
 ];
 

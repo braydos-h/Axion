@@ -70,6 +70,7 @@ pub struct Config {
     pub policy: PolicyConfig,
     pub wireguard: WireGuardConfig,
     pub integrations: IntegrationsConfig,
+    pub updates: UpdatesConfig,
     pub rules: Vec<RuleConfig>,
     /// Explicit, time-bound endpoint enrollment/deny policies. Kept separate
     /// from protocol detection: denying a verified endpoint earns no
@@ -89,6 +90,11 @@ pub struct EndpointPolicyConfig {
     pub dst_cidrs: Vec<String>,
     /// Empty means every destination port on the enrolled endpoint.
     pub dst_ports: Vec<u16>,
+    /// Optional transport scope (`tcp`, `udp`); empty means any transport.
+    /// Added backwards-compatibly in 2.1; older configs without this key
+    /// continue to mean any transport.
+    #[serde(default)]
+    pub transports: Vec<String>,
     /// Optional source scope; empty means any client.
     pub src_cidrs: Vec<String>,
     /// Enrollment provenance (who/what created this policy).
@@ -110,6 +116,7 @@ impl Default for EndpointPolicyConfig {
             action: Action::Drop,
             dst_cidrs: Vec::new(),
             dst_ports: Vec::new(),
+            transports: Vec::new(),
             src_cidrs: Vec::new(),
             source: "operator".to_string(),
             owner: "operator".to_string(),
@@ -427,6 +434,26 @@ impl Default for PiHoleConfig {
             request_timeout_seconds: 5,
             max_cached_queries: 10_000,
             password: None,
+        }
+    }
+}
+
+/// Opt-in release checking. Periodic checks are disabled by default so Axion
+/// keeps its no-outbound-calls posture; an operator can always run a one-off
+/// check from the console. Applying an update is always a separate, explicit
+/// action and is never automatic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdatesConfig {
+    pub auto_check: bool,
+    pub check_interval_hours: u64,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self {
+            auto_check: false,
+            check_interval_hours: 24,
         }
     }
 }
@@ -864,6 +891,13 @@ impl Config {
                 "must be in [1024, 16777216]",
             );
         }
+        if !(1..=720).contains(&self.updates.check_interval_hours) {
+            push(
+                &mut issues,
+                "updates.check_interval_hours",
+                "must be in [1, 720]",
+            );
+        }
         if self.telemetry.sample_interval_ms < 100 || self.telemetry.sample_interval_ms > 60_000 {
             push(
                 &mut issues,
@@ -1070,13 +1104,22 @@ impl Config {
                     "at least one destination CIDR is required",
                 );
             }
-            for cidr in policy.dst_cidrs.iter().chain(policy.src_cidrs.iter()) {
-                if let Err(err) = cidr.parse::<ipnet::IpNet>() {
-                    push(
-                        &mut issues,
-                        format!("{base}.dst_cidrs"),
-                        format!("invalid CIDR {cidr:?}: {err}"),
-                    );
+            for (field, values) in [
+                ("dst_cidrs", &policy.dst_cidrs),
+                ("src_cidrs", &policy.src_cidrs),
+            ] {
+                for cidr in values {
+                    if cidr.parse::<ipnet::IpNet>().is_err()
+                        && cidr.parse::<std::net::IpAddr>().is_err()
+                    {
+                        push(
+                            &mut issues,
+                            format!("{base}.{field}"),
+                            format!(
+                                "invalid address/CIDR {cidr:?}: expected an IPv4/IPv6 address or CIDR"
+                            ),
+                        );
+                    }
                 }
             }
             for field in ["source", "owner", "scope"] {
@@ -1106,6 +1149,18 @@ impl Config {
                     format!("{base}.dst_ports"),
                     "ports must be in [1, 65535]",
                 );
+            }
+            for transport in &policy.transports {
+                let normalized = transport.trim().to_ascii_lowercase();
+                if !matches!(normalized.as_str(), "tcp" | "udp") {
+                    push(
+                        &mut issues,
+                        format!("{base}.transports"),
+                        format!(
+                            "unsupported endpoint-policy transport {transport:?}; expected tcp or udp"
+                        ),
+                    );
+                }
             }
         }
         let mut names = std::collections::HashSet::new();
@@ -1378,5 +1433,65 @@ mod tests {
     fn reject_unknown_fields() {
         let result: Result<Config, _> = toml::from_str("[general]\nnot_a_real_key = 1\n");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn endpoint_policy_transports_are_backwards_compatible_and_validated() {
+        let legacy = r#"
+            [[endpoint_policies]]
+            id = "legacy-endpoint"
+            dst_cidrs = ["198.51.100.40/32"]
+            dst_ports = [443]
+        "#;
+        let cfg = Config::validate_toml(legacy).expect("legacy config without transports parses");
+        assert!(cfg.endpoint_policies[0].transports.is_empty());
+
+        let scoped = r#"
+            [[endpoint_policies]]
+            id = "udp-endpoint"
+            dst_cidrs = ["2001:db8::1"]
+            src_cidrs = ["192.0.2.10"]
+            dst_ports = [8388]
+            transports = ["udp"]
+        "#;
+        let cfg = Config::validate_toml(scoped).expect("scoped transport/address config parses");
+        assert_eq!(cfg.endpoint_policies[0].transports, vec!["udp"]);
+
+        for bad in [
+            r#"[[endpoint_policies]]
+id = "bad"
+dst_cidrs = ["198.51.100.40/32"]
+transports = ["icmp"]"#,
+            r#"[[endpoint_policies]]
+id = "bad"
+dst_cidrs = ["198.51.100.40/32"]
+transports = [""]"#,
+        ] {
+            let err = Config::validate_toml(bad).unwrap_err();
+            assert!(err.iter().any(|issue| issue.field.ends_with(".transports")));
+        }
+    }
+
+    #[test]
+    fn updates_config_defaults_off_and_validates_interval() {
+        let default = Config::from_toml("").unwrap();
+        assert!(!default.updates.auto_check);
+        assert_eq!(default.updates.check_interval_hours, 24);
+
+        let configured =
+            Config::from_toml("[updates]\nauto_check = true\ncheck_interval_hours = 72\n").unwrap();
+        assert!(configured.updates.auto_check);
+        assert_eq!(configured.updates.check_interval_hours, 72);
+
+        for bad in [
+            "[updates]\ncheck_interval_hours = 0\n",
+            "[updates]\ncheck_interval_hours = 721\n",
+        ] {
+            let err = Config::validate_toml(bad).unwrap_err();
+            assert!(err
+                .iter()
+                .any(|issue| issue.field == "updates.check_interval_hours"));
+        }
+        assert!(Config::validate_toml("[updates]\nunknown = true\n").is_err());
     }
 }

@@ -548,7 +548,13 @@ pub(crate) fn rule_context_from_flow_direction<'a>(
             .copied()
             .unwrap_or(0.0),
         findings: &flow.findings,
-        now_ms: crate::flow::unix_ms(),
+        // Use the flow's observed clock (capture timestamp during replay)
+        // rather than wall time so expiry/simulation are deterministic.
+        now_ms: if flow.last_seen_ms > 0 {
+            flow.last_seen_ms
+        } else {
+            crate::flow::unix_ms()
+        },
     })
 }
 

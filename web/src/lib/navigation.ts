@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   Network,
   Plug,
+  RefreshCw,
   Server,
   Siren,
   SlidersHorizontal,
@@ -54,6 +55,7 @@ export const navGroups: NavGroup[] = [
     items: [
       { id: 'alerts', label: 'Alerts', description: 'Inbox, rules and webhook delivery', icon: BellRing },
       { id: 'system', label: 'System', description: 'Health, logs, audit, backups and configuration', icon: Server },
+      { id: 'updates', label: 'Updates', description: 'Check for releases and install signed updates', icon: RefreshCw },
     ],
   },
   {
@@ -76,6 +78,7 @@ export const pageMeta: Record<string, { title: string; description: string }> = 
   pcap: { title: 'PCAP Lab', description: 'Replay a capture through an isolated monitor-only engine.' },
   alerts: { title: 'Alerts', description: 'In-app alerts and opt-in webhook delivery.' },
   system: { title: 'System', description: 'Logs, audit trail, configuration, backups and support diagnostics.' },
+  updates: { title: 'Updates', description: 'Check for signed Axion releases and install updates from the console.' },
   demos: { title: 'Demo Lab', description: 'Watch the real parser, DPI and rule engine process embedded captures.' },
   reference: { title: 'Reference', description: 'What Axion observes, what it cannot prove, and how to write rules.' },
 };

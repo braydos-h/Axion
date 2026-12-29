@@ -20,11 +20,11 @@ from GitHub. To keep a local copy of the installer, download it separately.
 
 ```bash
 curl -fsSL -o install.sh \
-  https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh
+  https://github.com/braydos-h/Axion/releases/download/v2.1.0/install.sh
 sudo bash ./install.sh
 ```
 
-`install.sh` alone resolves the pinned release `v2.0.0` and
+`install.sh` alone resolves the pinned release `v2.1.0` and
 `linux-x86_64`/`linux-aarch64`, downloads
 `axion-v<version>-linux-<arch>.tar.gz`, `manifest.json`, `manifest.json.sig`
 and `SHA256SUMS`, verifies the Ed25519 signature of the manifest over the
@@ -52,7 +52,7 @@ sudo bash ./install.sh --offline --binary ./axion
 
 # Local release archive with signed manifest (test key or release key):
 sudo bash ./install.sh --offline \
-  --archive ./axion-v2.0.0-linux-x86_64.tar.gz \
+  --archive ./axion-v2.1.0-linux-x86_64.tar.gz \
   --manifest ./manifest.json --release-key ./release-key.pub
 ```
 
@@ -69,7 +69,7 @@ release archive in a disposable directory.
 `SHA256SUMS` covers both archives and `install.sh`:
 
 ```bash
-gh release download v2.0.0 --pattern 'install.sh' --pattern 'SHA256SUMS'
+gh release download v2.1.0 --pattern 'install.sh' --pattern 'SHA256SUMS'
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
@@ -87,7 +87,7 @@ openssl pkeyutl -verify -pubin -inkey packaging/release-key.pub -rawin \
 # or
 bash scripts/release-manifest.sh verify --manifest manifest.json \
   --signature manifest.json.sig --public-key packaging/release-key.pub \
-  --archive axion-v2.0.0-linux-x86_64.tar.gz --version 2.0.0
+  --archive axion-v2.1.0-linux-x86_64.tar.gz --version 2.1.0
 ```
 
 The installer refuses bad signatures, missing/incorrect version, architecture,
@@ -122,9 +122,9 @@ version bump requires rebuilding `src/api/web` only if source files changed;
 # Create + sign (AXION_RELEASE_SIGNING_KEY = path to Ed25519 private key PEM):
 AXION_RELEASE_SIGNING_KEY=/secure/axion-release-key.pem \
   bash scripts/release-manifest.sh create \
-  --version 2.0.0 --arch x86_64 \
-  --file dist/axion-v2.0.0-linux-x86_64.tar.gz \
-  --extra-file aarch64=dist/axion-v2.0.0-linux-aarch64.tar.gz \
+  --version 2.1.0 --arch x86_64 \
+  --file dist/axion-v2.1.0-linux-x86_64.tar.gz \
+  --extra-file aarch64=dist/axion-v2.1.0-linux-aarch64.tar.gz \
   --output dist/manifest.json \
   --git-commit "$(git rev-parse HEAD)"
 
@@ -132,7 +132,7 @@ AXION_RELEASE_SIGNING_KEY=/secure/axion-release-key.pem \
 bash scripts/release-manifest.sh verify \
   --manifest dist/manifest.json --signature dist/manifest.json.sig \
   --public-key packaging/release-key.pub \
-  --archive dist/axion-v2.0.0-linux-x86_64.tar.gz --arch x86_64 --version 2.0.0
+  --archive dist/axion-v2.1.0-linux-x86_64.tar.gz --arch x86_64 --version 2.1.0
 
 # Ephemeral test key pair OUTSIDE the repository:
 bash scripts/release-manifest.sh keygen --out-dir /tmp/axion-test-key
@@ -213,8 +213,8 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
 4. **Tag and push:**
 
    ```bash
-   git tag -a v2.0.0 -m "Axion v2.0.0"
-   git push origin v2.0.0
+   git tag -a v2.1.0 -m "Axion v2.1.0"
+   git push origin v2.1.0
    ```
 
 5. **Watch the Release workflow** (`.github/workflows/release.yml`):
@@ -244,14 +244,14 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
 6. **Post-release verification:**
 
    ```bash
-   gh release view v2.0.0
+   gh release view v2.1.0
    gh run list --workflow Release --limit 3
    mkdir -p /tmp/axion-release && cd /tmp/axion-release
-   gh release download v2.0.0
+   gh release download v2.1.0
    sha256sum --check SHA256SUMS
    bash scripts/release-manifest.sh verify --manifest manifest.json \
-     --public-key /path/to/release-key.pub --version 2.0.0
-   tar -xzf axion-v2.0.0-linux-x86_64.tar.gz
+     --public-key /path/to/release-key.pub --version 2.1.0
+   tar -xzf axion-v2.1.0-linux-x86_64.tar.gz
    ./axion --version
    ./axion config example >/dev/null
    ./axion inspect --pcap /path/to/fixture --json >/dev/null

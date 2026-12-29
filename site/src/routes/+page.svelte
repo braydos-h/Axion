@@ -84,7 +84,7 @@
   const faqs = [
     {
       q: 'Does Axion run on Linux only?',
-      a: 'Yes. The prepared Axion 2.0.0 one-file installer targets Linux x86_64 and aarch64 and defaults to Quick Monitor (passive capture, loopback console, generated token of at least 12 characters, blocking off), with root-only snapshots in /var/lib/axion-install-backups outside the service-writable state directory; the latest published v1.0.0 archives target the same platforms. Live capture uses AF_PACKET or libpcap, and inline enforcement uses NFQUEUE with nftables queue rules. Offline inspection, the local demo and the embedded console are ordinary userspace tools.'
+      a: 'Yes. The prepared Axion 2.1.0 one-file installer targets Linux x86_64 and aarch64 and defaults to Quick Monitor (passive capture, loopback console, generated token of at least 12 characters, blocking off), with root-only snapshots in /var/lib/axion-install-backups outside the service-writable state directory; the latest published v1.0.0 archives target the same platforms. Live capture uses AF_PACKET or libpcap, and inline enforcement uses NFQUEUE with nftables queue rules. Offline inspection, the local demo and the embedded console are ordinary userspace tools.'
     },
     {
       q: 'Do I need root to inspect traffic?',

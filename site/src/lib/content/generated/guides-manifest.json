@@ -1,9 +1,9 @@
 {
   "revision": {
-    "label": "Axion 2.0.0 source tree (main@44cad91 + local changes)",
-    "version": "2.0.0",
+    "label": "Axion 2.1.0 source tree (main@cc6f9ae + local changes)",
+    "version": "2.1.0",
     "ref": "main",
-    "commit": "44cad91",
+    "commit": "cc6f9ae",
     "dirty": true,
     "docsUrl": "https://github.com/braydos-h/Axion/tree/main/docs"
   },
@@ -159,7 +159,7 @@
         "Privilege model"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/SECURITY.md",
-      "wordCount": 3570
+      "wordCount": 3655
     },
     {
       "slug": "upgrading",
@@ -258,7 +258,7 @@
       "navLabel": "Parser compatibility",
       "group": "integrate",
       "order": 13,
-      "description": "Measured on 29 December 2026 using an Axion 2.0.0 development build based on 44cad91. These offline tests used TShark 4.4.19, Arkime 5.8.1, Zeek 7.0.8 and Suricata 7…",
+      "description": "Measured on 29 December 2026 using an Axion 2.1.0 development build from the current source tree based on 9cd50a5. These offline tests used TShark 4.4.19, Arkime 5.8…",
       "headingCount": 3,
       "topHeadings": [
         "Measured field comparisons",
@@ -266,7 +266,7 @@
         "Specification licensing"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/COMPATIBILITY.md",
-      "wordCount": 560
+      "wordCount": 565
     },
     {
       "slug": "development",

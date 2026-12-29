@@ -39,7 +39,7 @@ without root or systemd; real systemd/ELF/API readiness checks and auto-rollback
 are exercised on disposable Linux hosts/VPSs.
 
 Current candidate checks (candidate binary at `lab/artifacts/axion`, version
-2.0.0, run inside WSL/Linux because it is a Linux ELF binary) validate every
+2.1.0, run inside WSL/Linux because it is a Linux ELF binary) validate every
 example config without starting a daemon:
 
 ```bash
@@ -141,7 +141,7 @@ Ubuntu 24.04 with nftables and libpcap installed and
 | Console static/bundle | `tests/web-ui.cjs` | committed asset presence, no legacy dashboard files, console source/API route markers, CSP/no inline scripts/external assets |
 | Console unit/typecheck | `web/src/lib/*.test.ts`, `npm run check` | format/finding/readiness/setup/quality/feedback/VPS/config-change-risk helpers, lab summary schema import, rule reorder/expiry serialization, setup token/capability helpers, Svelte/TS diagnostics |
 | Console browser E2E | `scripts/console-e2e.sh`, `tests/console-e2e.mjs` | real daemon + Playwright Chromium: bootstrap setup wizard/API-only, token validation/sign-in error+recovery, command palette focus trap, route failure+Retry, flows/Decision Trace focus/Escape, policy preview/collateral/read-only, keyboard, light/dark WCAG AA contrast, mobile 390 px sidebar/drawer |
-| Public site | `site/tests/unit`, `site/tests/e2e`, `site/scripts/prepare-content.mjs` | guides generated from `docs/`, release normalization/verification commands, docs/links build checks, Playwright journeys, axe/layout/a11y, prepared v2.0.0 status honesty; tests never call GitHub |
+| Public site | `site/tests/unit`, `site/tests/e2e`, `site/scripts/prepare-content.mjs` | guides generated from `docs/`, release normalization/verification commands, docs/links build checks, Playwright journeys, axe/layout/a11y, prepared v2.1.0 status honesty; tests never call GitHub |
 | Privileged | `tests/live_capture.rs`, `tests/enforcement.rs` | real AF_PACKET/libpcap capture, NFQUEUE bind/unbind and actual allow/drop verdicts; strict `AXION_REQUIRE_PRIVILEGED_TESTS=1` fails rather than skips |
 | Developer lab | `lab/run.ps1`, `lab/run.py`, `lab/vps_lab.py`, `lab/scenarios.json` | two-VPS isolated netns sessions with real pinned gost/Xray/sing-box/Caddy/curl/Python, installer-generator REALITY+Vision, endpoint-policy/trusted-context separation, inline NFQUEUE dry-run/armed/same-port benign/disarm/nft rollback, cleanup verification, sanitized reports |
 

@@ -389,7 +389,7 @@ cache entries/payloads; `flow_reuses` counts atomic tuple-reuse resets.
 
 ```text
 event: status
-data: {"version":"2.0.0","mode":"monitor", ... }
+data: {"version":"2.1.0","mode":"monitor", ... }
 ```
 
 `curl -N http://127.0.0.1:8787/api/v1/stream` is useful for debugging. At most

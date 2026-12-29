@@ -79,9 +79,13 @@ impl TcpReassembler {
         }
 
         if relative > self.next_off {
-            if self.pending_bytes + payload.len() > self.max_bytes
-                || (!self.pending.contains_key(&relative)
-                    && self.pending.len() >= MAX_PENDING_SEGMENTS)
+            let previous = self.pending.get(&relative).map_or(0, Vec::len);
+            if previous >= payload.len() {
+                return false;
+            }
+            let available = self.max_bytes - self.data.len() - (self.pending_bytes - previous);
+            if payload.len() > available
+                || (previous == 0 && self.pending.len() >= MAX_PENDING_SEGMENTS)
             {
                 // Out-of-order metadata/bytes exceeded the bounded queue;
                 // mark the stream degraded rather than silently losing gaps.
@@ -90,18 +94,8 @@ impl TcpReassembler {
                 self.pending_bytes = 0;
                 return false;
             }
-            match self.pending.get(&relative) {
-                Some(existing) if existing.len() >= payload.len() => {}
-                Some(existing) => {
-                    self.pending_bytes -= existing.len();
-                    self.pending_bytes += payload.len();
-                    self.pending.insert(relative, payload.to_vec());
-                }
-                None => {
-                    self.pending_bytes += payload.len();
-                    self.pending.insert(relative, payload.to_vec());
-                }
-            }
+            self.pending_bytes = self.pending_bytes - previous + payload.len();
+            self.pending.insert(relative, payload.to_vec());
             return false;
         }
 
@@ -114,6 +108,8 @@ impl TcpReassembler {
         let room = self.max_bytes.saturating_sub(self.data.len());
         if room == 0 {
             self.truncated = true;
+            self.pending.clear();
+            self.pending_bytes = 0;
             return false;
         }
         let take = fresh.len().min(room);
@@ -126,6 +122,11 @@ impl TcpReassembler {
             return true;
         }
         self.drain_pending();
+        if self.pending_bytes > self.max_bytes - self.data.len() {
+            self.truncated = true;
+            self.pending.clear();
+            self.pending_bytes = 0;
+        }
         true
     }
 
@@ -246,6 +247,25 @@ mod tests {
         }
         assert!(r.is_truncated());
         assert!(r.pending_bytes() == 0);
+    }
+
+    #[test]
+    fn prefix_and_pending_share_one_budget() {
+        let mut r = TcpReassembler::new(8);
+        assert!(r.push(100, b"1234"));
+        assert!(!r.push(107, b"8"));
+        assert!(r.push(104, b"567"));
+        assert_eq!(r.data(), b"12345678");
+        assert!(!r.is_truncated());
+        assert_eq!(r.pending_bytes(), 0);
+
+        let mut r = TcpReassembler::new(8);
+        assert!(r.push(100, b"1234"));
+        assert!(!r.push(107, b"890"));
+        assert!(r.push(104, b"56"));
+        assert!(r.is_truncated());
+        assert_eq!(r.pending_bytes(), 0);
+        assert_eq!(r.data(), b"123456");
     }
 
     #[test]

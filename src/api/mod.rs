@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Query, State};
@@ -35,7 +36,7 @@ mod system;
 mod wireguard;
 use auth::{
     cookie_value, host_is_allowed, is_safe_method, origin_matches_host, session_cookie,
-    token_matches, SessionStore, SESSION_COOKIE, SESSION_TTL_MS,
+    token_matches, LoginResult, SessionStore, SESSION_COOKIE, SESSION_TTL_MS,
 };
 
 #[derive(rust_embed::RustEmbed)]
@@ -83,8 +84,12 @@ impl ApiToken {
         self.0.read().is_none()
     }
 
-    pub(crate) fn set(&self, token: Option<&str>) {
-        *self.0.write() = token.map(Arc::from);
+    pub(crate) fn set(&self, token: Option<&str>, auth: &SessionStore) {
+        let mut current = self.0.write();
+        if current.as_deref() != token {
+            *current = token.map(Arc::from);
+            auth.clear_sessions();
+        }
     }
 }
 
@@ -755,8 +760,10 @@ fn resolve_auth(
     headers: &HeaderMap,
     remote: Option<String>,
 ) -> Option<ResolvedAuth> {
-    if let (Some(expected), Some(provided)) = (state.token.get(), bearer_from_headers(headers)) {
-        if token_matches(&provided, &expected) {
+    let token = state.token.0.read();
+    let expected = token.as_deref()?;
+    if let Some(provided) = bearer_from_headers(headers) {
+        if token_matches(&provided, expected) {
             return Some(ResolvedAuth {
                 info: AuthInfo {
                     actor: "bearer".to_string(),
@@ -975,24 +982,16 @@ async fn session_login(
     State(state): State<ApiState>,
     request: Request<axum::body::Body>,
 ) -> Response {
-    let Some(expected) = state.token.get() else {
-        return error_response(
-            StatusCode::CONFLICT,
-            "management authentication is not configured; console is read-only",
-            "read_only",
-        );
-    };
+    if state.token.is_none() {
+        return login_not_configured();
+    }
     let remote = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0.ip().to_string());
     let key = remote.clone().unwrap_or_else(|| "local".to_string());
     if !state.auth.allow_login_attempt(&key) {
-        return error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too many failed login attempts; try again shortly",
-            "rate_limited",
-        );
+        return login_rate_limited();
     }
     let host = request
         .headers()
@@ -1016,14 +1015,26 @@ async fn session_login(
             "bad_host",
         );
     }
-    let body = match axum::body::to_bytes(request.into_body(), 16 * 1024).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
+    let body = match tokio::time::timeout(
+        Duration::from_secs(10),
+        axum::body::to_bytes(request.into_body(), 16 * 1024),
+    )
+    .await
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(_)) => {
             return error_response(
                 StatusCode::BAD_REQUEST,
                 "could not read login body",
                 "bad_request",
-            )
+            );
+        }
+        Err(_) => {
+            return error_response(
+                StatusCode::REQUEST_TIMEOUT,
+                "login request body took too long",
+                "login_timeout",
+            );
         }
     };
     let login: LoginRequest = match serde_json::from_slice(&body) {
@@ -1036,16 +1047,25 @@ async fn session_login(
             )
         }
     };
-    if !token_matches(&login.token, &expected) {
-        state.auth.record_login_failure(&key);
-        return error_response(
-            StatusCode::UNAUTHORIZED,
-            "management token rejected",
-            "unauthorized",
-        );
-    }
-    state.auth.clear_login_failures(&key);
-    let session = state.auth.create();
+    let session = {
+        // Use the current token after reading the body, and serialize session
+        // creation with token rotation and the associated session invalidation.
+        let token = state.token.0.read();
+        let Some(expected) = token.as_deref() else {
+            return login_not_configured();
+        };
+        match state.auth.authenticate_login(&key, &login.token, expected) {
+            LoginResult::Accepted => state.auth.create(),
+            LoginResult::Rejected => {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "management token rejected",
+                    "unauthorized",
+                );
+            }
+            LoginResult::RateLimited => return login_rate_limited(),
+        }
+    };
     let cookie = session_cookie(
         &session.id,
         state.auth_config.cookie_secure,
@@ -1063,6 +1083,22 @@ async fn session_login(
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
     response
+}
+
+fn login_rate_limited() -> Response {
+    error_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too many failed login attempts; try again shortly",
+        "rate_limited",
+    )
+}
+
+fn login_not_configured() -> Response {
+    error_response(
+        StatusCode::CONFLICT,
+        "management authentication is not configured; console is read-only",
+        "read_only",
+    )
 }
 
 async fn session_logout(State(state): State<ApiState>, headers: HeaderMap) -> Response {
@@ -1286,6 +1322,55 @@ mod tests {
             }),
         };
         (api_state, runtime, dir)
+    }
+
+    #[tokio::test]
+    async fn token_rotation_revokes_sessions_and_rechecks_in_progress_logins() {
+        use std::convert::Infallible;
+        use std::future::{poll_fn, Future};
+        use std::task::Poll;
+
+        let state = state(Some("previous-token"));
+        let session = state.auth.create();
+        let app = router(state.clone(), 4096);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!("{SESSION_COOKIE}={}", session.id)).unwrap(),
+        );
+        assert!(resolve_auth(&state, &headers, None).is_some());
+
+        let (send_body, receive_body) = tokio::sync::mpsc::channel(1);
+        let mut login = post_json("/api/v1/session", "");
+        *login.body_mut() =
+            Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receive_body));
+        let mut request = Box::pin(app.clone().oneshot(login));
+        poll_fn(|cx| {
+            assert!(request.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+
+        state.token.set(Some("replacement-token"), &state.auth);
+        assert!(resolve_auth(&state, &headers, None).is_none());
+        send_body
+            .send(Ok::<_, Infallible>(axum::body::Bytes::from_static(
+                br#"{"token":"previous-token"}"#,
+            )))
+            .await
+            .unwrap();
+        drop(send_body);
+        assert_eq!(request.await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+        let response = app
+            .oneshot(post_json(
+                "/api/v1/session",
+                r#"{"token":"replacement-token"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().contains_key(header::SET_COOKIE));
     }
 
     #[tokio::test]
@@ -1969,6 +2054,57 @@ mod tests {
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let json = body_json(response).await;
         assert_eq!(json["code"], "read_only");
+    }
+
+    #[tokio::test]
+    async fn config_validation_preserves_diagnostics_without_exposing_credentials() {
+        let mut config = Config::default();
+        let fixture_password = "fixture-pihole-credential";
+        config.integrations.pihole.password = Some(fixture_password.to_owned());
+        let (api_state, runtime, dir) = runtime_state(config, None, vec![]);
+        let app = router(api_state, 4096);
+
+        let valid = json!({"raw": r#"integrations = { pihole = { enabled = false, password = "__AXION_REDACTED__" } }"#});
+        let response = app
+            .clone()
+            .oneshot(post_json("/api/v1/config/validate", &valid.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["valid"], true);
+
+        let wrong_type = json!({"raw": r#"integrations = { pihole = { enabled = "false", password = "__AXION_REDACTED__" } }"#});
+        let response = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/config/validate",
+                &wrong_type.to_string(),
+            ))
+            .await
+            .unwrap();
+        let invalid = body_json(response).await;
+        assert_eq!(invalid["valid"], false);
+        assert_eq!(invalid["issues"][0]["field"], "toml");
+        assert!(invalid["issues"][0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid TOML configuration at line 1"));
+        assert!(!invalid.to_string().contains(fixture_password));
+
+        let invalid_range = json!({"raw": "[general]\nmax_flows = 1"});
+        let response = app
+            .oneshot(post_json(
+                "/api/v1/config/validate",
+                &invalid_range.to_string(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            body_json(response).await["issues"][0]["field"],
+            "general.max_flows"
+        );
+        runtime.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

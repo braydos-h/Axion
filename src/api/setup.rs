@@ -383,7 +383,7 @@ async fn setup_apply(
 
     let token_applied = token_change.is_some();
     if let Some(change) = &token_change {
-        state.token.set(change.as_deref());
+        state.token.set(change.as_deref(), &state.auth);
     }
     runtime.audit.record(
         actor,

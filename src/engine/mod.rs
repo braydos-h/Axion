@@ -353,9 +353,11 @@ impl Engine {
                     self.telemetry.metrics.record_fragment_drop();
                 }
                 if let Some(reassembled) = complete {
-                    if let ParseOutcome::Packet(packet) = packet::parse_reassembled(&reassembled) {
-                        return self.process_packet(&packet, wire_len, now);
-                    }
+                    return self.handle_outcome(
+                        packet::parse_reassembled(&reassembled),
+                        wire_len,
+                        now,
+                    );
                 }
                 (ProcessingResult::allow("fragment pending"), None)
             }
@@ -737,7 +739,7 @@ impl Engine {
 fn system_time_to_ms(time: SystemTime) -> Option<u64> {
     time.duration_since(UNIX_EPOCH)
         .ok()
-        .map(|duration| duration.as_millis() as u64)
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
 }
 
 fn mix_hash(mut hash: u64, value: &str) -> u64 {

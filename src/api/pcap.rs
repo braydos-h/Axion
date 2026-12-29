@@ -1,6 +1,9 @@
 //! PCAP Lab endpoints: bounded uploads, sample jobs, listing and lifecycle.
 
+use std::time::Duration;
+
 use axum::extract::{DefaultBodyLimit, Multipart, Path, State};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde_json::{json, Value};
@@ -13,6 +16,7 @@ use super::{ApiError, ApiState, AuthInfo};
 /// Hard cap for browser uploads. Larger captures should be analysed from the
 /// CLI (`axion inspect --pcap ...`).
 pub const MAX_PCAP_UPLOAD: usize = 64 * 1024 * 1024;
+const PCAP_UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 pub(crate) fn router() -> Router<ApiState> {
     let upload = Router::new()
@@ -35,100 +39,85 @@ async fn upload_job(
         .runtime
         .clone()
         .ok_or_else(|| ApiError::forbidden("PCAP Lab requires the full runtime"))?;
-    let path = runtime
+    let (upload, file) = runtime
         .pcap
-        .new_upload_path()
-        .map_err(ApiError::from_anyhow)?;
-    let mut file = tokio::fs::File::create(&path)
-        .await
-        .map_err(|err| ApiError::internal(format!("create upload file: {err}")))?;
-    let mut filename: Option<String> = None;
-    let mut written: usize = 0;
-    let mut failed: Option<ApiError> = None;
-    loop {
-        let mut field = match multipart.next_field().await {
-            Ok(Some(field)) => field,
-            Ok(None) => break,
-            Err(err) => {
-                failed = Some(ApiError::bad_request(format!(
-                    "invalid multipart upload: {err}"
-                )));
-                break;
-            }
-        };
-        let field_name = field.name().unwrap_or("").to_string();
-        if field_name != "file" && field.file_name().is_none() {
-            continue;
-        }
-        if filename.is_some() {
-            failed = Some(ApiError::bad_request(
-                "upload exactly one capture file per job",
-            ));
-            break;
-        }
-        filename = Some(field.file_name().unwrap_or("upload.pcap").to_string());
-        loop {
-            match field.chunk().await {
-                Ok(Some(chunk)) => {
-                    written = written.saturating_add(chunk.len());
-                    if written > MAX_PCAP_UPLOAD {
-                        failed = Some(ApiError::payload_too_large(format!(
-                            "capture exceeds the {} MiB upload limit",
-                            MAX_PCAP_UPLOAD / (1024 * 1024)
-                        )));
-                        break;
-                    }
-                    if let Err(err) = file.write_all(&chunk).await {
-                        failed = Some(ApiError::internal(format!("write upload: {err}")));
-                        break;
-                    }
-                }
-                Ok(None) => break,
-                Err(err) => {
-                    failed = Some(ApiError::bad_request(format!(
-                        "could not read uploaded capture: {err}"
-                    )));
-                    break;
-                }
-            }
-        }
-        if failed.is_some() {
-            break;
-        }
-    }
-    let _ = file.flush().await;
+        .begin_upload()
+        .map_err(|err| ApiError::bad_request(format!("{err:#}")))?;
+    let mut file = tokio::fs::File::from_std(file);
+    let (filename, written) =
+        tokio::time::timeout(PCAP_UPLOAD_TIMEOUT, read_upload(&mut multipart, &mut file))
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "capture upload took too long",
+                    "upload_timeout",
+                )
+            })??;
     drop(file);
-    if let Some(err) = failed {
-        let _ = tokio::fs::remove_file(&path).await;
-        return Err(err);
-    }
-    let Some(filename) = filename else {
-        let _ = tokio::fs::remove_file(&path).await;
-        return Err(ApiError::bad_request(
-            "multipart field 'file' with a pcap/pcapng upload is required",
-        ));
-    };
-    if written == 0 {
-        let _ = tokio::fs::remove_file(&path).await;
-        return Err(ApiError::bad_request("uploaded capture is empty"));
-    }
     let config = (*runtime.engine.config()).clone();
-    let summary = match runtime.pcap.submit(path.clone(), filename.clone(), config) {
-        Ok(summary) => summary,
-        Err(err) => {
-            let _ = tokio::fs::remove_file(&path).await;
-            return Err(ApiError::bad_request(format!("{err:#}")));
-        }
-    };
+    let summary = runtime
+        .pcap
+        .submit_upload(upload, filename, config)
+        .map_err(|err| ApiError::bad_request(format!("{err:#}")))?;
     runtime.audit.record(
         &auth.actor,
         "pcap.upload",
-        &filename,
+        &summary.name,
         format!("queued capture analysis ({} bytes)", written),
         "ok",
         auth.remote.clone(),
     );
     Ok(Json(summary))
+}
+
+async fn read_upload(
+    multipart: &mut Multipart,
+    file: &mut tokio::fs::File,
+) -> Result<(String, usize), ApiError> {
+    let mut filename = None;
+    let mut written: usize = 0;
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| ApiError::bad_request(format!("invalid multipart upload: {err}")))?
+    {
+        if field.name() != Some("file") && field.file_name().is_none() {
+            continue;
+        }
+        if filename.is_some() {
+            return Err(ApiError::bad_request(
+                "upload exactly one capture file per job",
+            ));
+        }
+        filename = Some(field.file_name().unwrap_or("upload.pcap").to_string());
+        while let Some(chunk) = field.chunk().await.map_err(|err| {
+            ApiError::bad_request(format!("could not read uploaded capture: {err}"))
+        })? {
+            written = written.saturating_add(chunk.len());
+            if written > MAX_PCAP_UPLOAD {
+                return Err(ApiError::payload_too_large(format!(
+                    "capture exceeds the {} MiB upload limit",
+                    MAX_PCAP_UPLOAD / (1024 * 1024)
+                )));
+            }
+            file.write_all(&chunk)
+                .await
+                .map_err(|err| ApiError::internal(format!("write upload: {err}")))?;
+        }
+    }
+    let Some(filename) = filename else {
+        return Err(ApiError::bad_request(
+            "multipart field 'file' with a pcap/pcapng upload is required",
+        ));
+    };
+    if written == 0 {
+        return Err(ApiError::bad_request("uploaded capture is empty"));
+    }
+    file.flush()
+        .await
+        .map_err(|err| ApiError::internal(format!("flush upload: {err}")))?;
+    Ok((filename, written))
 }
 
 async fn sample_job(

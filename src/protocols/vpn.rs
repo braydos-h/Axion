@@ -264,11 +264,10 @@ pub fn detect_ssh(data: &[u8], transport: Transport) -> Option<VpnObservation> {
     if data.len() < 5 || !data.starts_with(prefix) {
         return None;
     }
-    // Pre-banner optional lines are allowed by RFC 4253; only inspect a small prefix.
-    let line_end = data.iter().position(|b| *b == b'\n');
+    // Inspect a bounded prefix for the identification line.
+    let line_end = data.iter().take(256).position(|b| *b == b'\n');
     let line = match line_end {
-        Some(pos) if pos <= 255 => &data[..pos],
-        Some(_) => return None,
+        Some(pos) => &data[..pos],
         None if data.len() <= 255 => data,
         None => return None,
     };

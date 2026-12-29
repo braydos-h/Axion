@@ -8,7 +8,7 @@ use std::io;
 use std::os::fd::RawFd;
 use std::time::SystemTime;
 
-use super::{counter_delta, BufferPool, CaptureSourceStats, CapturedFrame, FrameSource};
+use super::{BufferPool, CaptureSourceStats, CapturedFrame, FrameSource};
 use crate::config::Config;
 use crate::packet::LinkType;
 
@@ -32,8 +32,6 @@ pub struct AfPacketSource {
     name: String,
     snaplen: usize,
     link_type: LinkType,
-    stats_last_packets: u64,
-    stats_last_drops: u64,
 }
 
 impl AfPacketSource {
@@ -55,14 +53,9 @@ impl AfPacketSource {
         }
         let ifindex = ifindex as i32;
 
+        // A zero protocol keeps capture inactive until bind selects the interface.
         // SAFETY: standard socket(2) call with constant arguments.
-        let fd = unsafe {
-            libc::socket(
-                libc::AF_PACKET,
-                libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-                ETH_P_ALL.to_be() as i32,
-            )
-        };
+        let fd = unsafe { libc::socket(libc::AF_PACKET, libc::SOCK_RAW | libc::SOCK_CLOEXEC, 0) };
         if fd < 0 {
             return Err(io::Error::new(
                 io::Error::last_os_error().kind(),
@@ -79,14 +72,32 @@ impl AfPacketSource {
             snaplen: config.capture.snaplen.clamp(64, 65_535),
             name: format!("af_packet:{}", config.capture.interface),
             link_type: interface_link_type(&config.capture.interface),
-            stats_last_packets: 0,
-            stats_last_drops: 0,
         };
         source.configure(config)?;
         Ok(source)
     }
 
     fn configure(&self, config: &Config) -> io::Result<()> {
+        if !config.capture.include_outgoing {
+            let one: i32 = 1;
+            // SAFETY: valid int option for AF_PACKET.
+            let rc = unsafe {
+                libc::setsockopt(
+                    self.fd,
+                    SOL_PACKET,
+                    PACKET_IGNORE_OUTGOING,
+                    &one as *const i32 as *const libc::c_void,
+                    std::mem::size_of::<i32>() as libc::socklen_t,
+                )
+            };
+            if rc < 0 {
+                return Err(io::Error::other(format!(
+                    "cannot enforce incoming-only AF_PACKET capture: {}",
+                    io::Error::last_os_error()
+                )));
+            }
+        }
+
         // Bind to the interface and the full EtherType range.
         // SAFETY: sockaddr_ll is a plain-old-data struct; zeroed and fully
         // initialised before use.
@@ -143,23 +154,6 @@ impl AfPacketSource {
             };
             if rc < 0 {
                 tracing::warn!(error = %io::Error::last_os_error(), "promiscuous mode unavailable");
-            }
-        }
-
-        if !config.capture.include_outgoing {
-            let one: i32 = 1;
-            // SAFETY: valid int option for AF_PACKET.
-            let rc = unsafe {
-                libc::setsockopt(
-                    self.fd,
-                    SOL_PACKET,
-                    PACKET_IGNORE_OUTGOING,
-                    &one as *const i32 as *const libc::c_void,
-                    std::mem::size_of::<i32>() as libc::socklen_t,
-                )
-            };
-            if rc < 0 {
-                tracing::warn!(error = %io::Error::last_os_error(), "PACKET_IGNORE_OUTGOING unavailable");
             }
         }
 
@@ -308,11 +302,10 @@ impl FrameSource for AfPacketSource {
         if rc < 0 {
             return CaptureSourceStats::default();
         }
-        let packets_now = stats.tp_packets as u64;
-        let drops_now = stats.tp_drops as u64;
+        // PACKET_STATISTICS resets both counters on each successful read.
         CaptureSourceStats {
-            packets: counter_delta(packets_now, &mut self.stats_last_packets),
-            drops: counter_delta(drops_now, &mut self.stats_last_drops),
+            packets: stats.tp_packets as u64,
+            drops: stats.tp_drops as u64,
         }
     }
 }

@@ -157,8 +157,8 @@ impl<R: Read> PcapReader<R> {
                 if !(28..=MAX_RECORD).contains(&total) {
                     return Err(invalid("pcapng section header length out of range"));
                 }
-                // We have consumed type + length + BOM. Discard the rest.
-                skip(&mut reader, total.saturating_sub(12))?;
+                // The section header and byte-order marker occupy 12 bytes.
+                read_ng_section_trailer(&mut reader, endian, total)?;
                 Mode::Ng(Ng {
                     endian,
                     interfaces: Vec::new(),
@@ -211,7 +211,7 @@ fn next_classic<R: Read>(reader: &mut R, c: &Classic) -> io::Result<Option<PcapR
         frac.saturating_mul(1000).min(999_999_999)
     };
     Ok(Some(PcapRecord {
-        timestamp: Some(UNIX_EPOCH + Duration::new(secs as u64, nanos)),
+        timestamp: UNIX_EPOCH.checked_add(Duration::new(secs as u64, nanos)),
         data,
         original_len: orig,
         link_type: c.link_type,
@@ -238,13 +238,7 @@ fn next_ng<R: Read>(reader: &mut R, ng: &mut Ng) -> io::Result<Option<PcapRecord
             if !(28..=MAX_RECORD).contains(&total) {
                 return Err(invalid("pcapng section length out of range"));
             }
-            let remaining = total - 16; // already read 12, plus 4 trailer
-            skip(reader, remaining)?;
-            let mut trailer = [0u8; 4];
-            read_exact(reader, &mut trailer)?;
-            if ng.endian.u32(trailer) as usize != total {
-                return Err(invalid("pcapng section trailer mismatch"));
-            }
+            read_ng_section_trailer(reader, ng.endian, total)?;
             ng.interfaces.clear();
             ng.in_section = true;
             continue;
@@ -447,6 +441,21 @@ fn skip<R: Read>(reader: &mut R, mut bytes: usize) -> io::Result<()> {
     Ok(())
 }
 
+fn read_ng_section_trailer<R: Read>(
+    reader: &mut R,
+    endian: Endian,
+    total: usize,
+) -> io::Result<()> {
+    // The header and byte-order marker have been read. Leave the trailer.
+    skip(reader, total - 16)?;
+    let mut trailer = [0; 4];
+    read_exact(reader, &mut trailer)?;
+    if endian.u32(trailer) as usize != total {
+        return Err(invalid("pcapng section trailer mismatch"));
+    }
+    Ok(())
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -497,6 +506,15 @@ mod tests {
         let mut reader = PcapReader::new(Cursor::new(classic_pcap(false))).unwrap();
         let rec = reader.next_record().unwrap().unwrap();
         assert_eq!(rec.data, b"test");
+    }
+
+    #[test]
+    fn first_pcapng_section_checks_trailer() {
+        let mut bytes = include_bytes!("../../tests/fixtures/benign_tls.pcapng").to_vec();
+        let length = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        assert!(PcapReader::new(Cursor::new(&bytes)).is_ok());
+        bytes[length - 4..length].fill(0);
+        assert!(PcapReader::new(Cursor::new(&bytes)).is_err());
     }
 
     #[test]

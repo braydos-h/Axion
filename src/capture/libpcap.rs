@@ -39,8 +39,11 @@ type PcapOpenLive = unsafe extern "C" fn(
 ) -> *mut c_void;
 type PcapNextEx = unsafe extern "C" fn(*mut c_void, *mut *mut PcapPkthdr, *mut *const u8) -> c_int;
 type PcapDatalink = unsafe extern "C" fn(*mut c_void) -> c_int;
+type PcapSetDirection = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
 type PcapClose = unsafe extern "C" fn(*mut c_void);
 type PcapGetErr = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+
+const PCAP_D_IN: c_int = 1;
 
 pub struct LibpcapSource {
     _lib: Library,
@@ -118,15 +121,25 @@ impl LibpcapSource {
         // SAFETY: symbol is looked up in the still-loaded library.
         let stats: Option<PcapStatsFn> =
             unsafe { lib.get::<PcapStatsFn>(b"pcap_stats\0").ok().map(|s| *s) };
+        let set_direction = if config.capture.include_outgoing {
+            None
+        } else {
+            // SAFETY: this function uses the C ABI enum pcap_direction_t.
+            Some(unsafe {
+                *lib.get::<PcapSetDirection>(b"pcap_setdirection\0")
+                    .map_err(|e| io::Error::other(format!("pcap_setdirection missing: {e}")))?
+            })
+        };
 
         let device = CString::new(config.capture.interface.as_str())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "interface contains NUL"))?;
+        let snaplen = config.capture.snaplen.clamp(64, 65_535);
         let mut errbuf = [0 as c_char; 256];
         // SAFETY: errbuf is 256 writable bytes as required by libpcap.
         let handle = unsafe {
             open(
                 device.as_ptr(),
-                config.capture.snaplen.min(65_535) as c_int,
+                snaplen as c_int,
                 if config.capture.promiscuous { 1 } else { 0 },
                 100,
                 errbuf.as_mut_ptr(),
@@ -153,7 +166,7 @@ impl LibpcapSource {
                 format!("libpcap returned unsupported datalink type {dlt}"),
             ));
         };
-        Ok(Self {
+        let source = Self {
             _lib: lib,
             handle,
             next_ex,
@@ -162,10 +175,21 @@ impl LibpcapSource {
             stats,
             link_type,
             name: format!("libpcap:{}", config.capture.interface),
-            snaplen: config.capture.snaplen.clamp(64, 65_535),
+            snaplen,
             stats_last_packets: 0,
             stats_last_drops: 0,
-        })
+        };
+        if let Some(set_direction) = set_direction {
+            // SAFETY: the handle is valid and PCAP_D_IN is a libpcap direction.
+            let rc = unsafe { set_direction(source.handle, PCAP_D_IN) };
+            if rc != 0 {
+                return Err(io::Error::other(format!(
+                    "cannot enforce incoming-only libpcap capture: {}",
+                    source.error_string()
+                )));
+            }
+        }
+        Ok(source)
     }
 
     fn error_string(&self) -> String {
@@ -201,8 +225,10 @@ impl FrameSource for LibpcapSource {
                     }
                     // SAFETY: for rc=1 libpcap filled the header/data pointers.
                     let hdr = unsafe { &*header };
-                    let caplen = (hdr.caplen as usize).min(self.snaplen);
-                    // SAFETY: caplen bytes are valid for the captured packet.
+                    let caplen = (hdr.caplen.min(hdr.len) as usize)
+                        .min(self.snaplen)
+                        .min(pool.snaplen());
+                    // SAFETY: libpcap guarantees hdr.caplen bytes until the next read.
                     let bytes = unsafe { std::slice::from_raw_parts(data, caplen) };
                     let mut buf = pool.acquire();
                     buf.clear();
@@ -211,7 +237,7 @@ impl FrameSource for LibpcapSource {
                     let usec = hdr.ts.tv_usec.clamp(0, 999_999) as u32;
                     frames.push(CapturedFrame {
                         data: buf,
-                        timestamp: Some(UNIX_EPOCH + Duration::new(secs, usec * 1000)),
+                        timestamp: UNIX_EPOCH.checked_add(Duration::new(secs, usec * 1000)),
                         link_type: self.link_type,
                     });
                 }

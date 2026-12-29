@@ -1,6 +1,8 @@
 //! Incremental protocol parsers. Each parser is pure, bounded, and returns
 //! `None`/an error rather than trusting lengths from the network.
 
+#![forbid(unsafe_code)]
+
 pub mod dns;
 pub mod http;
 pub mod http2;
@@ -62,6 +64,7 @@ pub mod test_utils {
         // supported groups
         let groups = [0x001du16, 0x0017];
         exts.extend_from_slice(&10u16.to_be_bytes());
+        exts.extend_from_slice(&6u16.to_be_bytes());
         exts.extend_from_slice(&4u16.to_be_bytes());
         for g in groups {
             exts.extend_from_slice(&g.to_be_bytes());

@@ -199,7 +199,8 @@ async function phaseSetup(browser) {
   ok(await page.getByText('Visibility check').first().isVisible(), 'overview exposes the visibility check');
   await navLink(page, 'Flows').click();
   await waitText(page, 'No flows yet');
-  ok(await page.getByText('Start passive capture or replay a fixture').isVisible(), 'empty state explains how flows appear');
+  await waitText(page, 'Flows appear here as packets are processed.');
+  ok(true, 'empty state explains how flows appear');
 
   // Raw TOML apply must confirm and explicitly warn before arming enforcement.
   await navLink(page, 'System').click();
@@ -228,6 +229,7 @@ async function phaseSetup(browser) {
   await page.unroute('**/api/v1/flows*');
   await page.getByRole('button', { name: 'Retry' }).click();
   await waitText(page, 'No flows yet');
+  await page.getByText('simulated backend failure').waitFor({ state: 'hidden' });
   ok((await page.getByText('simulated backend failure').count()) === 0, 'Retry recovers from the failed request');
 
   // Command palette keyboard access.

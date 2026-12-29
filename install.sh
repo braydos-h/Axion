@@ -202,7 +202,9 @@ cleanup_temp() {
   local path
   if [[ "${#TMP_PATHS[@]}" -gt 0 ]]; then
     for path in "${TMP_PATHS[@]}"; do
-      [[ -n "$path" ]] && rm -f -- "$path" 2>/dev/null || true
+      if [[ -n "$path" ]]; then
+        rm -f -- "$path" 2>/dev/null || true
+      fi
     done
   fi
   if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
@@ -3874,7 +3876,11 @@ do_diagnostics() {
   echo "  arch:         $(detect_arch 2>/dev/null || echo unknown)"
   echo "  os:           $(detect_os_name)"
   local glibc
-  glibc="$( [[ "$(uname -s 2>/dev/null || echo unknown)" == "Linux" ]] && detect_glibc || true)"
+  if [[ "$(uname -s 2>/dev/null || echo unknown)" == "Linux" ]]; then
+    glibc="$(detect_glibc || true)"
+  else
+    glibc=""
+  fi
   echo "  glibc:        ${glibc:-unknown}"
   local mem
   mem="$(mem_available_mb || true)"

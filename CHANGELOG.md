@@ -4,7 +4,7 @@ All notable changes to Axion are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.1.0] - 2026-12-29
 
 ### Added
 
@@ -646,6 +646,7 @@ Initial pre-release: packet parsing, flows/TCP reassembly, DPI/protocol parsers,
 detection scoring, rules, AF_PACKET/libpcap capture, NFQUEUE enforcement, API,
 legacy dashboard, offline inspect, Live Demo fixtures and CI/release workflows.
 
+[2.1.0]: https://github.com/braydos-h/Axion/releases/tag/v2.1.0
 [2.0.0]: https://github.com/braydos-h/Axion/releases/tag/v2.0.0
 [1.2.0]: https://github.com/braydos-h/Axion/releases/tag/v1.2.0
 [1.1.0]: https://github.com/braydos-h/Axion/releases/tag/v1.1.0

@@ -8,7 +8,7 @@ interface name is required.
 
 ```bash
 curl -fsSL -o install.sh \
-  https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh
+  https://github.com/braydos-h/Axion/releases/download/v2.1.0/install.sh
 sudo bash ./install.sh
 ```
 
@@ -41,7 +41,7 @@ sudo bash ./install.sh --offline --binary ./axion
 
 # Offline release archive with signed manifest (release key or test key):
 sudo bash ./install.sh --offline \
-  --archive ./axion-v2.0.0-linux-x86_64.tar.gz \
+  --archive ./axion-v2.1.0-linux-x86_64.tar.gz \
   --manifest ./manifest.json --release-key ./release-key.pub
 ```
 
@@ -199,7 +199,7 @@ unit, failed service) choose repair.
 | `--offline` | Never network; use `--binary`/`--archive`/sibling prebuilt artifact |
 | `--binary FILE` | Explicit local binary; ELF/arch/`--version`/SHA-256 checked, hash logged |
 | `--archive FILE`, `--manifest FILE`, `--release-key FILE` | Local signed archive verification with key override |
-| `--version [VERSION]` | No arg: print installer info, no install. With arg: pin target release (default 2.0.0; `AXION_VERSION` env also works) |
+| `--version [VERSION]` | No arg: print installer info, no install. With arg: pin target release (default 2.1.0; `AXION_VERSION` env also works) |
 | `--yes`, `--non-interactive`, `--dry-run` | Noninteractive consent (Quick Monitor defaults), no prompts, plan only |
 | `--destdir DIR`, `--prefix DIR` | Unprivileged staging root and custom install prefix |
 | `--config FILE`, `--force-config` | Supplied config; replace existing config (with backup) |

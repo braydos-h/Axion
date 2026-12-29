@@ -268,7 +268,7 @@ describe('release data normalization', () => {
     expect(isDevelopmentAhead('v1.0.0', 'v1.0.0')).toBe(false);
     expect(isDevelopmentAhead('1.0.0', 'v1.2.0')).toBe(false);
     expect(isDevelopmentAhead('1.2.0', null)).toBe(true);
-    expect(repoMeta.sourceVersion).toBe('2.0.0');
+    expect(repoMeta.sourceVersion).toBe('2.1.0');
     expect(repoMeta.latestStableTag).toBe('v1.0.0');
     expect(repoMeta.versionsDiffer).toBe(true);
     expect(releaseSummary('v2.0.0', null)).toContain('one-file verified installer');

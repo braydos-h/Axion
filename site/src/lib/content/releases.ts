@@ -77,7 +77,9 @@ const KNOWN_SUMMARIES: Record<string, string> = {
   'v1.2.0':
     'Unified Network Intelligence: optional read-only Pi-hole v6 DNS integration, DNS-to-flow correlation and a new console Integrations screen.',
   'v2.0.0':
-    'Prepared 2.0.0 release: hardened one-file verified installer, Quick Monitor, honest readiness with derived small-VPS guidance, structured findings, time-limited rules, endpoint policies, browser console E2E and a real-traffic lab.'
+    'Prepared 2.0.0 release: hardened one-file verified installer, Quick Monitor, honest readiness with derived small-VPS guidance, structured findings, time-limited rules, endpoint policies, browser console E2E and a real-traffic lab.',
+  'v2.1.0':
+    'Accuracy and compatibility update: corrected JA3 GREASE filtering, JA3S/JA4/QUIC JA4, four-engine differential validation, console progressive disclosure and operational diagnostics.'
 };
 
 export function isValidTag(value: string): boolean {

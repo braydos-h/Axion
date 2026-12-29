@@ -2,13 +2,13 @@
   "schema_version": 1,
   "report_type": "axion-parser-compatibility",
   "sanitized": true,
-  "generated_at": "2026-12-29T06:13:45+00:00",
+  "generated_at": "2026-12-29T07:04:30+00:00",
   "engines": {
     "tshark": "4.4.19",
     "arkime": "5.8.1",
     "zeek": "7.0.8",
     "suricata": "7.0.10",
-    "axion": "2.0.0"
+    "axion": "2.1.0"
   },
   "corpus": [
     {

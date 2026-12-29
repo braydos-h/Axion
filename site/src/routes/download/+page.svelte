@@ -26,18 +26,18 @@
   const V2_OFFLINE_CANDIDATE_COMMAND = 'sudo bash ./install.sh --offline --binary ./axion';
   const V2_OFFLINE_ARCHIVE_COMMAND = [
     'sudo bash ./install.sh --offline \\',
-    '  --archive ./axion-v2.0.0-linux-x86_64.tar.gz \\',
+    '  --archive ./axion-v2.1.0-linux-x86_64.tar.gz \\',
     '  --manifest ./manifest.json --release-key ./release-key.pub'
   ].join('\n');
   const V2_INSTALL_COMMAND = [
-    '# Prepared for the v2.0.0 release. Run only after the release is published.',
+    '# Prepared for the v2.1.0 release. Run only after the release is published.',
     'curl -fsSL -o install.sh \\',
-    '  https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh',
+    '  https://github.com/braydos-h/Axion/releases/download/v2.1.0/install.sh',
     'sudo bash ./install.sh'
   ].join('\n');
   const V2_VERIFY_COMMAND = [
     '# Verify the downloaded script against the release checksum manifest:',
-    'gh release download v2.0.0 --pattern install.sh --pattern SHA256SUMS',
+    'gh release download v2.1.0 --pattern install.sh --pattern SHA256SUMS',
     'sha256sum --check --ignore-missing SHA256SUMS'
   ].join('\n');
   const V2_MANIFEST_VERIFY_COMMAND = [
@@ -83,7 +83,7 @@
 
 <Seo
   title="Download Axion for Linux | Axion"
-  description="Install Axion with the prepared v2.0.0 one-file verified installer, test a local candidate offline with Quick Monitor, or download the latest published v1.0.0 archive."
+  description="Install Axion with the prepared v2.1.0 one-file verified installer, test a local candidate offline with Quick Monitor, or download the latest published v1.0.0 archive."
   path="/download/"
 />
 
@@ -96,9 +96,9 @@
       </p>
       <h1>Run Axion on Linux</h1>
       <p class="download-lead">
-        Axion 2.0 is prepared with a one-file verified installer, hardened root-only rollback snapshots and
-        Quick Monitor defaults, but v2.0.0 is <strong>not yet published</strong>. The latest published release is
-        v1.0.0: download its archive for your architecture below, or test a v2.0.0 local candidate offline. Source
+        Axion 2.1 is prepared with a one-file verified installer, hardened root-only rollback snapshots and
+        Quick Monitor defaults, but v2.1.0 is <strong>not yet published</strong>. The latest published release is
+        v1.0.0: download its archive for your architecture below, or test a v2.1.0 local candidate offline. Source
         builds stay a separate, documented path.
       </p>
       <div class="source-status">
@@ -113,10 +113,10 @@
   <section class="section installer-section" id="one-file-installer" aria-labelledby="installer-heading">
     <div class="container">
       <div class="section-head">
-        <h2 id="installer-heading">Axion 2.0 one-file installer (prepared, not published)</h2>
+        <h2 id="installer-heading">Axion 2.1 one-file installer (prepared, not published)</h2>
         <p>
-          v2.0.0 is prepared in the source tree and docs, not published on GitHub. Do not run the v2.0.0
-          download URL as if it were live until the release page shows v2.0.0. <code>install.sh</code> is a
+          v2.1.0 is prepared in the source tree and docs, not published on GitHub. Do not run the v2.1.0
+          download URL as if it were live until the release page shows v2.1.0. <code>install.sh</code> is a
           standalone release asset with embedded assets and the Ed25519 release public key; it verifies a signed
           manifest over the release archives before installing.
         </p>
@@ -124,7 +124,7 @@
 
       <div class="installer-grid">
         <article class="installer-card">
-          <h3>After v2.0.0 is published: download, verify and run one file</h3>
+          <h3>After v2.1.0 is published: download, verify and run one file</h3>
           <p>
             The pinned installer resolves Linux x86_64 or aarch64, verifies the signed <code>manifest.json</code>
             records for the archives (version, architecture, filename, size, SHA-256), checks safe archive members
@@ -136,7 +136,7 @@
             code={V2_INSTALL_COMMAND}
             lang="bash"
             label="prepared one-file install"
-            ariaDescription="prepared one-file install command for v2.0.0, only after publication"
+            ariaDescription="prepared one-file install command for v2.1.0, only after publication"
           />
           <p>
             Verify the downloaded script against the co-hosted release <code>SHA256SUMS</code>
@@ -173,8 +173,8 @@
         <article class="installer-card installer-card--offline">
           <h3>Test a local candidate now (offline, no network)</h3>
           <p>
-            Use the exact offline command to exercise a local v2.0.0 binary or release archive before
-            publication. No v2.0.0 URL is contacted:
+            Use the exact offline command to exercise a local v2.1.0 binary or release archive before
+            publication. No v2.1.0 URL is contacted:
           </p>
           <CodeSample
             code={V2_OFFLINE_CANDIDATE_COMMAND}
@@ -261,7 +261,7 @@
             <p>
               <strong>Source tree: v{sourceVersion} is prepared but not yet published; the latest published release is {release.tag}.</strong>
               It has no published v{sourceVersion} binary yet, so every archive download below comes only from {release.tag} assets.
-              The prepared v2.0.0 installer can be tested with the offline local-candidate command above. Read the
+              The prepared v2.1.0 installer can be tested with the offline local-candidate command above. Read the
               <a href={href('/docs/release-notes-v2-0-0/')}>v2.0.0 release notes (prepared)</a> or
               <a href={repoMeta.links.changelog} target="_blank" rel="noopener noreferrer">CHANGELOG.md</a>.
             </p>

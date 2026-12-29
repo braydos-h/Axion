@@ -458,5 +458,5 @@ possible, the exact commit, configuration (redacted), kernel and privileges.
   (and keep `/etc/axion` root-owned `0750`) for read-only deployments where
   configuration is managed externally; browser setup/console saves then fail.
 - Public site/docs generation (offline snapshot) must not be confused with a
-  published release; source version 2.0.0 stays labelled prepared/unpublished
+  published release; source version 2.1.0 stays labelled prepared/unpublished
   until the signed release is actually published.

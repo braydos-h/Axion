@@ -77,7 +77,7 @@ npm run prepare:content   # regenerates guide HTML/search/repo metadata from ../
 ```
 
 `site/data/release.snapshot.json` stays the last published release (currently
-v1.0.0) while source docs/metadata report 2.0.0 prepared/unpublished. Do not
+v1.0.0) while source docs/metadata report 2.1.0 prepared/unpublished. Do not
 claim a release is published in generated data or tests without a real release.
 
 ### Frontend

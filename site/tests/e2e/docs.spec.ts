@@ -49,7 +49,7 @@ test.describe('documentation', () => {
     await expect(page.locator('.guide-group')).toHaveCount(5);
     await expect(page.locator('.guide-card')).toHaveCount(17);
     const revision = page.locator('.revision-banner');
-    await expect(revision).toContainText('v2.0.0');
+    await expect(revision).toContainText('v2.1.0');
     await expect(revision).toContainText('v1.0.0');
     await expect(revision.locator('a')).toHaveAttribute(
       'href',
@@ -150,7 +150,7 @@ test.describe('documentation', () => {
       'href',
       'https://github.com/braydos-h/Axion/blob/main/docs/RULES.md'
     );
-    await expect(page.locator('.revision-banner')).toContainText('v2.0.0');
+    await expect(page.locator('.revision-banner')).toContainText('v2.1.0');
     await expect(page.locator('.revision-banner a')).toHaveAttribute(
       'href',
       'https://github.com/braydos-h/Axion/tree/v1.0.0/docs'

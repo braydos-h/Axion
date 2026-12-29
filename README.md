@@ -6,10 +6,10 @@
 
 ## Install Axion
 
-Run this on your Linux machine or in WSL to install Axion v2.0.0.
+Run this on your Linux machine or in WSL to install Axion v2.1.0.
 
 ```bash
-(work=$(mktemp -d) && trap 'rm -rf -- "$work"' EXIT && curl -fsSL https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh -o "$work/install.sh" && bash "$work/install.sh")
+(work=$(mktemp -d) && trap 'rm -rf -- "$work"' EXIT && curl -fsSL https://github.com/braydos-h/Axion/releases/download/v2.1.0/install.sh -o "$work/install.sh" && bash "$work/install.sh")
 ```
 
 Press **Enter** for Quick Monitor or **A** to choose the interface, change the
@@ -28,7 +28,7 @@ OpenSSL 3 and standard Linux utilities. Automatic service startup uses systemd.
 
 ## Releases
 
-[Axion v2.0.0](https://github.com/braydos-h/Axion/releases/tag/v2.0.0)
+[Axion v2.1.0](https://github.com/braydos-h/Axion/releases/tag/v2.1.0)
 includes the installer, signed Linux archives and checksums.
 Browse [all releases](https://github.com/braydos-h/Axion/releases) on GitHub.
 
@@ -89,7 +89,7 @@ To keep a local copy of the installer and check its checksum, run the
 following in an empty folder.
 
 ```bash
-gh release download v2.0.0 --repo braydos-h/Axion --pattern install.sh --pattern SHA256SUMS
+gh release download v2.1.0 --repo braydos-h/Axion --pattern install.sh --pattern SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 sudo bash ./install.sh
 ```
@@ -108,7 +108,7 @@ openssl pkeyutl -verify -pubin -inkey packaging/release-key.pub -rawin \
 # or with the release-manifest helper in a source checkout:
 bash scripts/release-manifest.sh verify --manifest manifest.json \
   --signature manifest.json.sig --public-key packaging/release-key.pub \
-  --archive axion-v2.0.0-linux-x86_64.tar.gz --version 2.0.0
+  --archive axion-v2.1.0-linux-x86_64.tar.gz --version 2.1.0
 ```
 
 The installer fails non-zero before changing the system on a bad signature,
@@ -125,7 +125,7 @@ the binary's SHA-256.
 sudo bash ./install.sh --offline --binary ./axion
 # or verify a local archive with a signed manifest:
 sudo bash ./install.sh --offline \
-  --archive ./axion-v2.0.0-linux-x86_64.tar.gz \
+  --archive ./axion-v2.1.0-linux-x86_64.tar.gz \
   --manifest ./manifest.json --release-key ./release-key.pub
 # unprivileged staging root for CI or an empty throwaway directory:
 bash ./install.sh --offline --binary ./axion --destdir /tmp/axion-stage --yes
@@ -419,7 +419,7 @@ See [.env.example](.env.example).
   revokes `can_enforce`, falls back to monitor and surfaces readiness `error`.
 - **Production packaging** - Linux binary, systemd unit with capability
   bounding and persistent state directory, x86_64/aarch64 release archives with
-  checksums, signed manifest, smoke tests and CI. The prepared 2.0.0 artifact
+  checksums, signed manifest, smoke tests and CI. The prepared 2.1.0 artifact
   is built with `cargo-zigbuild` for glibc 2.28 so it runs on Ubuntu 24.04.
 
 ## Parse, detection and enforcement model

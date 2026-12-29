@@ -1,7 +1,7 @@
 # Axion parser compatibility
 
-Measured on 29 December 2026 using an Axion 2.0.0 development build based on
-`44cad91`. These offline tests used TShark **4.4.19**, Arkime **5.8.1**,
+Measured on 29 December 2026 using an Axion 2.1.0 development build from the current
+source tree based on `9cd50a5`. These offline tests used TShark **4.4.19**, Arkime **5.8.1**,
 Zeek **7.0.8** and Suricata **7.0.10** as local reference processes. The
 extended set includes the three fast fixtures and covers ten
 repository-generated captures and eleven external

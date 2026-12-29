@@ -326,7 +326,7 @@ The user-facing path is the standalone one-file installer (see
 [RELEASING.md](RELEASING.md) and [UPGRADING.md](UPGRADING.md)):
 
 ```bash
-sudo bash ./install.sh                 # Quick Monitor on fresh hosts (after v2.0.0 is published)
+sudo bash ./install.sh                 # Quick Monitor on fresh hosts (after v2.1.0 is published)
 sudo bash ./install.sh --offline --binary ./axion   # local candidate before release
 sudo bash ./install.sh --profile api-only           # browser-setup bootstrap path
 ```

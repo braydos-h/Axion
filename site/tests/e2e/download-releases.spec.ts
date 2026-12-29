@@ -24,8 +24,8 @@ test.describe('download page', () => {
     await expect(page.locator('.release-banner h2')).toContainText('Axion v1.0.0');
     await expect(page.locator('.release-meta')).toContainText('Published 18 Dec 2026');
     await expect(page.locator('.snapshot-note')).toContainText('validated offline snapshot');
-    await expect(page.locator('.dev-callout')).toContainText('v2.0.0 is prepared but not yet published');
-    await expect(page.locator('.dev-callout')).toContainText('no published v2.0.0 binary yet');
+    await expect(page.locator('.dev-callout')).toContainText('v2.1.0 is prepared but not yet published');
+    await expect(page.locator('.dev-callout')).toContainText('no published v2.1.0 binary yet');
 
     // Prepared one-file installer and offline candidate are clearly separated
     // from the published v1.0.0 archive and never claim v2.0.0 is live.

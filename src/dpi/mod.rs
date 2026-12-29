@@ -17,10 +17,10 @@ use crate::protocols::http2::{parse_http2, Http2Info};
 use crate::protocols::plaintext_proxy::{
     byte_entropy, parse_trojan, parse_vless, TrojanInfo, VlessInfo,
 };
-use crate::protocols::quic::{parse_quic, QuicInfo};
+use crate::protocols::quic::{parse_quic_with_fingerprints, QuicInfo};
 use crate::protocols::registry;
 use crate::protocols::socks::{parse_socks, SocksInfo};
-use crate::protocols::tls::{parse_tls, TlsInfo};
+use crate::protocols::tls::{parse_tls_with_status, TlsInfo};
 use crate::protocols::{looks_like_tls_record, MAX_INSPECT_BYTES};
 
 pub const CAT_ENCRYPTED: &str = "encrypted";
@@ -187,6 +187,7 @@ pub struct FlowAnalysis {
     pub tls_cipher_count: usize,
     pub tls_extension_count: usize,
     pub tls_grease_count: usize,
+    pub tls_grease: Option<crate::protocols::tls::GreaseValues>,
     pub tls_ech_present: bool,
     /// Compact HTTP metadata retained for dashboards and offline reports.
     pub http_method: Option<String>,
@@ -195,6 +196,7 @@ pub struct FlowAnalysis {
     /// DNS question type name (`A`, `AAAA`, ...).
     pub dns_qtype: Option<String>,
     pub tls: Option<TlsInfo>,
+    pub quic_ja4: Option<String>,
     pub http: Option<HttpInfo>,
     pub http2: Option<Http2Info>,
     pub dns: Option<DnsInfo>,
@@ -214,11 +216,12 @@ impl FlowAnalysis {
     /// would multiply memory use.
     pub fn compact(&mut self) {
         if let Some(tls) = &mut self.tls {
-            let ja3 = tls.ja3.take();
-            let ja3_hash = tls.ja3_hash.take();
             *tls = TlsInfo {
-                ja3,
-                ja3_hash,
+                ja3: tls.ja3.take(),
+                ja3_hash: tls.ja3_hash.take(),
+                ja3s: tls.ja3s.take(),
+                ja3s_hash: tls.ja3s_hash.take(),
+                ja4: tls.ja4.take(),
                 ..Default::default()
             };
         }
@@ -301,8 +304,12 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
     let udp = input.transport == IpProtocol::UDP;
 
     // --- TLS ---------------------------------------------------------------
-    let client_hello = parse_tls(client).filter(|t| t.handshake == "client_hello");
-    let server_hello = parse_tls(server).filter(|t| t.handshake == "server_hello");
+    let fingerprints = config.enable_tls_fingerprint;
+    let (client_tls, client_pending) = parse_tls_with_status(client, fingerprints && tcp);
+    let (server_tls, server_pending) = parse_tls_with_status(server, fingerprints && tcp);
+    out.incomplete |= tcp && (client_pending || server_pending);
+    let client_hello = client_tls.filter(|t| t.handshake == "client_hello");
+    let server_hello = server_tls.filter(|t| t.handshake == "server_hello");
     if let Some(info) = &client_hello {
         let version =
             crate::protocols::tls::highest_offered_version(info).unwrap_or(info.legacy_version);
@@ -331,6 +338,7 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
         out.tls_cipher_count = info.cipher_suites.len();
         out.tls_extension_count = info.extensions.len();
         out.tls_grease_count = info.grease_count;
+        out.tls_grease = info.grease_values();
         out.tls_ech_present = info.ech_present;
         if info.ech_present {
             out.evidence
@@ -339,12 +347,7 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
         if let Some(sni) = &info.sni {
             out.evidence.push(format!("TLS SNI: {sni}"));
         }
-        let mut stored = info.clone();
-        if !config.enable_tls_fingerprint {
-            stored.ja3 = None;
-            stored.ja3_hash = None;
-        }
-        out.tls = Some(stored);
+        out.tls = Some(info.clone());
     }
     if let Some(info) = &server_hello {
         // ServerHello can arrive in the same flow as a ClientHello: pair them
@@ -400,21 +403,14 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
         }
         if let Some(existing) = out.tls.as_mut() {
             existing.negotiated_version = info.negotiated_version;
-            existing.alpn = info.alpn.clone();
-            existing.cipher_suites = info.cipher_suites.clone();
+            existing.selected_cipher_suite = info.selected_cipher_suite;
             existing.hello_retry_request = info.hello_retry_request;
+            existing.ja3s.clone_from(&info.ja3s);
+            existing.ja3s_hash.clone_from(&info.ja3s_hash);
         } else {
-            let mut stored = info.clone();
-            if !config.enable_tls_fingerprint {
-                stored.ja3 = None;
-                stored.ja3_hash = None;
-            }
-            out.tls = Some(stored);
+            out.tls = Some(info.clone());
         }
     } else if client_hello.is_none() && looks_like_tls_record(client) {
-        if crate::protocols::tls::tls_record_incomplete(client) {
-            out.incomplete = true;
-        }
         add_directed(
             &mut out,
             "tls",
@@ -425,11 +421,6 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
             "record_header",
             &["tls_record_truncated"],
         );
-    } else if client_hello.is_some()
-        && looks_like_tls_record(server)
-        && crate::protocols::tls::tls_record_incomplete(server)
-    {
-        out.incomplete = true;
     }
 
     // --- HTTP/1.x (both directions) ---------------------------------------
@@ -535,7 +526,9 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                 (after_headers(server), "server_to_client"),
             ] {
                 if let Some(tail) = tail {
-                    if let Some(tls) = parse_tls(tail) {
+                    let (tls, pending) = parse_tls_with_status(tail, fingerprints);
+                    out.incomplete |= pending;
+                    if let Some(tls) = tls {
                         add_directed(
                             &mut out,
                             "tls-in-connect",
@@ -552,7 +545,12 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                         if out.sni.is_none() {
                             out.sni = tls.sni.clone();
                         }
-                        if out.tls.is_none() {
+                        if let Some(existing) = out.tls.as_mut() {
+                            if tls.handshake == "server_hello" {
+                                existing.ja3s = tls.ja3s;
+                                existing.ja3s_hash = tls.ja3s_hash;
+                            }
+                        } else {
                             out.tls = Some(tls);
                         }
                     }
@@ -767,7 +765,7 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
 
     // --- QUIC --------------------------------------------------------------
     if udp && config.enable_quic_initial {
-        if let Some(info) = parse_quic(client) {
+        if let Some(info) = parse_quic_with_fingerprints(client, fingerprints) {
             let confidence = if info.client_hello.is_some() {
                 0.99
             } else if info.decrypted {
@@ -803,6 +801,7 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
                 &["quic_header_parsed"],
             );
             if let Some(hello) = &info.client_hello {
+                out.quic_ja4.clone_from(&hello.ja4);
                 if out.sni.is_none() {
                     out.sni = hello.sni.clone();
                 }

@@ -73,10 +73,9 @@ the first datagram **or** duplicating every datagram's bytes. This lets
 multi-datagram negotiations and DNS answers be parsed while keeping memory
 bounded; dropped and truncated datagrams are counted.
 
-TCP out-of-order reassembly bounds pending metadata as well as bytes: at most
-64 pending out-of-order segments per direction, in addition to
-`max_reassembly_bytes`. Exceeding either cap clears pending data and marks the
-stream truncated/degraded rather than silently losing gaps. The IPv4/IPv6
+TCP reassembly retains at most 64 pending segments per direction. Pending
+and contiguous bytes share the configured `max_reassembly_bytes` budget.
+Exceeding either cap clears pending data and marks the stream truncated. The IPv4/IPv6
 fragment cache throttles expiry scans to `timeout / 4` with incremental byte
 accounting, and dropped fragments are counted in `fragment_drops`.
 
@@ -92,31 +91,51 @@ accounting, and dropped fragments are counted in `fragment_drops`.
 - SNI with ASCII hostname validation, ALPN protocols, cipher suites, extensions,
   supported groups, EC point formats, signature algorithms, key-share groups,
   GREASE values, ECH presence, PSK/resumption hints.
-- JA3-style canonical string and its MD5 (classic JA3 construction; GREASE
-  values are included and the string is stored for transparency).
+- JA3 canonical client strings use the legacy Hello version followed by the
+  ordered cipher-suite, extension, supported-group and EC point format
+  lists. GREASE entries are excluded from the first three lists. Empty lists
+  retain their field separators. Axion exports the canonical string and its
+  lowercase MD5. Previously recorded JA3 hashes can change when a ClientHello
+  contained GREASE or its supported-group list was decoded incorrectly. Review
+  rules or stored lookups that use older hashes. Raw parsing metadata retains
+  the wire values and GREASE count.
+- JA3S records the ServerHello legacy version, selected cipher suite and
+  ordered non-GREASE extension IDs. JA4 uses the observable ClientHello
+  version, SNI presence, counts, first ALPN and truncated SHA-256 digests of
+  the canonical lists. It supports TLS over TCP and QUIC v1/v2 Initial
+  ClientHello. Axion suppresses these fingerprints for malformed or incomplete
+  Hellos and omits JA3S for a HelloRetryRequest.
+
+**Specification references and licensing:** JA3 and JA3S follow Salesforce's
+BSD-3-Clause format. JA4 follows FoxIO's BSD-3-Clause JA4 TLS client
+fingerprinting format (`LICENSE-JA4`). Other FoxIO JA4+ methods such as JA4S,
+JA4H, JA4X and JA4T are not implemented; those are licensed separately under
+the FoxIO License 1.1. Axion uses an independent Rust implementation written
+from the published format descriptions and does not vendor reference code.
 
 **Evidence:** handshake type, record/version pairing, number of ciphers/
 extensions, SNI/ALPN, offered vs negotiated versions.
 
-**Limitations:** application data is encrypted; no plaintext protocol is
-inferred inside TLS. ECH hides SNI, resumption can omit SNI/certificate
-details, and missing ServerHello leaves negotiation unknown. A TLS
-ClientHello/ServerHello is normal traffic and is not a proxy finding.
+Application payloads require the relevant session keys to inspect. The parser
+observes handshake metadata and treats TLS ClientHello and ServerHello as
+ordinary traffic. ECH can hide the inner SNI, resumption can omit handshake
+details, and a missing ServerHello leaves negotiation unknown. A fingerprint
+match alone cannot establish identity or malicious activity.
 
 ## QUIC Initial
 
 Axion parses the QUIC long header and, for v1/v2 Initial packets, derives the
 publicly specified Initial keys from the DCID (HKDF-SHA256), removes header
-protection (AES-128), and decrypts the payload (AES-128-GCM). CRYPTO frames are
-reassembled across coalesced/split frames and datagrams within a bounded window,
-including duplicate/gap handling, and the TLS ClientHello is parsed for
-SNI/ALPN metadata. Retry/version-negotiation/unknown-version packets yield only
-header metadata.
+protection (AES-128), and decrypts the payload (AES-128-GCM). Axion reassembles
+CRYPTO frames within an Initial packet, including duplicate and gap handling,
+and parses a complete TLS ClientHello for
+SNI, ALPN and QUIC JA4 metadata. QUIC v2 uses the key, IV and header-protection
+labels specified in RFC 9369. Retry, version-negotiation and unknown-version
+packets yield header metadata.
 
 **Limitations:** only Initial keys are public. Handshake/0-RTT/1-RTT packets,
-and any payload after the handshake, remain encrypted. Reassembly is bounded
-across datagrams; gaps/timeouts or excessive frames are reported as visibility
-limits rather than guessed.
+and any payload after the handshake, remain encrypted. A ClientHello split
+across separate Initial packets can leave only QUIC header metadata.
 
 ## HTTP/1.1, CONNECT, WebSocket
 
@@ -322,6 +341,12 @@ negotiated pairing, CONNECT auth challenge reasons, tuple reuse finalization and
 multi-datagram retention. These synthetic fixtures are parser regression guards,
 not Internet-wide accuracy evidence; real controlled lab sessions are reported
 separately in `lab/reports/` and never relabeled as synthetic.
+
+Offline comparisons in [Testing and measurement](TESTING.md#offline-parser-compatibility)
+measure agreement for individual parser fields. Detection precision, recall,
+and false-positive rates require labelled ground truth and a defined case
+population. The console's local feedback review counts reflect operator
+review of selected cases.
 
 - Direct proxy findings require structurally valid, fully parsed handshakes.
 - Random payloads can theoretically collide with a plaintext parser; constrained

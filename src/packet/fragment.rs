@@ -177,7 +177,7 @@ impl FragmentCache {
             return None;
         }
         for piece in &set.pieces {
-            if piece.offset == view.offset && piece.data.len() >= view.payload.len() {
+            if piece.offset == view.offset && piece.data.starts_with(view.payload) {
                 self.dropped = self.dropped.saturating_add(1);
                 return None; // duplicate or fully shadowed
             }
@@ -207,6 +207,12 @@ impl FragmentCache {
             }
             covered = covered.max(piece.offset + piece.data.len() as u32);
         }
+        if covered > total {
+            let set = self.sets.remove(key)?;
+            self.total_bytes = self.total_bytes.saturating_sub(set.bytes);
+            self.note_dropped();
+            return None;
+        }
         if covered < total {
             return None;
         }
@@ -224,6 +230,7 @@ impl FragmentCache {
                 if filled[pos] && out[pos] != *byte {
                     let set = self.sets.remove(key)?;
                     self.total_bytes = self.total_bytes.saturating_sub(set.bytes);
+                    self.note_dropped();
                     return None;
                 }
                 out[pos] = *byte;
@@ -247,6 +254,7 @@ impl FragmentCache {
         self.last_expire = Some(now);
         let timeout = self.timeout;
         let mut removed_bytes = 0usize;
+        let before = self.sets.len();
         self.sets.retain(|_, set| {
             let keep = now.saturating_duration_since(set.updated) < timeout;
             if !keep {
@@ -255,6 +263,9 @@ impl FragmentCache {
             keep
         });
         self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+        self.dropped = self
+            .dropped
+            .saturating_add((before - self.sets.len()) as u64);
     }
 
     fn evict_oldest(&mut self) {
@@ -312,6 +323,18 @@ mod tests {
         assert!(cache.insert(&frag(2, b"XXXX", true), now).is_none());
         assert!(cache.insert(&frag(4, b"cccc", false), now).is_none());
         assert_eq!(cache.len(), 0);
+        assert_eq!(cache.dropped(), 1);
+    }
+
+    #[test]
+    fn same_offset_conflict_is_not_treated_as_a_retransmission() {
+        let mut cache = FragmentCache::new(16, 1 << 20, Duration::from_secs(30));
+        let now = Instant::now();
+        assert!(cache.insert(&frag(0, b"aaaaaaaa", true), now).is_none());
+        assert!(cache.insert(&frag(0, b"bbbbbbbb", true), now).is_none());
+        assert!(cache.insert(&frag(8, b"cccccccc", false), now).is_none());
+        assert!(cache.is_empty());
+        assert_eq!(cache.dropped(), 1);
     }
 
     #[test]
@@ -321,6 +344,7 @@ mod tests {
         cache.insert(&frag(0, b"aaaa", true), now);
         cache.expire(now + Duration::from_secs(1));
         assert!(cache.is_empty());
+        assert_eq!(cache.dropped(), 1);
     }
 
     #[test]

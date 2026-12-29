@@ -1,0 +1,1093 @@
+{
+  "schema_version": 1,
+  "report_type": "axion-parser-compatibility",
+  "sanitized": true,
+  "generated_at": "2026-12-29T06:17:00+00:00",
+  "engines": {
+    "tshark": "4.4.19",
+    "arkime": "5.8.1",
+    "zeek": "7.0.8",
+    "suricata": "7.0.10",
+    "axion": "2.0.0"
+  },
+  "corpus": [
+    {
+      "id": "dns_response",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/dns_response.pcap",
+      "sha256": "bac24c8480f11cab69dcf623d33484d9738d365a551b7c6834f7daf660bb44bb",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "Synthetic query and compressed answer"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "udp",
+        "dns"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "benign_http",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/benign_http.pcap",
+      "sha256": "6b7b9ec8565825dc6532ceaccb239769306593e9cacbcf3c1abb3d6e5aea2e2f",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "Midstream single HTTP request"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "tcp",
+        "http"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "benign_tls_pair",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/benign_tls_pair.pcap",
+      "sha256": "150cc9401843f8c93585bbdc69ff4759438bb8bd2f6ff35ed3a56c2d9ba733ce",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "Synthetic TLS ClientHello and ServerHello"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "tcp",
+        "tls"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "benign_tls_pcapng",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/benign_tls.pcapng",
+      "sha256": "eb8c00c7388c46d08b6afb97386b635d6cd41fd00d8260c4949930c22a83af61",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "Synthetic PCAPNG input"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "tcp",
+        "tls"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "ipv4_fragmented_dns",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/ipv4_fragmented_dns.pcap",
+      "sha256": "d27bf6ad1c03d54cabd74a2722e2dcb6a53c2f12b05f7c4f914c4e4652442fdb",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "Out-of-order IPv4 fragments; flow counters count the reassembled datagram"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "udp",
+        "dns",
+        "fragmentation"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "incomplete_http",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/benign_http_incomplete.pcap",
+      "sha256": "9986d43df5240b02452d168a16fe646638ac9a174fe81de3d2cab532974cbcab",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "Capture ends in incomplete HTTP headers"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "tcp",
+        "http"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "socks5_split",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/proxy_socks5_split.pcap",
+      "sha256": "32351af91504c8b7a3edfb10deee69a5e9750786cb40ba15aef8c494ca8990a1",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "Synthetic segmented SOCKS5 handshake"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "tcp",
+        "proxy"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "wireguard",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/benign_wireguard.pcap",
+      "sha256": "dc247576804b85cb1f7ad7f43d90453ad85248f5919e25abd221bd78eb639458",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "Handshake metadata only; encrypted payload not inspected"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "udp",
+        "vpn"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "ikev2",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/benign_ikev2.pcap",
+      "sha256": "d16033a43805075057acb564fdb11a76780e712f5c9da8f7f1387d8330cd8e75",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "IKEv2 metadata only"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "udp",
+        "vpn"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "arkime_tls13",
+      "source_repository": "https://github.com/arkime/arkime",
+      "commit": "80e9a8c47819e0390d400b7b7684a8f2a9d3ff9f",
+      "path": "tests/pcap/curl-enabled-tls13.pcap",
+      "sha256": "78aee08f81cc4185970d1d219d5d8d1a0e7e6fa0e204a8bcfda5c23a72a05bb1",
+      "license": "Apache-2.0 (repository)",
+      "limitations": [
+        "TLS 1.3 with DNS traffic on separate flows"
+      ],
+      "redistribution": "Download-only from upstream; capture-specific redistribution rights not assumed",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "tcp",
+        "tls"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "arkime_tls_grease",
+      "source_repository": "https://github.com/arkime/arkime",
+      "commit": "80e9a8c47819e0390d400b7b7684a8f2a9d3ff9f",
+      "path": "tests/pcap/tls-grease-sigalg.pcap",
+      "sha256": "dd2cf57026da796ce7cf400f71e3d5772bd304b2ed2852df5556ede80578beab",
+      "license": "Apache-2.0 (repository)",
+      "limitations": [
+        "Real ClientHello with GREASE; no application decryption"
+      ],
+      "redistribution": "Download-only from upstream; capture-specific redistribution rights not assumed",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "tcp",
+        "tls"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "arkime_tls_split",
+      "source_repository": "https://github.com/arkime/arkime",
+      "commit": "80e9a8c47819e0390d400b7b7684a8f2a9d3ff9f",
+      "path": "tests/pcap/tls-split-client-hello.pcap",
+      "sha256": "8da52e1011083d386131bed86f9101511ef2f337fd91505fa331c98ba10c468f",
+      "license": "Apache-2.0 (repository)",
+      "limitations": [
+        "ClientHello spans TCP segments; no application decryption"
+      ],
+      "redistribution": "Download-only from upstream; capture-specific redistribution rights not assumed",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "tcp",
+        "tls"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "arkime_dns_udp",
+      "source_repository": "https://github.com/arkime/arkime",
+      "commit": "80e9a8c47819e0390d400b7b7684a8f2a9d3ff9f",
+      "path": "tests/pcap/dns-udp.pcap",
+      "sha256": "610386ab79ee94ee7a4f525ecf8fba44ba8f1b783574e65457663ebc4b53ee12",
+      "license": "Apache-2.0 (repository)",
+      "limitations": [
+        "Includes CNAMEs, multiple answers and mDNS"
+      ],
+      "redistribution": "Download-only from upstream; capture-specific redistribution rights not assumed",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "udp",
+        "dns"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "arkime_retransmission",
+      "source_repository": "https://github.com/arkime/arkime",
+      "commit": "80e9a8c47819e0390d400b7b7684a8f2a9d3ff9f",
+      "path": "tests/pcap/wireshark-retrans.pcap",
+      "sha256": "ab2c45af6f5cd4891f75b0457af044306ac8e84b608dd7d16175ad555539d4e3",
+      "license": "Apache-2.0 (repository)",
+      "limitations": [
+        "Capture counts include retransmissions; normalized per captured frame"
+      ],
+      "redistribution": "Download-only from upstream; capture-specific redistribution rights not assumed",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "tcp"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "zeek_ipv6_frag",
+      "source_repository": "https://github.com/zeek/zeek",
+      "commit": "13366d62d5eff903623ccc9bd00491f438098b85",
+      "path": "testing/btest/Traces/ipv6-fragmented-dns.pcap",
+      "sha256": "4bd8db26afda98a7d555a13c0c53230a2046c34ea1319f4e52578ff46e6e87bc",
+      "license": "BSD-3-Clause (repository COPYING)",
+      "limitations": [
+        "Per-flow counts have different semantics from wire fragments"
+      ],
+      "redistribution": "Download-only from upstream; capture-specific redistribution rights not assumed",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "udp",
+        "dns",
+        "fragmentation"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "zeek_vlan",
+      "source_repository": "https://github.com/zeek/zeek",
+      "commit": "13366d62d5eff903623ccc9bd00491f438098b85",
+      "path": "testing/btest/Traces/http-qinq-0.pcap",
+      "sha256": "dbeacb579ed0438fe26b0f439ee8050d1526d1f0dfbb24e9b66ccfe2c52ca794",
+      "license": "BSD-3-Clause (repository COPYING)",
+      "limitations": [
+        "Innermost VLAN identifier compared; full tag stack not exported"
+      ],
+      "redistribution": "Download-only from upstream; capture-specific redistribution rights not assumed",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "tcp",
+        "http",
+        "vlan"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "zeek_icmp_vlan",
+      "source_repository": "https://github.com/zeek/zeek",
+      "commit": "13366d62d5eff903623ccc9bd00491f438098b85",
+      "path": "testing/btest/Traces/icmp_dot1q.pcap",
+      "sha256": "cc02b528dafef6e351d5fda61f9bc21459d26c5ff342c08bb755a943948e4197",
+      "license": "BSD-3-Clause (repository COPYING)",
+      "limitations": [
+        "ICMP headers compared by packet ordinal; non-transport flow accounting excluded"
+      ],
+      "redistribution": "Download-only from upstream; capture-specific redistribution rights not assumed",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "icmp",
+        "vlan"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "zeek_quic",
+      "source_repository": "https://github.com/zeek/zeek",
+      "commit": "13366d62d5eff903623ccc9bd00491f438098b85",
+      "path": "testing/btest/Traces/quic/quicv2-echo-443.pcap",
+      "sha256": "9a71aa5eb06c603d05d6fee860729d32ce4e61562533765bd43d44d9804b43c4",
+      "license": "BSD-3-Clause (repository COPYING)",
+      "limitations": [
+        "QUIC v2 Initial metadata only"
+      ],
+      "redistribution": "Download-only from upstream; capture-specific redistribution rights not assumed",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "flow",
+        "udp",
+        "quic"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "suricata_vlan_arp",
+      "source_repository": "https://github.com/OISF/suricata-verify",
+      "commit": "4419875ec20d86ac1291ff84addab489aa38870a",
+      "path": "tests/arp/detect-arp-03-vlan/input.pcap",
+      "sha256": "9881a82942638b27d6eadfa4f2d1d42c0cef0ca8e1c3867e6ab1aae51d9fd67a",
+      "license": "MIT (repository)",
+      "limitations": [
+        "ARP payload unsupported by Axion; Ethernet/VLAN headers compared"
+      ],
+      "redistribution": "Download-only from upstream; capture-specific redistribution rights not assumed",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "vlan"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "malcolm_ospf",
+      "source_repository": "https://github.com/idaholab/Malcolm-Test-Artifacts",
+      "commit": "9f6e6e3b8e3b3c0243c1faf229c0b064714c8bfe",
+      "path": "pcap/protocols/OSPF.pcap",
+      "sha256": "d8d851a0d835128ecd4440ebba52cddfe7c195879b0b1c4d928e74c72cdec1ad",
+      "license": "Apache-2.0 (repository; capture rights unasserted)",
+      "limitations": [
+        "OSPF payload intentionally unsupported; compare IP envelope only"
+      ],
+      "redistribution": "Download-only from upstream; capture-specific redistribution rights not assumed",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    },
+    {
+      "id": "packet_parse_status",
+      "source_repository": "local",
+      "commit": "working-tree",
+      "path": "tests/fixtures/packet_parse_status.pcap",
+      "sha256": "c40359116e102a4b234aefe7c330892150746f0c0c375d61099f97d2323030ea",
+      "license": "GPL-3.0-only",
+      "limitations": [
+        "Synthetic reserved IP protocol, snaplen-truncated UDP header and malformed TCP data offset",
+        "Arkime 5.8.1 session export cannot compare this packet-only fixture"
+      ],
+      "redistribution": "Bundled original synthetic fixture",
+      "protocols": [
+        "capture",
+        "ethernet",
+        "ip",
+        "tcp",
+        "udp"
+      ],
+      "reference_versions": {
+        "tshark": "4.4.19",
+        "arkime": "5.8.1",
+        "zeek": "7.0.8",
+        "suricata": "7.0.10"
+      }
+    }
+  ],
+  "fields": [
+    {
+      "protocol": "capture",
+      "field": "capture.analysis",
+      "counts": {
+        "match": 0,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 1,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "capture",
+      "field": "capture.captured_bytes",
+      "counts": {
+        "match": 433,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 62,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 2,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "capture",
+      "field": "capture.original_bytes",
+      "counts": {
+        "match": 432,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 62,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 2,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "capture",
+      "field": "capture.parse_status",
+      "counts": {
+        "match": 0,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 2,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "capture",
+      "field": "capture.timestamp_ms",
+      "counts": {
+        "match": 432,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 62,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 2,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "dns",
+      "field": "dns.answer_ips",
+      "counts": {
+        "match": 9,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 4,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "dns",
+      "field": "dns.queries",
+      "counts": {
+        "match": 27,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 1,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "ethernet",
+      "field": "ethernet.ethertype",
+      "counts": {
+        "match": 432,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 62,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 2,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "flow",
+      "field": "flow.captured_bytes",
+      "counts": {
+        "match": 18,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 57,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "flow",
+      "field": "flow.packets",
+      "counts": {
+        "match": 76,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 1,
+        "unsupported_field": 1,
+        "expected_semantic_difference": 6,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "flow",
+      "field": "flow.present",
+      "counts": {
+        "match": 83,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 1,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "flow",
+      "field": "flow.started_ms",
+      "counts": {
+        "match": 57,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 19,
+        "expected_semantic_difference": 5,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "fragmentation",
+      "field": "fragment.id",
+      "counts": {
+        "match": 6,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 6,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "fragmentation",
+      "field": "fragment.more",
+      "counts": {
+        "match": 6,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 6,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "fragmentation",
+      "field": "fragment.offset_bytes",
+      "counts": {
+        "match": 6,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 6,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "http",
+      "field": "http.hosts",
+      "counts": {
+        "match": 6,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 6,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "http",
+      "field": "http.methods",
+      "counts": {
+        "match": 6,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 6,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "icmp",
+      "field": "icmp.code",
+      "counts": {
+        "match": 9,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 3,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "icmp",
+      "field": "icmp.type",
+      "counts": {
+        "match": 9,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 3,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "ip",
+      "field": "ip.dst",
+      "counts": {
+        "match": 423,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 59,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 2,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "ip",
+      "field": "ip.src",
+      "counts": {
+        "match": 423,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 59,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 2,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "ip",
+      "field": "ip.transport_protocol",
+      "counts": {
+        "match": 424,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 59,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 2,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "ip",
+      "field": "ip.ttl",
+      "counts": {
+        "match": 417,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 59,
+        "expected_semantic_difference": 6,
+        "invalid_or_incomplete_capture": 2,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "proxy",
+      "field": "socks.present",
+      "counts": {
+        "match": 1,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 1,
+        "unsupported_field": 2,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "quic",
+      "field": "quic.ja4",
+      "counts": {
+        "match": 2,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 3,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "quic",
+      "field": "quic.present",
+      "counts": {
+        "match": 3,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 1,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tcp",
+      "field": "tcp.acknowledgment",
+      "counts": {
+        "match": 217,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 32,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tcp",
+      "field": "tcp.dst_port",
+      "counts": {
+        "match": 217,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 32,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 1,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tcp",
+      "field": "tcp.flags",
+      "counts": {
+        "match": 217,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 32,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tcp",
+      "field": "tcp.sequence",
+      "counts": {
+        "match": 217,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 32,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 1,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tcp",
+      "field": "tcp.src_port",
+      "counts": {
+        "match": 217,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 32,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 1,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tls",
+      "field": "tls.ja3",
+      "counts": {
+        "match": 14,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 4,
+        "unsupported_field": 5,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tls",
+      "field": "tls.ja3s",
+      "counts": {
+        "match": 13,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 2,
+        "unsupported_field": 5,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tls",
+      "field": "tls.ja4",
+      "counts": {
+        "match": 9,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 4,
+        "unsupported_field": 10,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "tls",
+      "field": "tls.sni",
+      "counts": {
+        "match": 14,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 6,
+        "unsupported_field": 0,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "udp",
+      "field": "udp.dst_port",
+      "counts": {
+        "match": 26,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 23,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 1,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "udp",
+      "field": "udp.src_port",
+      "counts": {
+        "match": 26,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 23,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 1,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "vlan",
+      "field": "vlan.innermost_id",
+      "counts": {
+        "match": 32,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 9,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "vpn",
+      "field": "ikev2.present",
+      "counts": {
+        "match": 1,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 1,
+        "unsupported_field": 4,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    },
+    {
+      "protocol": "vpn",
+      "field": "wireguard.present",
+      "counts": {
+        "match": 1,
+        "confirmed_axion_discrepancy": 0,
+        "reference_engine_disagreement": 0,
+        "unsupported_field": 6,
+        "expected_semantic_difference": 0,
+        "invalid_or_incomplete_capture": 0,
+        "test_execution_failure": 0
+      }
+    }
+  ],
+  "totals": {
+    "match": 4961,
+    "confirmed_axion_discrepancy": 0,
+    "reference_engine_disagreement": 32,
+    "unsupported_field": 781,
+    "expected_semantic_difference": 78,
+    "invalid_or_incomplete_capture": 23,
+    "test_execution_failure": 0
+  },
+  "regressions": [],
+  "baseline": {
+    "label": "Reviewed synthetic TShark 4.4.19 flow and packet checks",
+    "reviewed_at": "2026-12-29T05:13:31+00:00"
+  }
+}

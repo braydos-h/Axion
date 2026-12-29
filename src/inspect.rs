@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::config::{Config, Mode};
 use crate::engine::Engine;
-use crate::flow::{FinalFlowRecord, FlowSnapshot};
+use crate::flow::{FinalFlowRecord, FinalizedClassification, FlowSnapshot};
 use crate::packet::PcapReader;
 use crate::rules::RuleStore;
 use crate::telemetry::{DetectionEvent, MetricsSnapshot, Telemetry};
@@ -30,6 +30,7 @@ pub struct InspectReport {
     pub flow_records: Vec<FinalFlowRecord>,
     pub finalized_total: u64,
     pub finalized_dropped: u64,
+    pub finalized_classification: FinalizedClassification,
     pub processing_ms: u64,
     pub events: Vec<DetectionEvent>,
 }
@@ -156,6 +157,7 @@ where
         flow_records,
         finalized_total,
         finalized_dropped,
+        finalized_classification: engine.flows().finalized_classification(),
         processing_ms: started.elapsed().as_millis() as u64,
         events: engine.telemetry().events.recent(limit),
         metrics,
@@ -165,4 +167,88 @@ where
 pub fn inspect_path(path: &Path, config: Config, limit: usize) -> Result<InspectReport> {
     inspect_with(path, config, limit, |_| true)?
         .ok_or_else(|| anyhow::anyhow!("inspection ended without a report"))
+}
+
+/// Stream parser observations in capture order, independently of flow policy.
+pub fn write_packet_jsonl(path: &Path, mut writer: impl std::io::Write) -> Result<()> {
+    use crate::packet::{self, LinkType, ParseError, ParseOutcome, L4};
+    use serde_json::{json, Map, Value};
+
+    let mut reader = PcapReader::open(path).context("open capture for packet inspection")?;
+    let mut ordinal = 0u64;
+    while let Some(record) = reader.next_record()? {
+        ordinal += 1;
+        let mut fields = Map::new();
+        let mut add = |key: &str, value: Value| {
+            fields.insert(key.to_string(), value);
+        };
+        add("capture.captured_bytes", json!(record.data.len()));
+        add("capture.original_bytes", json!(record.original_len));
+        add("capture.link_type", json!(record.link_type.name()));
+        if let Some(ts) = record
+            .timestamp
+            .and_then(|ts| ts.duration_since(std::time::UNIX_EPOCH).ok())
+        {
+            add("capture.timestamp_ms", json!(ts.as_millis() as u64));
+        }
+        if record.link_type == LinkType::Ethernet {
+            if let Some((ethertype, vlan)) = packet::ethernet_metadata(&record.data) {
+                add("ethernet.ethertype", json!(ethertype));
+                if let Some(vlan) = vlan {
+                    add("vlan.innermost_id", json!(vlan));
+                }
+            }
+        }
+        let outcome = packet::parse_link_frame(record.link_type, &record.data, record.timestamp);
+        let (status, truncated) = match outcome {
+            ParseOutcome::Packet(pkt) => {
+                add("ip.src", json!(pkt.src));
+                add("ip.dst", json!(pkt.dst));
+                add("ip.transport_protocol", json!(pkt.protocol.0));
+                add("ip.ttl", json!(pkt.ttl));
+                match pkt.l4 {
+                    L4::Tcp(tcp) => {
+                        add("tcp.src_port", json!(tcp.src_port));
+                        add("tcp.dst_port", json!(tcp.dst_port));
+                        add("tcp.sequence", json!(tcp.seq));
+                        add("tcp.acknowledgment", json!(tcp.ack));
+                        add("tcp.flags", json!(tcp.flags.0));
+                    }
+                    L4::Udp(udp) => {
+                        add("udp.src_port", json!(udp.src_port));
+                        add("udp.dst_port", json!(udp.dst_port));
+                    }
+                    L4::Icmp(icmp) => {
+                        add("icmp.type", json!(icmp.icmp_type));
+                        add("icmp.code", json!(icmp.code));
+                    }
+                    L4::Other { .. } => {}
+                }
+                ("decoded", pkt.truncated)
+            }
+            ParseOutcome::Fragment(fragment) => {
+                add("ip.src", json!(fragment.src));
+                add("ip.dst", json!(fragment.dst));
+                add("ip.transport_protocol", json!(fragment.protocol.0));
+                add("fragment.id", json!(fragment.id));
+                add("fragment.offset_bytes", json!(fragment.offset));
+                add("fragment.more", json!(fragment.more_fragments));
+                ("fragment", false)
+            }
+            ParseOutcome::Unsupported(_) | ParseOutcome::Malformed(ParseError::Unsupported(_)) => {
+                ("unsupported", false)
+            }
+            ParseOutcome::Malformed(ParseError::Truncated(_)) => ("malformed", true),
+            ParseOutcome::Malformed(ParseError::Malformed(_)) => ("malformed", false),
+        };
+        serde_json::to_writer(
+            &mut writer,
+            &json!({
+                "ordinal": ordinal, "status": status, "fields": fields,
+                "truncated": truncated || record.data.len() < record.original_len as usize,
+            }),
+        )?;
+        writeln!(writer)?;
+    }
+    Ok(())
 }

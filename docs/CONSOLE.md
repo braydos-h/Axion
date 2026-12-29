@@ -7,6 +7,32 @@ deployment time.
 
 ![Overview](assets/console-overview.png)
 
+## Display preferences
+
+Use **Display** in the top bar to choose **Compact**, **Standard**, or
+**Advanced**. Compact prioritizes operational summaries. Standard shows common
+inspection details, and Advanced expands additional evidence by default. Use
+**Expand all** and **Collapse all** for the current view, or focus an individual
+section heading and press Enter or Space. Readiness and enforcement status,
+critical warnings, capture errors and uncertainty stay visible.
+
+Use **Columns** in Overview, Flows, Detections and PCAP Lab to choose which
+optional columns to show. Flow details group the summary, findings, transport,
+application metadata, TLS and QUIC fingerprints, Decision Trace, advanced
+parser details and raw structured evidence. The console keeps the display
+mode and layout choices in browser storage without storing packet contents
+with them. **Reset layout defaults** restores Standard mode and the default
+sections and columns.
+
+In **Detections → Detection quality → Parser compatibility**, import the
+`compatibility.json` produced by the offline differential runner. Imports
+are limited to 2 MiB each, and the current page keeps the six latest imports
+for regression review. The report shows corpus
+provenance, reference versions, per-field outcomes and comparison history
+separately from the labelled detection results. **Export feedback counts**
+downloads aggregate pending, confirmed and dismissed counts for use with the
+passive soak sampler.
+
 ## Opening the console
 
 Fresh installs default to **Quick Monitor**: `install.sh` writes a passive

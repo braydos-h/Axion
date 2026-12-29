@@ -217,6 +217,12 @@ pub fn parse_ethernet(frame: &[u8], timestamp: Option<SystemTime>) -> ParseOutco
     ethernet::parse(frame, timestamp)
 }
 
+/// Effective EtherType and innermost VLAN of an Ethernet II frame.
+pub(crate) fn ethernet_metadata(frame: &[u8]) -> Option<(u16, Option<u16>)> {
+    let header = ethernet::header(frame).ok()?;
+    (header.ethertype >= 0x0600).then_some((header.ethertype, header.vlan))
+}
+
 /// Parse a raw IP packet, as delivered by NFQUEUE or a DLT_RAW capture.
 pub fn parse_l3(buf: &[u8], timestamp: Option<SystemTime>) -> ParseOutcome<'_> {
     match buf.first().map(|b| b >> 4) {

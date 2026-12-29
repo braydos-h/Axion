@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Disclosure from '../lib/Disclosure.svelte';
+  import DisclosureControls from '../lib/DisclosureControls.svelte';
+  import TableColumns from '../lib/TableColumns.svelte';
+  import { display } from '../lib/display.svelte';
   import { onMount } from 'svelte';
   import {
     Activity,
@@ -389,6 +393,7 @@
     <p>Am I seeing traffic? What was detected? What would happen if I enabled blocking? Live sensor state, observed scope and recent evidence.</p>
   </div>
   <div class="page-actions">
+    <DisclosureControls scope="overview" label="Overview detail sections" />
     <span class="muted small">Updated {refreshedAt ? formatTime(refreshedAt) : '—'}</span>
     <button class="btn" type="button" onclick={() => void load(false, true)} disabled={loading}>
       <RefreshCw size={14} /> Refresh
@@ -755,37 +760,39 @@
       </div>
       <div class="panel-body">
         {#if pihole.enabled && pihole.stats}
-          <div class="grid main-side">
-            <div class="stack">
-              <div class="grid three">
-                <div class="card">
-                  <div class="kpi-label">Total DNS queries</div>
-                  <div class="kpi-value" style="font-size: 20px">{formatNumber(pihole.stats.total_queries)}</div>
-                  <div class="kpi-sub">{formatNumber(pihole.stats.allowed_queries)} allowed</div>
+          <Disclosure scope="overview" section="pihole" title="Pi-hole DNS statistics">
+            <div class="grid main-side">
+              <div class="stack">
+                <div class="grid three">
+                  <div class="card">
+                    <div class="kpi-label">Total DNS queries</div>
+                    <div class="kpi-value" style="font-size: 20px">{formatNumber(pihole.stats.total_queries)}</div>
+                    <div class="kpi-sub">{formatNumber(pihole.stats.allowed_queries)} allowed</div>
+                  </div>
+                  <div class="card">
+                    <div class="kpi-label">Blocked</div>
+                    <div class="kpi-value" style="font-size: 20px">{formatBlockedPercent(pihole.stats.percent_blocked)}</div>
+                    <div class="kpi-sub">{formatNumber(pihole.stats.blocked_queries)} queries blocked by Pi-hole</div>
+                  </div>
+                  <div class="card">
+                    <div class="kpi-label">Active clients</div>
+                    <div class="kpi-value" style="font-size: 20px">{formatNumber(pihole.stats.active_clients)}</div>
+                    <div class="kpi-sub">{formatNumber(pihole.stats.unique_domains)} unique domains</div>
+                  </div>
                 </div>
-                <div class="card">
-                  <div class="kpi-label">Blocked</div>
-                  <div class="kpi-value" style="font-size: 20px">{formatBlockedPercent(pihole.stats.percent_blocked)}</div>
-                  <div class="kpi-sub">{formatNumber(pihole.stats.blocked_queries)} queries blocked by Pi-hole</div>
+                <div class="small muted">
+                  Last successful synchronization: <span class="mono">{formatTime(pihole.last_success_ms)}</span>
+                  {#if pihole.version?.core} · Pi-hole <span class="mono">{pihole.version.core}</span>{/if}
+                  {#if pihole.last_recovery_ms} · last recovery <span class="mono">{formatTime(pihole.last_recovery_ms)}</span>{/if}
                 </div>
-                <div class="card">
-                  <div class="kpi-label">Active clients</div>
-                  <div class="kpi-value" style="font-size: 20px">{formatNumber(pihole.stats.active_clients)}</div>
-                  <div class="kpi-sub">{formatNumber(pihole.stats.unique_domains)} unique domains</div>
-                </div>
+                <div class="small muted">{data?.integrations?.dns_correlation_note ?? 'DNS correlation is supporting evidence only and never triggers automatic traffic blocking.'}</div>
               </div>
-              <div class="small muted">
-                Last successful synchronization: <span class="mono">{formatTime(pihole.last_success_ms)}</span>
-                {#if pihole.version?.core} · Pi-hole <span class="mono">{pihole.version.core}</span>{/if}
-                {#if pihole.last_recovery_ms} · last recovery <span class="mono">{formatTime(pihole.last_recovery_ms)}</span>{/if}
+              <div>
+                <div class="section-title" style="margin-top: 0">Top queried domains</div>
+                <BarList items={piholeTopDomains} empty="No Pi-hole domain statistics yet." />
               </div>
-              <div class="small muted">{data?.integrations?.dns_correlation_note ?? 'DNS correlation is supporting evidence only and never triggers automatic traffic blocking.'}</div>
             </div>
-            <div>
-              <div class="section-title" style="margin-top: 0">Top queried domains</div>
-              <BarList items={piholeTopDomains} empty="No Pi-hole domain statistics yet." />
-            </div>
-          </div>
+          </Disclosure>
         {:else if pihole.enabled}
           <p class="small muted">{pihole.last_error ?? 'Waiting for the first Pi-hole poll to complete.'} Packet processing and enforcement are unaffected.</p>
         {:else}
@@ -830,83 +837,137 @@
     </section>
   {/if}
 
-  <div class="grid main-side mt-16">
-    <section class="panel">
-      <div class="panel-head">
-        <div>
-          <h3>Traffic rates</h3>
-          <div class="sub">Sampled from the engine · {history.length} points in the retained window</div>
-        </div>
-        <div class="segmented" role="group" aria-label="Chart metric">
-          <button class={metric === 'bps' ? 'active' : ''} onclick={() => (metric = 'bps')}>Throughput</button>
-          <button class={metric === 'pps' ? 'active' : ''} onclick={() => (metric = 'pps')}>Packets/s</button>
-        </div>
-      </div>
-      <div class="panel-body">
-        <TrafficChart points={history} {metric} label="Live traffic rate" height={240} />
-      </div>
-    </section>
-
-    <div class="stack">
+  <Disclosure scope="overview" section="traffic" title="Traffic charts and flow decisions">
+    <div class="grid main-side mt-16">
       <section class="panel">
-        <div class="panel-head"><h3>Detected protocols</h3><span class="muted small">cumulative</span></div>
+        <div class="panel-head">
+          <div>
+            <h3>Traffic rates</h3>
+            <div class="sub">Sampled from the engine · {history.length} points in the retained window</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Chart metric">
+            <button class={metric === 'bps' ? 'active' : ''} onclick={() => (metric = 'bps')}>Throughput</button>
+            <button class={metric === 'pps' ? 'active' : ''} onclick={() => (metric = 'pps')}>Packets/s</button>
+          </div>
+        </div>
         <div class="panel-body">
-          <BarList items={protocols} empty="No classified traffic yet." />
+          <TrafficChart points={history} {metric} label="Live traffic rate" height={240} />
         </div>
       </section>
+
+      <div class="stack">
+        <section class="panel">
+          <div class="panel-head"><h3>Detected protocols</h3><span class="muted small">cumulative</span></div>
+          <div class="panel-body">
+            <BarList items={protocols} empty="No classified traffic yet." />
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h3>Recent flow decisions</h3><span class="muted small">retained flows</span></div>
+          <div class="panel-body">
+            {#if actions.length === 0}
+              <p class="muted small">No flows yet.</p>
+            {:else}
+              <div class="stack tight">
+                {#each actions as item (item.action)}
+                  <div class="row between">
+                    <span class="pill {actionTone(item.action) === 'ok' ? 'allow' : actionTone(item.action) === 'danger' ? 'drop' : 'monitor'}">{titleCase(item.action)}</span>
+                    <span class="mono small">{formatNumber(item.value)} flows</span>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        </section>
+      </div>
+    </div>
+
+  </Disclosure>
+
+  <Disclosure scope="overview" section="recent" title="Recent activity and destinations">
+    <div class="grid main-side mt-16">
       <section class="panel">
-        <div class="panel-head"><h3>Recent flow decisions</h3><span class="muted small">retained flows</span></div>
+        <div class="panel-head">
+          <div>
+            <h3>Recent detections</h3>
+            <div class="sub">Evidence and matched rule from the real decision path</div>
+          </div>
+          <a class="btn small ghost" href="#/detections">Open inbox <ArrowUpRight size={13} /></a>
+        </div>
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th>Time</th><th>Flow</th><th>Evidence</th><th>Action</th><th>Rule</th></tr></thead>
+            <tbody>
+              {#if (data.recent_events ?? []).length === 0}
+                <tr><td colspan="5" class="empty-row">{emptyEventsText}</td></tr>
+              {:else}
+                {#each data.recent_events ?? [] as event (event.id)}
+                  <tr
+                    class="clickable"
+                    tabindex="0"
+                    role="link"
+                    aria-label={`Open detection ${event.id}`}
+                    onclick={() => router.navigate('detections', { event: event.id })}
+                    onkeydown={(keyEvent) => rowKey(keyEvent, () => router.navigate('detections', { event: event.id }))}
+                  >
+                    <td class="mono muted nowrap">{formatTime(event.ts_ms)}</td>
+                    <td>
+                      <div class="mono small">{event.src}:{event.src_port} → {event.dst}:{event.dst_port}</div>
+                      <div class="muted small">{event.protocols.slice(0, 3).join(', ') || 'unknown'}</div>
+                    </td>
+                    <td style="max-width: 310px"><div class="truncate" title={event.evidence.join(' · ')}>{event.evidence[0] ?? '—'}</div></td>
+                    <td><span class="pill {event.action}">{event.action}</span></td>
+                    <td class="mono small">{event.matched_rule ?? 'default'}</td>
+                  </tr>
+                {/each}
+              {/if}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h3>Top destinations</h3><span class="muted small">SNI / host / IP</span></div>
         <div class="panel-body">
-          {#if actions.length === 0}
-            <p class="muted small">No flows yet.</p>
-          {:else}
-            <div class="stack tight">
-              {#each actions as item (item.action)}
-                <div class="row between">
-                  <span class="pill {actionTone(item.action) === 'ok' ? 'allow' : actionTone(item.action) === 'danger' ? 'drop' : 'monitor'}">{titleCase(item.action)}</span>
-                  <span class="mono small">{formatNumber(item.value)} flows</span>
-                </div>
-              {/each}
-            </div>
-          {/if}
+          <BarList items={destinations} empty="No destination metadata yet." valueFormatter={(value) => formatBytes(value)} />
         </div>
       </section>
     </div>
-  </div>
 
-  <div class="grid main-side mt-16">
-    <section class="panel">
+    <section class="panel mt-16">
       <div class="panel-head">
         <div>
-          <h3>Recent detections</h3>
-          <div class="sub">Evidence and matched rule from the real decision path</div>
+          <h3>Recent flows</h3>
+          <div class="sub">Click a row to open the Decision Trace and structured findings</div>
         </div>
-        <a class="btn small ghost" href="#/detections">Open inbox <ArrowUpRight size={13} /></a>
+        <a class="btn small ghost" href="#/flows">All flows <ArrowUpRight size={13} /></a>
       </div>
+      <TableColumns scope="overview" label="Recent flow table columns" />
       <div class="table-wrap">
         <table class="data">
-          <thead><tr><th>Time</th><th>Flow</th><th>Evidence</th><th>Action</th><th>Rule</th></tr></thead>
+          <thead><tr><th>Client</th><th>Server</th><th>Protocols</th>{#if display.column('overview', 'target')}<th>SNI / host</th>{/if}{#if display.column('overview', 'bytes')}<th class="right">Bytes</th>{/if}<th>Confidence</th><th>Action</th></tr></thead>
           <tbody>
-            {#if (data.recent_events ?? []).length === 0}
-              <tr><td colspan="5" class="empty-row">{emptyEventsText}</td></tr>
+            {#if (data.recent_flows ?? []).length === 0}
+              <tr><td colspan={5 + display.visibleColumns('overview')} class="empty-row">
+                <EmptyState title="No flows yet" message={emptyFlowsText} />
+              </td></tr>
             {:else}
-              {#each data.recent_events ?? [] as event (event.id)}
+              {#each data.recent_flows ?? [] as flow (flow.id)}
                 <tr
                   class="clickable"
                   tabindex="0"
                   role="link"
-                  aria-label={`Open detection ${event.id}`}
-                  onclick={() => router.navigate('detections', { event: event.id })}
-                  onkeydown={(keyEvent) => rowKey(keyEvent, () => router.navigate('detections', { event: event.id }))}
+                  aria-label={`Open flow ${flow.id}`}
+                  onclick={() => openFlow(flow.id)}
+                  onkeydown={(keyEvent) => rowKey(keyEvent, () => openFlow(flow.id))}
                 >
-                  <td class="mono muted nowrap">{formatTime(event.ts_ms)}</td>
-                  <td>
-                    <div class="mono small">{event.src}:{event.src_port} → {event.dst}:{event.dst_port}</div>
-                    <div class="muted small">{event.protocols.slice(0, 3).join(', ') || 'unknown'}</div>
-                  </td>
-                  <td style="max-width: 310px"><div class="truncate" title={event.evidence.join(' · ')}>{event.evidence[0] ?? '—'}</div></td>
-                  <td><span class="pill {event.action}">{event.action}</span></td>
-                  <td class="mono small">{event.matched_rule ?? 'default'}</td>
+                  <td class="mono small">{flow.client}</td>
+                  <td class="mono small">{flow.server}</td>
+                  <td>{#each flow.detected_protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}</td>
+                  {#if display.column('overview', 'target')}<td class="small truncate" style="max-width: 220px">{flow.sni ?? flow.http_host ?? flow.dns_names[0] ?? '—'}</td>{/if}
+                  {#if display.column('overview', 'bytes')}<td class="num">{formatBytes(flow.total_bytes)}</td>{/if}
+                  <td class="num">{percent(flow.confidence)}</td>
+                  <td><span class="pill {flow.action}">{flow.action}</span></td>
                 </tr>
               {/each}
             {/if}
@@ -914,55 +975,7 @@
         </table>
       </div>
     </section>
-
-    <section class="panel">
-      <div class="panel-head"><h3>Top destinations</h3><span class="muted small">SNI / host / IP</span></div>
-      <div class="panel-body">
-        <BarList items={destinations} empty="No destination metadata yet." valueFormatter={(value) => formatBytes(value)} />
-      </div>
-    </section>
-  </div>
-
-  <section class="panel mt-16">
-    <div class="panel-head">
-      <div>
-        <h3>Recent flows</h3>
-        <div class="sub">Click a row to open the Decision Trace and structured findings</div>
-      </div>
-      <a class="btn small ghost" href="#/flows">All flows <ArrowUpRight size={13} /></a>
-    </div>
-    <div class="table-wrap">
-      <table class="data">
-        <thead><tr><th>Client</th><th>Server</th><th>Protocols</th><th>SNI / host</th><th class="right">Bytes</th><th>Confidence</th><th>Action</th></tr></thead>
-        <tbody>
-          {#if (data.recent_flows ?? []).length === 0}
-            <tr><td colspan="7" class="empty-row">
-              <EmptyState title="No flows yet" message={emptyFlowsText} />
-            </td></tr>
-          {:else}
-            {#each data.recent_flows ?? [] as flow (flow.id)}
-              <tr
-                class="clickable"
-                tabindex="0"
-                role="link"
-                aria-label={`Open flow ${flow.id}`}
-                onclick={() => openFlow(flow.id)}
-                onkeydown={(keyEvent) => rowKey(keyEvent, () => openFlow(flow.id))}
-              >
-                <td class="mono small">{flow.client}</td>
-                <td class="mono small">{flow.server}</td>
-                <td>{#each flow.detected_protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}</td>
-                <td class="small truncate" style="max-width: 220px">{flow.sni ?? flow.http_host ?? flow.dns_names[0] ?? '—'}</td>
-                <td class="num">{formatBytes(flow.total_bytes)}</td>
-                <td class="num">{percent(flow.confidence)}</td>
-                <td><span class="pill {flow.action}">{flow.action}</span></td>
-              </tr>
-            {/each}
-          {/if}
-        </tbody>
-      </table>
-    </div>
-  </section>
+  </Disclosure>
 {/if}
 
 <style>

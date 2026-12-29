@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { Save, X } from '@lucide/svelte';
+  import { ChevronRight, Save, X } from '@lucide/svelte';
   import Modal from './Modal.svelte';
   import type { Catalog, Rule } from './types';
   import { untrack } from 'svelte';
   import { parseList } from './format';
+  import { fingerprintMatchers, fingerprintMatcherLabels } from './rules';
 
   let {
     rule,
@@ -35,6 +36,7 @@
   let categories = $state<string[]>([...initial.match.categories]);
   let sni = $state(initial.match.sni.join(', '));
   let dns = $state(initial.match.dns.join(', '));
+  let fingerprints = $state(Object.fromEntries(fingerprintMatchers.map((key) => [key, initial.match[key]?.join(', ') ?? ''])));
   let direction = $state(initial.match.direction || 'either');
   let minConfidence = $state(Number((initial.match.min_confidence ?? 0).toFixed(4)));
   let maxConfidence = $state(initial.match.max_confidence === null || initial.match.max_confidence === undefined ? '' : String(Number(initial.match.max_confidence.toFixed(4))));
@@ -58,6 +60,9 @@
 
   const allTransports = $derived(catalog?.transports ?? ['tcp', 'udp', 'icmp', 'icmpv6']);
   const allCategories = $derived(catalog?.categories ?? ['proxy', 'proxy_transport', 'obfuscation', 'encrypted', 'http', 'dns']);
+  const availableFingerprints = $derived(fingerprintMatchers.filter((key) =>
+    catalog?.match_fields.some((field) => field.key === key) || (initial.match[key]?.length ?? 0) > 0,
+  ));
 
   function toggle(list: string[], value: string): string[] {
     return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
@@ -124,6 +129,7 @@
         categories,
         sni: parseList(sni),
         dns: parseList(dns),
+        ...Object.fromEntries(availableFingerprints.map((key) => [key, parseList(fingerprints[key])])),
         direction,
         min_confidence: minConfidence,
         max_confidence: maxConf,
@@ -210,6 +216,20 @@
         <label for="rule-dns">DNS globs</label>
         <input id="rule-dns" class="input mono" bind:value={dns} placeholder="*.tracker.example" />
       </div>
+      {#if availableFingerprints.length > 0}
+        <details class="disclosure span-2">
+          <summary><ChevronRight size={15} aria-hidden="true" /> Handshake fingerprint clauses</summary>
+          <div class="disclosure-content form-grid">
+            <p class="hint span-2">Separate exact values with commas. A fingerprint match alone does not establish malicious activity.</p>
+            {#each availableFingerprints as key (key)}
+              <div class="field">
+                <label for={`rule-${key}`}>{fingerprintMatcherLabels[key]}</label>
+                <input id={`rule-${key}`} class="input mono" bind:value={fingerprints[key]} />
+              </div>
+            {/each}
+          </div>
+        </details>
+      {/if}
       <div class="field">
         <label for="rule-direction">Direction</label>
         <select id="rule-direction" class="select" bind:value={direction}>

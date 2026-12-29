@@ -1,9 +1,9 @@
 {
   "revision": {
-    "label": "Axion 2.0.0 source tree (main@dfccf2c + local changes)",
+    "label": "Axion 2.0.0 source tree (main@44cad91 + local changes)",
     "version": "2.0.0",
     "ref": "main",
-    "commit": "dfccf2c",
+    "commit": "44cad91",
     "dirty": true,
     "docsUrl": "https://github.com/braydos-h/Axion/tree/main/docs"
   },
@@ -43,15 +43,15 @@
       "group": "start",
       "order": 1,
       "description": "The Axion 2.0 console is a self-contained Svelte 5 application compiled into the axion binary. It is served from the same listener as the management API - no Node.js…",
-      "headingCount": 21,
+      "headingCount": 22,
       "topHeadings": [
+        "Display preferences",
         "Opening the console",
         "First-boot setup",
-        "Screens",
-        "Keyboard shortcuts"
+        "Screens"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/CONSOLE.md",
-      "wordCount": 3740
+      "wordCount": 3942
     },
     {
       "slug": "demos",
@@ -105,7 +105,7 @@
         "QUIC Initial"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DETECTION.md",
-      "wordCount": 2492
+      "wordCount": 2730
     },
     {
       "slug": "rules",
@@ -123,7 +123,7 @@
         "Endpoint policy semantics"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RULES.md",
-      "wordCount": 2490
+      "wordCount": 2600
     },
     {
       "slug": "deployment",
@@ -159,7 +159,7 @@
         "Privilege model"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/SECURITY.md",
-      "wordCount": 3562
+      "wordCount": 3570
     },
     {
       "slug": "upgrading",
@@ -177,7 +177,7 @@
         "Upgrading to Axion 1.0"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/UPGRADING.md",
-      "wordCount": 3202
+      "wordCount": 3149
     },
     {
       "slug": "integrations",
@@ -223,7 +223,7 @@
       "group": "integrate",
       "order": 11,
       "description": "Axion exposes a small HTTP management API and serves the embedded operator console from the same listener (default 127.0.0.1:8787). There are no CORS headers and no…",
-      "headingCount": 24,
+      "headingCount": 26,
       "topHeadings": [
         "Authentication and safety model",
         "Conventions",
@@ -231,7 +231,7 @@
         "Session endpoints"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/API.md",
-      "wordCount": 4221
+      "wordCount": 4616
     },
     {
       "slug": "testing",
@@ -241,15 +241,32 @@
       "group": "integrate",
       "order": 12,
       "description": "The WSL build used native Rust 1.101 and Node 24.24. The prepared Linux x8664 artifact was built with cargo-zigbuild targeting glibc 2.28 for Ubuntu 24.04 compatibil…",
-      "headingCount": 10,
+      "headingCount": 13,
       "topHeadings": [
         "Local/CI commands",
         "Test layers",
-        "Integration testing with the mock Pi-hole server",
-        "Console bundle reproducibility"
+        "Offline parser compatibility",
+        "Parser fuzzing"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/TESTING.md",
-      "wordCount": 2879
+      "wordCount": 3770
+    },
+    {
+      "slug": "compatibility",
+      "file": "COMPATIBILITY.md",
+      "title": "Axion parser compatibility",
+      "navLabel": "Parser compatibility",
+      "group": "integrate",
+      "order": 13,
+      "description": "Measured on 29 December 2026 using an Axion 2.0.0 development build based on 44cad91. These offline tests used TShark 4.4.19, Arkime 5.8.1, Zeek 7.0.8 and Suricata 7…",
+      "headingCount": 3,
+      "topHeadings": [
+        "Measured field comparisons",
+        "Verified behavior and limits",
+        "Specification licensing"
+      ],
+      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/COMPATIBILITY.md",
+      "wordCount": 560
     },
     {
       "slug": "development",
@@ -257,7 +274,7 @@
       "title": "Development",
       "navLabel": "Development",
       "group": "integrate",
-      "order": 13,
+      "order": 14,
       "description": "Installer development: install.sh is standalone with embedded config/unit/man/ public key. Test local changes offline without touching the host with bash ./install.s…",
       "headingCount": 12,
       "topHeadings": [
@@ -275,7 +292,7 @@
       "title": "Releasing",
       "navLabel": "Releasing",
       "group": "integrate",
-      "order": 14,
+      "order": 15,
       "description": "Axion releases are cut from main with a signed/annotated-style tag matching Cargo.toml (vX.Y.Z). The release workflow verifies the tag, runs CI, builds Linux x86_64…",
       "headingCount": 10,
       "topHeadings": [
@@ -285,7 +302,7 @@
         "Release checklist"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RELEASING.md",
-      "wordCount": 1896
+      "wordCount": 1992
     },
     {
       "slug": "release-notes-v2-0-0",
@@ -293,17 +310,17 @@
       "title": "Axion v2.0.0 - Verified Install, Structured Evidence and Real-Traffic Lab",
       "navLabel": "Release notes v2.0.0",
       "group": "release",
-      "order": 15,
-      "description": "Release status: prepared, not published. No v2.0.0 tag, push or GitHub release was created for this snapshot. The latest published release remains v1.0.0. The one-fi…",
+      "order": 16,
+      "description": "Use the one-command installer or download a copy and check its checksum in an empty folder.",
       "headingCount": 5,
       "topHeadings": [
         "Highlights",
-        "Install and verify (v2.0.0 is prepared, not yet published)",
+        "Install and verify",
         "Configuration and API additions",
         "Compatibility and safety"
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/RELEASE_NOTES_v2.0.0.md",
-      "wordCount": 2172
+      "wordCount": 2114
     },
     {
       "slug": "release-notes-v1-2-0",
@@ -311,7 +328,7 @@
       "title": "Axion v1.2.0 — Unified Network Intelligence",
       "navLabel": "Release notes v1.2.0",
       "group": "release",
-      "order": 16,
+      "order": 17,
       "description": "Release status: prepared, not published. No tag, push or GitHub release was created.",
       "headingCount": 5,
       "topHeadings": [

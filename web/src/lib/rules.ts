@@ -38,3 +38,12 @@ export function reorderRules<T extends PrioritizedRule>(
   list.splice(insertAt, 0, item);
   return list;
 }
+
+export const fingerprintMatcherLabels = {
+  tls_ja3: 'JA3',
+  tls_ja3s: 'JA3S',
+  tls_ja4: 'JA4 (TLS)',
+  quic_ja4: 'JA4 (QUIC)',
+} as const;
+
+export const fingerprintMatchers = Object.keys(fingerprintMatcherLabels) as (keyof typeof fingerprintMatcherLabels)[];

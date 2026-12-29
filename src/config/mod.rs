@@ -488,6 +488,15 @@ pub struct MatchConfig {
     pub categories: Vec<String>,
     /// Glob patterns (`*` and `?`) matched case-insensitively against SNI.
     pub sni: Vec<String>,
+    /// Exact TLS or QUIC fingerprint values as emitted in flow reports.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tls_ja3: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tls_ja3s: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tls_ja4: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quic_ja4: Vec<String>,
     /// Glob patterns matched case-insensitively against observed DNS names.
     pub dns: Vec<String>,
     pub direction: DirectionMatch,
@@ -495,6 +504,43 @@ pub struct MatchConfig {
     pub max_confidence: Option<f32>,
     pub min_bytes: Option<u64>,
     pub min_duration_ms: Option<u64>,
+}
+
+impl MatchConfig {
+    pub(crate) fn fingerprint_selectors(&self) -> [(&'static str, &[String]); 4] {
+        [
+            ("tls_ja3", &self.tls_ja3),
+            ("tls_ja3s", &self.tls_ja3s),
+            ("tls_ja4", &self.tls_ja4),
+            ("quic_ja4", &self.quic_ja4),
+        ]
+    }
+}
+
+fn valid_fingerprint(field: &str, value: &str) -> bool {
+    let lowercase_hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
+    match field {
+        "tls_ja3" | "tls_ja3s" => value.len() == 32 && lowercase_hex(value.as_bytes()),
+        "tls_ja4" | "quic_ja4" => {
+            let expected_protocol = if field == "tls_ja4" { b't' } else { b'q' };
+            let bytes = value.as_bytes();
+            bytes.len() == 36
+                && bytes[0] == expected_protocol
+                && bytes[1..3].iter().all(u8::is_ascii_alphanumeric)
+                && matches!(bytes[3], b'd' | b'i')
+                && bytes[4..8].iter().all(u8::is_ascii_digit)
+                && bytes[8..10].iter().all(u8::is_ascii_alphanumeric)
+                && bytes[10] == b'_'
+                && lowercase_hex(&bytes[11..23])
+                && bytes[23] == b'_'
+                && lowercase_hex(&bytes[24..])
+        }
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1085,6 +1131,15 @@ impl Config {
                         &mut issues,
                         format!("{base}.match.max_confidence"),
                         "must be in [min_confidence, 1]",
+                    );
+                }
+            }
+            for (field, values) in rule.matcher.fingerprint_selectors() {
+                if values.iter().any(|value| !valid_fingerprint(field, value)) {
+                    push(
+                        &mut issues,
+                        format!("{base}.match.{field}"),
+                        "must use the exact fingerprint format emitted in flow reports",
                     );
                 }
             }

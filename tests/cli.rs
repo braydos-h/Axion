@@ -1,7 +1,7 @@
 //! End-to-end CLI, dashboard and rule-reload tests. These tests use the built
 //! binary and do not require root or external network access.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -34,6 +34,45 @@ fn inspect_benign_tls_extracts_sni() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["records"], 1);
     assert_eq!(json["flows"][0]["sni"], "www.example.com");
+    assert_eq!(json["flows"][0]["blocked"], false);
+}
+
+#[test]
+fn inspect_tls_fingerprints_match_reference_in_each_output_format() {
+    let path = fixture("benign_tls_pair.pcap");
+    let args = ["inspect", "--pcap", path.to_str().unwrap()];
+    let json = run(&[args.as_slice(), &["--json"]].concat());
+    let jsonl = run(&[args.as_slice(), &["--jsonl"]].concat());
+    let human = run(&args);
+    assert!(json.status.success() && jsonl.status.success() && human.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let jsonl: serde_json::Value = serde_json::from_slice(&jsonl.stdout).unwrap();
+    // Independently observed with TShark 4.4.19 and Salesforce's JA3/JA3S.
+    let expected = [
+        ("tls_ja3", "d7720554cd77bf9e8de39b62315becf7"),
+        (
+            "tls_ja3_string",
+            "771,4865-4866-4867-49195-49199,0-10-11-13-16-43,29-23-24,1-0",
+        ),
+        ("tls_ja3s", "896415616b22361262d7a961b6325cfd"),
+        ("tls_ja3s_string", "771,49199,16"),
+        ("tls_ja4", "t13d0506h2_e133e205ac38_fb71836bce29"),
+    ];
+    let human = String::from_utf8(human.stdout).unwrap();
+    for (field, value) in expected {
+        assert_eq!(json["flows"][0][field], value, "{field}");
+        assert_eq!(jsonl["snapshot"][field], value, "{field}");
+        assert!(
+            human.contains(value),
+            "{field} is missing from human output"
+        );
+    }
+    assert_eq!(json["flows"][0]["tls_grease_count"], 3);
+    let grease = serde_json::json!({
+        "cipher_suites": [0x1a1a], "extensions": [0x0a0a], "supported_groups": [0x2a2a],
+    });
+    assert_eq!(json["flows"][0]["tls_grease"], grease);
+    assert_eq!(jsonl["snapshot"]["tls_grease"], grease);
     assert_eq!(json["flows"][0]["blocked"], false);
 }
 
@@ -637,4 +676,32 @@ min_confidence = 0.5
 "#,
     );
     std::fs::write(path, config).unwrap();
+}
+
+#[test]
+fn inspect_packet_jsonl_uses_capture_order_and_decoded_metadata() {
+    let path = fixture("ipv4_fragmented_dns.pcap");
+    let path = path.to_str().unwrap();
+    let output = run(&["inspect", "--pcap", path, "--packet-jsonl"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let records: Vec<serde_json::Value> = output
+        .stdout
+        .as_slice()
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["ordinal"], 1);
+    assert_eq!(records[1]["ordinal"], 2);
+    assert_eq!(records[0]["status"], "fragment");
+    assert_eq!(records[0]["fields"]["ethernet.ethertype"], 0x0800);
+    assert_eq!(records[0]["fields"]["ip.transport_protocol"], 17);
+    assert_eq!(records[0]["fields"]["fragment.more"], false);
+    assert_eq!(records[1]["fields"]["fragment.more"], true);
+    let conflicting = run(&["inspect", "--pcap", path, "--json", "--packet-jsonl"]);
+    assert!(!conflicting.status.success());
 }

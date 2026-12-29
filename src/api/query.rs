@@ -527,6 +527,12 @@ pub(crate) fn rule_context_from_flow_direction<'a>(
         categories: &flow.categories,
         confidence: flow.confidence,
         sni: flow.sni.as_deref(),
+        fingerprints: crate::rules::ObservedFingerprints {
+            tls_ja3: flow.tls_ja3.as_deref(),
+            tls_ja3s: flow.tls_ja3s.as_deref(),
+            tls_ja4: flow.tls_ja4.as_deref(),
+            quic_ja4: flow.quic_ja4.as_deref(),
+        },
         dns_names: &flow.dns_names,
         total_bytes: flow.total_bytes,
         duration_ms: flow.duration_ms,

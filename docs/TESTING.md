@@ -152,6 +152,143 @@ validation, while the kernel-facing calls are isolated behind small helpers.
 Run a manual end-to-end check on a host with the `wireguard` module and
 `ip`/`nft` before deploying WireGuard (see [WIREGUARD.md](WIREGUARD.md)).
 
+## Offline parser compatibility
+
+Run the fast set against a locally installed TShark, or use the pinned
+container from `tests/corpus/Dockerfile.tshark`.
+
+```bash
+cargo build --locked
+python3 -m unittest discover -s tests -p test_differential.py
+python3 scripts/differential.py --axion target/debug/axion --engine tshark \
+  --require-pinned --baseline tests/corpus/baseline.json \
+  --report-dir target/differential-fast
+```
+
+Use repeatable `--engine`, `--protocol` and `--fixture` options to narrow a run.
+The runner accepts either Axion's JSON flow report or `--axion-output jsonl`.
+It also uses `axion inspect --packet-jsonl` to compare observable link, IP,
+transport and fragmentation fields by capture record where the reference
+provides packet-level data. The packet projection streams without payloads.
+When using a native Arkime executable instead of the pinned container, point
+`AXION_DIFF_ARKIME_PARSERS` at the installed Arkime parsers directory; the
+adapter fails with an execution error if that directory is missing instead of
+treating Arkime's empty session output as successful observations.
+See `--list-fixtures` and `--help` for the current selectors.
+
+```bash
+docker build -f tests/corpus/Dockerfile.tshark \
+  -t axion-differential-tshark:4.4.19 tests/corpus
+python3 scripts/differential.py --axion target/debug/axion --tier extended --download \
+  --engine tshark --docker tshark --engine arkime --docker arkime \
+  --engine zeek --docker zeek --engine suricata --docker suricata \
+  --require-pinned --baseline tests/corpus/baseline.json \
+  --report-dir target/differential-extended
+```
+
+The [corpus manifest](../tests/corpus/manifest.json) pins each external fixture
+by repository, commit, path and SHA-256. It records the fixture's licence or
+licence status and review limits. Axion stores downloaded captures in the
+local cache and verifies their checksums before use. External captures are
+used offline and kept out of the release and Git history. The local synthetic
+fixtures can be regenerated with `python3 scripts/make-fixtures.py`.
+
+The adapters emit common flow identities and normalize values only where
+reporting semantics align. Packet and flow observations are keyed
+independently. The runner distinguishes matches, confirmed Axion
+discrepancies, reference disagreements, unsupported fields, known semantic
+differences, invalid or incomplete captures and execution failures. A missing
+reference field contributes no agreement, and reference votes need supporting
+evidence before a discrepancy is confirmed. TCP retransmissions, flow
+orientation and packet versus application byte counts can prevent comparison.
+The manifest can record an exclusion for a specific fixture and reference
+version when the reference cannot consume that fixture. This appears as an
+unsupported comparison. An unexpected reference process failure fails the run.
+
+Keep the full report private because it can include flow identifiers and
+protocol values. Use `compatibility.json` or `--format sanitized` for
+aggregate reporting and console import. CI uploads sanitized artifacts.
+Check the observed field outcomes when editing the reviewed baseline. The
+runner reports regressions and has no automatic baseline writer.
+See the [measured compatibility report](COMPATIBILITY.md) for the recorded
+reference versions and field outcomes.
+
+## Parser fuzzing
+
+The separate fuzz workspace calls native parsers and reassemblers with
+libFuzzer and AddressSanitizer. The targets check parser progress and output
+invariants for link and transport frames, TLS, QUIC, DNS, HTTP, proxy and VPN
+handshakes, PCAP/PCAPNG, TCP reassembly and IPv4/IPv6 fragments. Seed from
+synthetic fixtures before an initial run. Only the fuzz workspace depends on
+libFuzzer.
+
+```bash
+rustup toolchain install nightly-2026-12-24 --profile minimal
+cargo install cargo-fuzz --version 0.13.1 --locked
+cargo +nightly-2026-12-24 fetch --locked --manifest-path fuzz/Cargo.toml
+python3 fuzz/seed.py
+for target in frames application capture reassembly; do
+  cargo +nightly-2026-12-24 fuzz run --dev "$target" -- \
+    -max_total_time=120 -timeout=5 -rss_limit_mb=1024 -max_len=65536 || break
+done
+```
+
+Increase `-max_total_time` for longer campaigns. Re-run a failing input by
+passing its path after the target and minimize it with `cargo fuzz tmin`.
+Keep an original or minimized input in a focused regression test once
+reviewed for fixture safety. CI stores per-target logs and any failing
+artifact. Cap and timeout checks cover the selected fuzz inputs and budgets.
+
+## Passive monitoring evaluations
+
+`lab/soak.py` reads a running passive daemon or repeatedly inspects an offline
+fixture. It writes aggregate-only `samples.jsonl` and `summary.json` into a
+new private directory. It exits nonzero on API failures, a daemon restart,
+capture interruption, an insufficient packet count, or a short measurement.
+Use the same Axion build and capture settings when comparing runs.
+
+```bash
+python3 lab/soak.py replay --origin synthetic --duration 10 --interval 1 \
+  --pcap tests/fixtures/benign_tls_pair.pcap --output lab/runs/soak-fixture
+```
+
+Replay records the child process CPU, peak RSS and processing time. Each
+iteration opens a new engine and reprocesses the full capture. A replay is
+useful for repeatability. Long-lived flow table and capture reliability
+require a running daemon. Use `--interval` to set the replay cadence and
+`--min-packets` to specify the minimum traffic volume for either mode.
+
+For a real-network evaluation, select an authorized interface and start
+Axion in passive monitor mode. Confirm readiness and traffic scope, and
+record the build, capture backend, snap length, worker count, hardware,
+traffic window and expected packet volume. Keep the API on loopback and
+run the sampler on the same host or through a local SSH forward. Set
+`AXION_SOAK_TOKEN` from the operator's token store if authentication is
+configured.
+
+| Requested period | `--duration` | Example sampling interval |
+|---|---:|---:|
+| 24 hours | 86400 | 60 s |
+| 72 hours | 259200 | 60 s |
+| Seven days | 604800 | 60 s |
+
+```bash
+python3 lab/soak.py live --url http://127.0.0.1:8787 --origin real-network \
+  --duration 86400 --interval 60 --min-packets 1 --output lab/runs/monitor-24h
+```
+
+For a controlled network lab, use `--origin laboratory`. Keep those
+measurements distinct from synthetic fixture replay, simulated console data
+and real-network monitoring. The sampler uses GET requests and never arms
+enforcement or modifies capture or firewall settings. Compare resident
+memory and interval CPU across the run, and inspect changes in throughput,
+flow occupancy and eviction rates, capture/queue losses, errors, truncation,
+and finalized primary protocol counts alongside readiness and uptime. An
+optional `--feedback FILE` attaches console review counts without notes or
+identifiers. Record operator-confirmed errors with their ground-truth scope.
+Treat incomplete and interrupted runs as partial and publish only the
+observed duration.
+
 ## Integration testing with the mock Pi-hole server
 
 No CI test requires a real Pi-hole installation or external network access.
@@ -245,9 +382,9 @@ locking contention and analysis mix. It is included to make the measurement
 interpretable, not as a claimed end-to-end rate. Quick-mode samples vary with
 CPU frequency and host load; rerun for publication numbers.
 
-TLS ClientHello parsing is slower than the other parsers because it builds
-metadata vectors and computes an MD5 JA3-style fingerprint. It runs only for new
-TLS flows, not every packet.
+The historical TLS sample predates the JA3 correction and JA3S/JA4 support.
+Current parsing and hashing costs depend on the observed hello messages and
+are incurred during handshake classification.
 
 A separate offline replay measurement used a generated 50,000-record pcap with
 49,999 distinct TLS flows (each flow forces classification and persistent flow

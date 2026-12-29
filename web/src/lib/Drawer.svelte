@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import { onDestroy, onMount } from 'svelte';
   import { X } from '@lucide/svelte';
+  import { focusableElements } from './focus';
 
   let {
     title,
@@ -20,15 +21,6 @@
   let panel: HTMLElement | undefined = $state();
   let previousFocus: HTMLElement | null = null;
 
-  function focusableElements(): HTMLElement[] {
-    if (!panel) return [];
-    return Array.from(
-      panel.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      ),
-    ).filter((element) => element.offsetParent !== null);
-  }
-
   onMount(() => {
     previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     panel?.focus();
@@ -45,7 +37,7 @@
       return;
     }
     if (event.key !== 'Tab') return;
-    const items = focusableElements();
+    const items = focusableElements(panel);
     if (items.length === 0) {
       event.preventDefault();
       panel?.focus();

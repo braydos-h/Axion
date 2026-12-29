@@ -744,6 +744,9 @@ fn matcher_is_empty(rule: &RuleConfig) -> bool {
         && m.protocols.is_empty()
         && m.categories.is_empty()
         && m.sni.is_empty()
+        && m.fingerprint_selectors()
+            .iter()
+            .all(|(_, values)| values.is_empty())
         && m.dns.is_empty()
         && m.min_confidence <= f32::EPSILON
         && m.max_confidence.is_none()
@@ -855,6 +858,10 @@ fn simulate_flow(flow: &FlowSnapshot, active: &Rules, candidate: &Rules) -> Opti
             "protocol": flow.protocol,
             "protocols": flow.detected_protocols,
             "sni": flow.sni,
+            "tls_ja3": flow.tls_ja3,
+            "tls_ja3s": flow.tls_ja3s,
+            "tls_ja4": flow.tls_ja4,
+            "quic_ja4": flow.quic_ja4,
             "confidence": flow.confidence,
             "bytes": flow.total_bytes,
             "current_action": flow.action,
@@ -1015,6 +1022,10 @@ async fn catalog(State(state): State<ApiState>) -> Result<Json<Value>, ApiError>
             {"key": "protocols", "type": "enum_list"},
             {"key": "categories", "type": "enum_list"},
             {"key": "sni", "type": "glob_list"},
+            {"key": "tls_ja3", "type": "string_list", "help": "Exact JA3 MD5 fingerprints"},
+            {"key": "tls_ja3s", "type": "string_list", "help": "Exact JA3S MD5 fingerprints"},
+            {"key": "tls_ja4", "type": "string_list", "help": "Exact TCP JA4 fingerprints"},
+            {"key": "quic_ja4", "type": "string_list", "help": "Exact QUIC JA4 fingerprints"},
             {"key": "dns", "type": "glob_list"},
             {"key": "direction", "type": "enum"},
             {"key": "min_confidence", "type": "float_0_1"},

@@ -69,11 +69,15 @@ def dns_response(name: str = "www.example.com", address: str = "198.51.100.20",
     return header + question + answer
 
 
-def tls_client_hello(sni: str = "www.example.com") -> bytes:
+def tls_client_hello(sni: str = "www.example.com", *, grease_in_lists: bool = False) -> bytes:
     session_id = bytes([0x22]) * 32
     ciphers = [0x1301, 0x1302, 0x1303, 0xC02B, 0xC02F]
+    group_ids = [0x001D, 0x0017, 0x0018]
+    if grease_in_lists:
+        ciphers.insert(0, 0x1A1A)
+        group_ids.insert(1, 0x2A2A)
     suites = b"".join(struct.pack("!H", c) for c in ciphers)
-    groups = b"".join(struct.pack("!H", g) for g in (0x001D, 0x0017, 0x0018))
+    groups = b"".join(struct.pack("!H", g) for g in group_ids)
     point_formats = bytes([1, 0])
 
     def ext(kind: int, value: bytes) -> bytes:
@@ -198,19 +202,15 @@ def http_response(status: int = 200) -> bytes:
     return f"HTTP/1.1 {status} {reason}\r\n{extra}Content-Length: 0\r\n\r\n".encode()
 
 
-def tls_server_hello(sni: str = "www.example.com", version: int = 0x0304) -> bytes:
+def tls12_server_hello() -> bytes:
     session_id = bytes([0x22]) * 32
-    def ext(kind, value):
-        return struct.pack("!HH", kind, len(value)) + value
-    # supported_versions selected version
-    versions = ext(43, struct.pack("!H", version))
-    alpn_protos = b"".join(bytes([len(p)]) + p for p in (b"h2", b"http/1.1"))
-    alpn = ext(16, struct.pack("!H", len(alpn_protos)) + alpn_protos)
-    extensions = versions + alpn
+    # The TLS 1.2 server selects one ALPN value and an offered TLS 1.2 suite.
+    alpn = b"\x00\x03\x02h2"
+    extensions = struct.pack("!HH", 16, len(alpn)) + alpn
     body = (
         struct.pack("!H", 0x0303) + bytes([0x33]) * 32
         + bytes([len(session_id)]) + session_id
-        + struct.pack("!H", 0x1301)
+        + struct.pack("!H", 0xC02F)
         + b"\x00"
         + struct.pack("!H", len(extensions)) + extensions
     )
@@ -268,11 +268,13 @@ def write_pcap(path: str, frames, linktype: int = 1) -> None:
     write_pcap_timed(path, [(1_700_000_000 + i, i * 1000, frame) for i, frame in enumerate(frames)], linktype)
 
 
-def write_pcap_timed(path: str, records, linktype: int = 1) -> None:
+def write_pcap_timed(path: str, records, linktype: int = 1,
+                     original_lengths: dict[int, int] | None = None) -> None:
     with open(path, "wb") as out:
         out.write(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, linktype))
-        for ts_sec, ts_usec, frame in records:
-            out.write(struct.pack("<IIII", ts_sec, ts_usec, len(frame), len(frame)))
+        lengths = original_lengths or {}
+        for index, (ts_sec, ts_usec, frame) in enumerate(records):
+            out.write(struct.pack("<IIII", ts_sec, ts_usec, len(frame), lengths.get(index, len(frame))))
             out.write(frame)
 
 
@@ -315,6 +317,17 @@ def main() -> None:
         ethernet(udp("198.51.100.53", "192.0.2.10", 53, 53002, dns_r)),
     ]
     write_pcap(os.path.join(FIXTURES, "dns_response.pcap"), dns_resp_frames)
+
+    # A generic IP protocol, a snaplen-truncated UDP frame, and a TCP header
+    # with an invalid data offset exercise capture and parser status independently.
+    other_ip = ethernet(ipv4("192.0.2.10", "198.51.100.53", 253, b"\x00\x00"))
+    malformed_tcp = bytearray(benign_http)
+    malformed_tcp[14 + 20 + 12] = 0x40
+    write_pcap_timed(os.path.join(FIXTURES, "packet_parse_status.pcap"), [
+        (1_700_000_000, 0, other_ip),
+        (1_700_000_001, 0, dns_frame[:38]),
+        (1_700_000_002, 0, malformed_tcp),
+    ], original_lengths={1: len(dns_frame)})
 
     # IPv4 fragmentation: split the complete UDP datagram at a multiple of 8.
     l4 = struct.pack("!HHHH", 53001, 53, 8 + len(dns), 0) + dns
@@ -408,9 +421,9 @@ def main() -> None:
 
     # TLS ClientHello + ServerHello pairing (offered TLS 1.3, negotiated TLS 1.2).
     tls_pair_frames = [
-        (1_700_000_040, 1000, ethernet(tcp("192.0.2.10", "198.51.100.40", 50040, 443, tls_client_hello(), seq=1000))),
+        (1_700_000_040, 1000, ethernet(tcp("192.0.2.10", "198.51.100.40", 50040, 443, tls_client_hello(grease_in_lists=True), seq=1000))),
         (1_700_000_040, 50000, ethernet(tcp("198.51.100.40", "192.0.2.10", 443, 50040,
-            tls_server_hello(version=0x0303), seq=4000))),
+            tls12_server_hello(), seq=4000))),
     ]
     write_pcap_timed(os.path.join(FIXTURES, "benign_tls_pair.pcap"), tls_pair_frames)
 

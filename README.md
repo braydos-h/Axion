@@ -291,6 +291,7 @@ axion rules validate                              # compile config without a dae
 axion rules reload                                # hot reload policy from disk
 axion inspect --pcap sample.pcap                  # offline analysis
 axion inspect --pcap sample.pcap --jsonl          # finalized flow-instance records
+axion inspect --pcap sample.pcap --packet-jsonl   # decoded packet headers and parse status
 axion inspect --pcap sample.pcap --serve          # loopback read-only console workbench
 axion demo                                        # isolated embedded fixture replay
 axion doctor [--json]                             # strict preflight, non-zero on failures
@@ -431,7 +432,7 @@ See [.env.example](.env.example).
 | HTTP forward proxy | Absolute-form request target, query/credentials redacted | 0.42 structural | No (origin can receive it) |
 | Plaintext VLESS | Version, UUID, command, target | 0.84-0.95 | Yes if complete and eligible |
 | Plaintext Trojan | 56-hex password hash + command + target | 0.97 | Yes |
-| TLS | ClientHello/ServerHello metadata, SNI, ALPN, offered vs negotiated version, JA3-style fingerprint | 0.99 | No (encrypted app) |
+| TLS | ClientHello/ServerHello metadata, SNI, ALPN, offered vs negotiated version, JA3, JA3S and JA4 | 0.99 | No (encrypted app) |
 | QUIC Initial | Header plus reassembled CRYPTO/TLS ClientHello metadata | 0.84-0.99 | No (encrypted app) |
 | HTTP/1, HTTP/2, WebSocket, gRPC | Request/frame/handshake metadata | 0.80-0.99 | No by themselves |
 | WebSocket/gRPC transport | Upgrade/content-type hint; inner payload opaque | 0.30-0.32 transport score | Only via explicit rule |
@@ -857,6 +858,29 @@ job with nftables/libpcap and `AXION_REQUIRE_PRIVILEGED_TESTS=1`) real
 AF_PACKET/libpcap capture and NFQUEUE allow/drop enforcement where skips fail.
 See [docs/TESTING.md](docs/TESTING.md) for the console browser E2E script,
 WSL commands and strict privileged-test environment.
+
+JA3 now excludes GREASE from cipher suites, extension IDs and supported
+groups while preserving their original wire values in parser metadata.
+Historical JA3 hashes for affected ClientHellos may change. Axion also
+reports JA3S for complete TLS ServerHello messages and JA4 for complete TLS
+ClientHellos over TCP or observable QUIC Initial packets. Application payloads
+require the relevant keys to inspect. Fingerprint matches alone do not prove
+malicious activity. See [Detection methodology](docs/DETECTION.md#tls).
+
+Development checks include field-level offline comparisons against TShark,
+Arkime, Zeek and Suricata, a checksum-pinned external capture corpus, bounded
+parser fuzzing and a passive-monitor evaluation sampler. The reference
+engines run only as test tools. See the
+[compatibility report](docs/COMPATIBILITY.md) and
+[reproduction commands](docs/TESTING.md#offline-parser-compatibility).
+
+The embedded console provides Compact, Standard and Advanced layouts with
+persistent section and column preferences, reset-to-default controls and
+progressive disclosure of flow details without hiding critical status or
+warnings; see [Console](docs/CONSOLE.md). Passive operational sampling, the
+bounded operations API and the documented 24-hour, 72-hour and seven-day
+real-network evaluation procedure are in
+[Passive monitoring evaluations](docs/TESTING.md#passive-monitoring-evaluations).
 
 ### Measured locally
 

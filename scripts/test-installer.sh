@@ -75,7 +75,7 @@ mkdir -p "$NFT_MOCK"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$NFT_MOCK/nft"
 chmod +x "$NFT_MOCK/nft"
 NFT_PREVIEW="$WORK/nfqueue-preview.nft"
-PATH="$NFT_MOCK:$PATH" AXION_NFQUEUE_PORTS=all AXION_MANAGEMENT_PORTS= \
+PATH="$NFT_MOCK:$PATH" AXION_NFQUEUE_PORTS=all AXION_MANAGEMENT_PORTS='' \
   bash "$NFQUEUE_HELPER" --preview --hook all --interfaces lan0,wan0 > "$NFT_PREVIEW" 2>/dev/null
 for hook in forward input output; do
   awk -v hook="$hook" '

@@ -1,11 +1,13 @@
 import { expect, test } from '@playwright/test';
 import { appPath, expectNoHorizontalOverflow, gotoApp, readClipboard, trackRuntimeErrors } from './helpers';
 
-const X86_ARCHIVE = 'axion-v1.0.0-linux-x86_64.tar.gz';
-const ARM_ARCHIVE = 'axion-v1.0.0-linux-aarch64.tar.gz';
-const X86_URL = `https://github.com/braydos-h/Axion/releases/download/v1.0.0/${X86_ARCHIVE}`;
-const ARM_URL = `https://github.com/braydos-h/Axion/releases/download/v1.0.0/${ARM_ARCHIVE}`;
-const MANIFEST_URL = 'https://github.com/braydos-h/Axion/releases/download/v1.0.0/SHA256SUMS';
+const TAG = 'v2.3.0';
+const X86_ARCHIVE = `axion-${TAG}-linux-x86_64.tar.gz`;
+const ARM_ARCHIVE = `axion-${TAG}-linux-aarch64.tar.gz`;
+const X86_URL = `https://github.com/braydos-h/Axion/releases/download/${TAG}/${X86_ARCHIVE}`;
+const ARM_URL = `https://github.com/braydos-h/Axion/releases/download/${TAG}/${ARM_ARCHIVE}`;
+const SHA_URL = `https://github.com/braydos-h/Axion/releases/download/${TAG}/SHA256SUMS`;
+const INSTALL_URL = `https://github.com/braydos-h/Axion/releases/download/${TAG}/install.sh`;
 
 function verifyCommands(archive: string): string {
   return `archive='${archive}'\nawk -v name="$archive" '$2 == name {print}' SHA256SUMS | sha256sum --check - &&\n  tar -xzf "$archive" &&\n  ./axion demo`;
@@ -17,27 +19,26 @@ test.describe('download page', () => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await gotoApp(page, '/download/');
     await expect(page.locator('h1')).toHaveText('Run Axion on Linux');
-    await expect(page.locator('.source-status')).toContainText('Verified snapshot · checked 19 Dec 2026');
-    const bodyText = await page.locator('body').innerText();
-    expect(bodyText).not.toContain('Latest stable release');
-    await expect(page.locator('.release-kicker')).toHaveText('Published stable release');
-    await expect(page.locator('.release-banner h2')).toContainText('Axion v1.0.0');
-    await expect(page.locator('.release-meta')).toContainText('Published 18 Dec 2026');
-    await expect(page.locator('.snapshot-note')).toContainText('validated offline snapshot');
-    await expect(page.locator('.dev-callout')).toContainText('v2.3.0 is prepared but not yet published');
-    await expect(page.locator('.dev-callout')).toContainText('no published v2.3.0 binary yet');
+    await expect(page.locator('.source-status')).toContainText('Live GitHub Releases data · fetched');
+    await expect(page.locator('.release-kicker')).toHaveText('Latest stable release');
+    await expect(page.locator('.release-banner h2')).toContainText('Axion v2.3.0');
+    await expect(page.locator('.release-meta')).toContainText('Published 29 Dec 2026');
+    await expect(page.locator('.snapshot-note')).toHaveCount(0);
+    await expect(page.locator('.dev-callout')).toHaveCount(0);
 
-    // Prepared one-file installer and offline candidate are clearly separated
-    // from the published v1.0.0 archive and never claim v2.3.0 is live.
+    // The published unsigned release is called out honestly and linked to the
+    // offline binary/archive path instead of a failing manifest-verification flow.
     const installer = page.locator('#one-file-installer');
-    await expect(installer).toContainText('prepared, not published');
+    await expect(installer).toContainText('Axion 2.3.0 one-file installer');
+    await expect(installer).not.toContainText('prepared, not published');
+    await expect(installer).toContainText('latest published release');
+    await expect(installer).toContainText('Unsigned release:');
+    await expect(installer).toContainText('manifest.json');
+    await expect(installer).toContainText('sha256sum --check --ignore-missing SHA256SUMS');
+    await expect(installer).toContainText('sudo ./install.sh --offline --binary ./axion');
     await expect(installer).toContainText('Quick Monitor');
     await expect(installer).toContainText('/etc/axion/axion.token');
     await expect(installer).toContainText('sudo bash ./install.sh --offline --binary ./axion');
-    await expect(installer).toContainText('Run only after the release is published');
-    await expect(installer).toContainText('sha256sum --check --ignore-missing SHA256SUMS');
-    await expect(installer).toContainText('openssl pkeyutl -verify');
-    await expect(installer).toContainText('co-hosted release SHA256SUMS');
     await expect(installer).toContainText('token that is never printed');
     await expect(installer).toContainText('at least 12 characters');
     await expect(installer).not.toContainText('/var/lib/axion/install-backups');
@@ -60,12 +61,12 @@ test.describe('download page', () => {
     await page.locator('.arch-option').filter({ hasText: 'x86_64' }).click();
     await expect(radios.nth(0)).toBeChecked();
     await expect(page.locator('.selected-file')).toHaveText(X86_ARCHIVE);
-    await expect(page.locator('.selection-size')).toContainText('4.24 MiB');
+    await expect(page.locator('.selection-size')).toContainText('5.31 MiB');
     const download = page.locator('.selection-actions a.btn-primary');
     await expect(download).toHaveAttribute('href', X86_URL);
     await expect(download).toHaveAttribute('download', X86_ARCHIVE);
     const manifests = page.locator('.selection-actions a[download="SHA256SUMS"]');
-    await expect(manifests).toHaveAttribute('href', MANIFEST_URL);
+    await expect(manifests).toHaveAttribute('href', SHA_URL);
 
     const verifyBlock = page.locator('#run-locally .code-block').first();
     await expect(verifyBlock.locator('pre code')).toHaveText(verifyCommands(X86_ARCHIVE));
@@ -78,7 +79,7 @@ test.describe('download page', () => {
 
     await verifyBlock.locator('.copy-trigger').click();
     await expect(verifyBlock.locator('.copy-trigger')).toContainText('Copied');
-    expect(await readClipboard(page)).toBe(verifyCommands(X86_ARCHIVE));
+    expect((await readClipboard(page)).replace(/\r\n/g, '\n')).toBe(verifyCommands(X86_ARCHIVE));
 
     // Switch to aarch64 — everything updates together.
     await page.locator('.arch-option').filter({ hasText: 'aarch64' }).click();
@@ -144,43 +145,47 @@ test.describe('releases page and 404 recovery', () => {
   test('lists published releases newest first with validated assets and links', async ({ page }) => {
     await gotoApp(page, '/releases/');
     await expect(page.locator('h1')).toHaveText('Releases');
-    await expect(page.locator('.source-status')).toContainText('Verified snapshot · checked 19 Dec 2026');
-    await expect(page.locator('.count-label').first()).toHaveText('1 stable release');
-    await expect(page.locator('.release-card')).toHaveCount(1);
+    await expect(page.locator('.source-status')).toContainText('Live GitHub Releases data · fetched');
+    await expect(page.locator('.count-label').first()).toHaveText('4 stable releases');
+    await expect(page.locator('.release-card')).toHaveCount(4);
     await expect(page.locator('.prerelease-section')).toHaveCount(0);
-    const card = page.locator('#v1\\.0\\.0');
+    const card = page.locator('#v2\\.3\\.0');
     await expect(card).toBeVisible();
-    await expect(card).toContainText('v1.0.0');
-    await expect(card).toContainText('18 Dec 2026');
+    await expect(card).toContainText('v2.3.0');
+    await expect(card).toContainText('29 Dec 2026');
     await expect(card).toContainText('Stable');
-    await expect(card).toContainText('First production release');
+    await expect(card).toContainText('opaque-encrypted-stream');
     const links = await card.locator('.asset-list a.asset-download').evaluateAll((elements) =>
       elements.map((el) => ({ href: el.getAttribute('href'), download: el.getAttribute('download') }))
     );
     expect(links).toEqual([
-      { href: MANIFEST_URL, download: 'SHA256SUMS' },
+      { href: INSTALL_URL, download: 'install.sh' },
+      { href: SHA_URL, download: 'SHA256SUMS' },
       { href: X86_URL, download: X86_ARCHIVE },
       { href: ARM_URL, download: ARM_ARCHIVE }
     ]);
     await expect(card.locator('.release-gh-link')).toHaveAttribute(
       'href',
-      'https://github.com/braydos-h/Axion/releases/tag/v1.0.0'
+      'https://github.com/braydos-h/Axion/releases/tag/v2.3.0'
     );
     await expect(card.locator('.release-doc-link')).toHaveAttribute(
       'href',
-      'https://github.com/braydos-h/Axion/tree/v1.0.0/docs'
+      'https://github.com/braydos-h/Axion/tree/v2.3.0/docs'
     );
     await expect(card.locator('.release-foot .link-arrow')).toHaveAttribute('href', appPath('/download/'));
+    for (const tag of ['v2.1.0', 'v2.0.0', 'v1.0.0']) {
+      await expect(page.locator(`#${tag.replace(/\./g, '\\.')}`)).toBeVisible();
+    }
     const aside = page.locator('.releases-aside');
-    await expect(aside).toContainText('Development');
-    await expect(aside).toContainText('v2.3.0');
-    await expect(aside).toContainText('validated offline snapshot');
-    await expect(aside.locator('a[href="' + appPath('/docs/release-notes-v2-3-0/') + '"]')).toBeVisible();
+    await expect(aside).not.toContainText('Development');
+    await expect(aside).toContainText('Verify before running');
+    await expect(aside).toContainText('current one-file installer');
+    await expect(aside).toContainText('public GitHub Releases API');
     await expect(aside.locator('a[href="' + appPath('/docs/upgrading/') + '"]')).toBeVisible();
     await expect(aside.locator('a[href="https://github.com/braydos-h/Axion/releases"]')).toBeVisible();
 
-    await gotoApp(page, '/releases/#v1.0.0');
-    await expect(page.locator('#v1\\.0\\.0')).toBeVisible();
+    await gotoApp(page, '/releases/#v2.3.0');
+    await expect(page.locator('#v2\\.3\\.0')).toBeVisible();
     await expectNoHorizontalOverflow(page);
   });
 

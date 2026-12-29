@@ -85,6 +85,9 @@ function validateRelease(raw) {
     if (!url.startsWith(expectedPrefix)) fail(`Release ${tag} asset ${name} has an unexpected download URL.`);
     const allowed =
       name === 'SHA256SUMS' ||
+      name === 'install.sh' ||
+      name === 'manifest.json' ||
+      name === 'manifest.json.sig' ||
       name === `axion-${tag}-linux-x86_64.tar.gz` ||
       name === `axion-${tag}-linux-aarch64.tar.gz`;
     if (!allowed) continue;
@@ -123,7 +126,7 @@ for (const raw of rawByTag.values()) {
 const stable = releases.filter((release) => !release.prerelease);
 const truncated = /rel="next"/.test(listResult.link) || listResult.data.length >= 30;
 
-if (Object.keys(rawByTag).length === 0) {
+if (rawByTag.size === 0) {
   console.warn('[refresh-releases] GitHub returned no releases; writing an empty live list (the site will show its empty state).');
 }
 

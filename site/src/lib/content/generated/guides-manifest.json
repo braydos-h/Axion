@@ -1,10 +1,10 @@
 {
   "revision": {
-    "label": "Axion 2.3.0 source tree (main@4c38348 + local changes)",
+    "label": "Axion 2.3.0 source tree (main@0de7d86)",
     "version": "2.3.0",
     "ref": "main",
-    "commit": "4c38348",
-    "dirty": true,
+    "commit": "0de7d86",
+    "dirty": false,
     "docsUrl": "https://github.com/braydos-h/Axion/tree/main/docs"
   },
   "groups": [
@@ -31,7 +31,7 @@
     {
       "id": "release",
       "label": "Release notes",
-      "description": "Release notes and prepared notes for current and previous versions."
+      "description": "Release notes for current and previous versions."
     }
   ],
   "guides": [

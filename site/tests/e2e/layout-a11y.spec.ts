@@ -163,7 +163,7 @@ test.describe('accessibility, layout and resilience', () => {
     await expect(radio).not.toBeChecked();
     await page.keyboard.press('Space');
     await expect(radio).toBeChecked();
-    await expect(page.locator('.selected-file')).toHaveText('axion-v1.0.0-linux-x86_64.tar.gz');
+    await expect(page.locator('.selected-file')).toHaveText('axion-v2.3.0-linux-x86_64.tar.gz');
 
     // Mobile menu keyboard flow.
     await page.setViewportSize({ width: 390, height: 844 });
@@ -501,7 +501,7 @@ test.describe('accessibility, layout and resilience', () => {
     await page.waitForSelector('html[data-hydrated="true"]');
     await tabUntil('x86_64 architecture radio', "el.matches('input[type=\"radio\"][name=\"download-arch\"]') && el.value === 'x86_64'");
     await page.keyboard.press('Space');
-    await expect(page.locator('.selected-file')).toHaveText('axion-v1.0.0-linux-x86_64.tar.gz');
+    await expect(page.locator('.selected-file')).toHaveText('axion-v2.3.0-linux-x86_64.tar.gz');
     await expect(page.locator('.selected-file')).toBeVisible();
   });
 

@@ -87,15 +87,15 @@ describe('documentation guide preparation', () => {
     }
   });
 
-  it('labels the docs revision and links the matching release tag when versions differ', () => {
+  it('labels the docs revision and matches the current published release tag', () => {
     expect(docsRevision.version).toBe('2.3.0');
     expect(docsRevision.ref).toBe('main');
     expect(docsRevision.label).toContain('2.3.0');
     expect(repoMeta.sourceVersion).toBe('2.3.0');
-    expect(repoMeta.latestStableTag).toBe('v1.0.0');
-    expect(docsReleaseMismatch.differs).toBe(true);
-    expect(docsReleaseMismatch.releaseTag).toBe('v1.0.0');
-    expect(docsReleaseMismatch.releaseDocsUrl).toBe('https://github.com/braydos-h/Axion/tree/v1.0.0/docs');
+    expect(repoMeta.latestStableTag).toBe('v2.3.0');
+    expect(docsReleaseMismatch.differs).toBe(false);
+    expect(docsReleaseMismatch.releaseTag).toBe('v2.3.0');
+    expect(docsReleaseMismatch.releaseDocsUrl).toBe('https://github.com/braydos-h/Axion/tree/v2.3.0/docs');
     expect(docsReleaseMismatch.docsVersion).toBe('2.3.0');
   });
 

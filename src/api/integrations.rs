@@ -920,6 +920,7 @@ mod tests {
             demo: None,
             demo_only: false,
             runtime: Some(Arc::clone(&runtime)),
+            updates: Arc::new(crate::updates::UpdateService::disabled()),
             auth: Arc::new(SessionStore::new()),
             auth_config: Arc::new(ApiAuthConfig {
                 bind: "127.0.0.1:8787".parse().unwrap(),

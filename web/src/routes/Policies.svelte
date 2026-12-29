@@ -4,6 +4,7 @@
     ArrowUpRight,
     Check,
     Copy,
+    Flag,
     FlaskConical,
     Pencil,
     Plus,
@@ -23,16 +24,20 @@
   import TraceStepList from '../lib/TraceStepList.svelte';
   import type {
     Action,
+    AuditEntry,
     Catalog,
     EndpointPolicy,
     EndpointPolicyListResponse,
+    Finding,
     MatchConfig,
     PolicyConfig,
     Rule,
     RulesPayload,
     Rule as RuleType,
+    StatusData,
     TraceStep,
   } from '../lib/types';
+  import { addFeedback, feedbackCounts, loadFeedback } from '../lib/feedback';
   import {
     actionTone,
     formatBytes,
@@ -43,11 +48,14 @@
   import { fingerprintMatchers, fingerprintMatcherLabels, reorderRules } from '../lib/rules';
   import { decisionQuestion } from '../lib/findings';
   import {
+    ENDPOINT_POLICY_PRESETS,
+    applyEndpointPolicyPreset,
     defaultEndpointPolicyForm,
     endpointPolicyExpiryLabel,
     endpointPolicyStateLabel,
     endpointPolicyStateTone,
     endpointPolicyToInput,
+    endpointTransportLabel,
     groupSimulation,
     parseEndpointPolicyForm,
     type EndpointPolicyFormValues,
@@ -63,6 +71,8 @@
       sni: string | null;
       confidence: number;
       bytes: number;
+      transport?: string;
+      findings?: Finding[];
       current_action: string;
       current_blocked: boolean;
     };
@@ -84,12 +94,20 @@
     lint: { rule: string; severity: string; message: string }[];
     candidate: {
       rule_count: number;
+      endpoint_policy_count?: number;
       allow_overrides: boolean;
       default_action: string;
       auto_block_confidence: number;
       monitor_confidence: number;
     };
     what_this_does_not_prove: string[];
+  }
+
+  interface EndpointPreview {
+    evaluated: number;
+    changed: number;
+    collateral: number;
+    items: SimItem[];
   }
 
   interface BackupInfo {
@@ -143,6 +161,15 @@
   let epErrors = $state<string[]>([]);
   let epSubmitError = $state<string | null>(null);
   let deleteEndpointId = $state<string | null>(null);
+
+  let statusData = $state<StatusData | null>(null);
+  let statusError = $state<string | null>(null);
+  let auditEntries = $state<AuditEntry[]>([]);
+  let auditError = $state<string | null>(null);
+  let epPreview = $state<EndpointPreview | null>(null);
+  let epPreviewBusy = $state(false);
+  let epPreviewError = $state<string | null>(null);
+  let localFeedback = $state(loadFeedback());
 
   let backups = $state<BackupInfo[]>([]);
   let backupsError = $state<string | null>(null);
@@ -260,6 +287,31 @@
     }
   }
 
+  async function loadStatus() {
+    try {
+      statusData = await apiFetch<StatusData>('/api/v1/overview');
+      statusError = null;
+    } catch (err) {
+      statusError = err instanceof Error ? err.message : 'Unable to load enforcement status';
+    }
+  }
+
+  async function loadAudit() {
+    try {
+      const response = await apiFetch<{ entries: AuditEntry[] }>('/api/v1/system/audit?limit=200');
+      auditEntries = (response.entries ?? [])
+        .filter(
+          (entry) =>
+            entry.action.startsWith('endpoint_policy') || entry.action === 'config.apply',
+        )
+        .slice(0, 12);
+      auditError = null;
+    } catch (err) {
+      auditEntries = [];
+      auditError = err instanceof Error ? err.message : 'Unable to load endpoint audit history';
+    }
+  }
+
   async function loadBackups() {
     try {
       const response = await apiFetch<{ backups: BackupInfo[] }>('/api/v1/config/backups');
@@ -276,6 +328,9 @@
     void load();
     void loadEndpointPolicies();
     void loadBackups();
+    void loadStatus();
+    void loadAudit();
+    localFeedback = loadFeedback();
   }
 
   function requestRefresh() {
@@ -290,6 +345,8 @@
     void load();
     void loadEndpointPolicies();
     void loadBackups();
+    void loadStatus();
+    void loadAudit();
     const timer = window.setInterval(() => (clock = Date.now()), 15000);
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (dirty) {
@@ -310,6 +367,28 @@
     lintWarnings = [];
     simKey = '';
     lintKey = '';
+  }
+
+  function addOpaqueMonitorRule() {
+    let index = 1;
+    let name = 'monitor-opaque-encrypted-streams';
+    while (draftRules.some((rule) => rule.name === name)) {
+      index++;
+      name = `monitor-opaque-encrypted-streams-${index}`;
+    }
+    const rule = newRule();
+    rule.name = name;
+    rule.description = 'Experimental weak selector: monitor opaque encrypted TCP/UDP streams (never auto-block)';
+    rule.action = 'monitor';
+    rule.log = true;
+    rule.priority = 20;
+    rule.match.protocols = ['opaque-encrypted-stream'];
+    rule.match.categories = ['obfuscation'];
+    rule.match.min_confidence = 0.15;
+    rule.match.min_bytes = 512;
+    draftRules = [...draftRules, rule];
+    editor = { rule, isNew: false };
+    toasts.ok(`Added draft monitor rule ${name}; simulate and review collateral before applying`);
   }
 
   function newRule(): Rule {
@@ -514,6 +593,76 @@
     }
   }
 
+  function enrollWithPreset(presetId: string) {
+    epForm = applyEndpointPolicyPreset(defaultEndpointPolicyForm(), presetId);
+    epErrors = [];
+    epSubmitError = null;
+    epPreviewError = null;
+    epPreview = null;
+    showEnroll = true;
+  }
+
+  function applyPreset(presetId: string) {
+    epForm = applyEndpointPolicyPreset(epForm, presetId);
+    epPreview = null;
+    epPreviewError = null;
+  }
+
+  function toggleEndpointTransport(transport: 'tcp' | 'udp') {
+    const current = epForm.transports ?? [];
+    epForm = {
+      ...epForm,
+      transports: current.includes(transport)
+        ? current.filter((item) => item !== transport)
+        : [...current, transport],
+    };
+    epPreview = null;
+    epPreviewError = null;
+  }
+
+  async function previewEndpointPolicy() {
+    if (endpointBusy || epPreviewBusy) return;
+    epSubmitError = null;
+    epPreviewError = null;
+    const parsed = parseEndpointPolicyForm(epForm, serverNowMs);
+    epErrors = parsed.errors;
+    if (!parsed.policy) return;
+    epPreviewBusy = true;
+    try {
+      const candidatePolicies = [
+        ...endpointPolicies.map(endpointPolicyToInput),
+        parsed.policy,
+      ];
+      const result = await apiFetch<SimResult>('/api/v1/rules/simulate', {
+        method: 'POST',
+        body: JSON.stringify({
+          endpoint_policies: candidatePolicies,
+          source: 'recent_flows',
+          limit: 200,
+        }),
+      });
+      const items = (result.items ?? []).filter(
+        (item) => item.changed || item.rule_changed,
+      );
+      const collateral = items.filter(
+        (item) =>
+          item.changed &&
+          ['drop', 'reject'].includes(item.candidate.action) &&
+          !['drop', 'reject'].includes(item.current.action),
+      ).length;
+      epPreview = {
+        evaluated: result.evaluated,
+        changed: result.changed,
+        collateral,
+        items: items.slice(0, 8),
+      };
+    } catch (err) {
+      epPreviewError = errorText(err, 'Could not preview endpoint policy');
+    } finally {
+      epPreviewBusy = false;
+    }
+  }
+
   async function enrollEndpointPolicy() {
     if (endpointBusy) return;
     epSubmitError = null;
@@ -529,8 +678,14 @@
       toasts.ok(`Endpoint policy ${parsed.policy.id} enrolled — no protocol-detection credit`);
       epForm = defaultEndpointPolicyForm();
       epErrors = [];
+      epPreview = null;
       showEnroll = false;
-      await Promise.all([loadEndpointPolicies(true), loadBackups()]);
+      await Promise.all([
+        loadEndpointPolicies(true),
+        loadBackups(),
+        loadStatus(),
+        loadAudit(),
+      ]);
     } catch (err) {
       epSubmitError = errorText(err, 'Could not enroll endpoint policy');
     } finally {
@@ -548,7 +703,12 @@
         body: JSON.stringify(input),
       });
       toasts.ok(`Endpoint policy ${policy.id} ${input.enabled ? 'enabled' : 'disabled'}`);
-      await Promise.all([loadEndpointPolicies(true), loadBackups()]);
+      await Promise.all([
+        loadEndpointPolicies(true),
+        loadBackups(),
+        loadStatus(),
+        loadAudit(),
+      ]);
     } catch (err) {
       toasts.error(errorText(err, 'Could not update endpoint policy'));
     } finally {
@@ -564,7 +724,12 @@
     try {
       await apiFetch(`/api/v1/endpoint-policies/${encodeURIComponent(id)}`, { method: 'DELETE' });
       toasts.ok(`Endpoint policy ${id} removed (rollback)`);
-      await Promise.all([loadEndpointPolicies(true), loadBackups()]);
+      await Promise.all([
+        loadEndpointPolicies(true),
+        loadBackups(),
+        loadStatus(),
+        loadAudit(),
+      ]);
     } catch (err) {
       toasts.error(errorText(err, 'Could not remove endpoint policy'));
     } finally {
@@ -584,7 +749,13 @@
       lastOutcome = { version: outcome.version, restart_required: outcome.restart_required, backup: outcome.backup };
       rollbackCandidate = null;
       toasts.ok(`Restored configuration backup ${name}`);
-      await Promise.all([load(true), loadEndpointPolicies(true), loadBackups()]);
+      await Promise.all([
+        load(true),
+        loadEndpointPolicies(true),
+        loadBackups(),
+        loadStatus(),
+        loadAudit(),
+      ]);
     } catch (err) {
       toasts.error(errorText(err, 'Restore failed'));
     } finally {
@@ -607,12 +778,33 @@
     catalog?.match_semantics?.finding_scoped ??
       'When protocols or categories are set, one finding must satisfy the protocol selector, category selector and min/max confidence together.',
   );
+  const proxyCoverage = $derived(catalog?.proxy_coverage ?? []);
+  const enforcementActive = $derived(
+    statusData?.enforcement_active ?? endpointPolicies.some((policy) => policy.enforcement_active),
+  );
+  const pendingFeedback = $derived(feedbackCounts(localFeedback).pending_review);
+
+  function flagSimulationFalsePositive(item: SimItem) {
+    const result = addFeedback({
+      kind: 'flow',
+      flowId: item.flow.id,
+      protocols: item.flow.protocols,
+      summary: `${item.flow.protocols.join(', ') || item.flow.protocol} · ${item.flow.client} → ${item.flow.server}`,
+      note: 'Flagged from Policy Studio simulation preview (local only)',
+    });
+    localFeedback = result.items;
+    if (result.added) {
+      toasts.warn('Stored local false-positive note (browser only; not sent to the server).');
+    } else {
+      toasts.warn('This flow is already flagged locally.');
+    }
+  }
 </script>
 
 <div class="page-header">
   <div>
     <h2>Policies</h2>
-    <p>Build rules, simulate the draft against observed traffic or a fixture, inspect grouped collateral impact, then apply atomically. Endpoint policies are separate destination denies.</p>
+    <p>Build rules, simulate the draft against observed traffic or a fixture, inspect grouped collateral impact, then apply atomically. Enroll known V2Ray/Xray/Shadowsocks endpoints as explicit endpoint policies with TCP/UDP scope, expiry, preview, counters and rollback.</p>
   </div>
   <div class="page-actions">
     {#if server}<span class="badge plain">policy v{server.version}</span>{/if}
@@ -668,6 +860,76 @@
     {#if backupsError}
       <div class="panel-body" style="padding-bottom: 0"><div class="notice warn small"><TriangleAlert size={14} /><span>Backups unavailable: {backupsError}</span></div></div>
     {/if}
+  </section>
+
+  <section class="panel mt-16" aria-labelledby="proxy-enforcement-status-title">
+    <div class="panel-head wrap-head">
+      <div>
+        <h3 id="proxy-enforcement-status-title">V2Ray / Xray / Shadowsocks detection &amp; enforcement status</h3>
+        <div class="sub">Detected protocol, suspected encrypted traffic and operator-enrolled endpoints are distinct. Endpoint policies earn no protocol-detection credit.</div>
+      </div>
+      <div class="row wrap">
+        {#if statusData}
+          <span class="badge {enforcementActive ? 'danger' : statusData.mode === 'enforce' && statusData.dry_run ? 'warn' : 'ok'}">
+            {statusData.mode === 'enforce' ? (statusData.dry_run ? 'dry-run (simulated drops only)' : enforcementActive ? 'enforcement armed' : 'enforce configured, not active') : 'monitor (no drops)'}
+          </span>
+          {#if statusData.dry_run && statusData.mode === 'enforce'}<span class="badge info">simulated / dry-run drops</span>{/if}
+        {/if}
+        {#if pendingFeedback > 0}
+          <button class="btn small ghost" type="button" onclick={() => router.navigate('detections')}>
+            <Flag size={12} /> {pendingFeedback} local FP note{pendingFeedback === 1 ? '' : 's'}
+          </button>
+        {/if}
+      </div>
+    </div>
+    <div class="panel-body stack">
+      {#if statusError}
+        <div class="notice warn small"><TriangleAlert size={14} /><span>Status unavailable: {statusError}</span></div>
+      {/if}
+      <div class="row wrap small">
+        <span class="pill">Detected protocol = deterministic decoded handshake</span>
+        <span class="pill heuristic">Suspected encrypted traffic = weak ambiguous heuristic (never auto-block)</span>
+        <span class="pill">Operator-enrolled endpoint = explicit policy (no protocol credit)</span>
+        <span class="badge danger">blocked_flows = actual enforced drop</span>
+        <span class="badge info">would_block_flows = monitor / dry-run simulation</span>
+      </div>
+      {#if proxyCoverage.length === 0}
+        <p class="hint">Reload the catalog to view the V2Ray/Xray and Shadowsocks coverage matrix. Deterministic recognition is available for observable plaintext headers only; encrypted VMess, TLS-concealed VLESS/Trojan and Shadowsocks remain opaque.</p>
+      {:else}
+        <details class="disclosure" open>
+          <summary>Proxy coverage matrix ({proxyCoverage.length} variants)</summary>
+          <div class="disclosure-content table-wrap">
+            <table class="data">
+              <thead>
+                <tr><th>Platform</th><th>Variant</th><th>Transport</th><th>Deterministic recognition</th><th>Suspected / ambiguous signal</th><th>Endpoint-policy enforcement</th><th>Unsupported / limitation</th></tr>
+              </thead>
+              <tbody>
+                {#each proxyCoverage as entry}
+                  <tr>
+                    <td class="mono small">{entry.platform}</td>
+                    <td class="small"><strong>{entry.variant}</strong></td>
+                    <td class="mono small">{entry.transport}</td>
+                    <td class="small">{entry.deterministic_recognition}</td>
+                    <td class="small">{entry.suspected_signal}</td>
+                    <td class="small">{entry.endpoint_policy_enforcement}</td>
+                    <td class="small muted">{entry.unsupported}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      {/if}
+      <div class="row wrap">
+        <button class="btn small outline" type="button" onclick={addOpaqueMonitorRule}>
+          <Plus size={12} /> Add monitor rule for opaque encrypted streams
+        </button>
+        <span class="small muted">Experimental selector: starts as monitor, validates with draft simulation/collateral preview before any apply.</span>
+      </div>
+      <p class="hint">
+        Real Xray/Shadowsocks traffic is encrypted at the proxy layer: passive analysis honestly reports the outer transport/TLS metadata and an ambiguous <span class="code-inline">opaque-encrypted-stream</span> observation where applicable. Use verified endpoint policies below for deterministic enforcement of known proxy endpoints (or a restricted outbound allowlist policy if unknown endpoints must also be denied). Do not enable blanket blocking from weak suspicion by default.
+      </p>
+    </div>
   </section>
 
   <div class="grid side-main mt-16">
@@ -795,10 +1057,21 @@
         <button class="btn small ghost" type="button" onclick={() => void loadEndpointPolicies()} disabled={endpointLoading}>
           <RefreshCw size={13} /> Refresh
         </button>
+        {#each ENDPOINT_POLICY_PRESETS as preset (preset.id)}
+          <button
+            class="btn small outline"
+            type="button"
+            onclick={() => enrollWithPreset(preset.id)}
+            disabled={!session.canManage}
+            title={`Prefill an enrollment form for a ${preset.label}; nothing is applied until you save`}
+          >
+            {preset.label} preset
+          </button>
+        {/each}
         <button
           class="btn primary small"
           type="button"
-          onclick={() => { showEnroll = !showEnroll; epErrors = []; epSubmitError = null; }}
+          onclick={() => { showEnroll = !showEnroll; epErrors = []; epSubmitError = null; epPreview = null; epPreviewError = null; }}
           disabled={!session.canManage}
         >
           <Plus size={13} /> {showEnroll ? 'Close form' : 'Enroll endpoint policy'}
@@ -811,7 +1084,7 @@
         <span><strong>No protocol-detection credit:</strong> endpoint policies kill/deny traffic by destination CIDR/port, scoped by source, owner, scope and optional expiry. They appear in Decision Trace as <span class="mono">endpoint:&lt;id&gt;</span> with source <span class="mono">endpoint_policy</span> and never create protocol findings. {endpointSemantics}</span>
       </div>
       <p class="hint">
-        Time-limited exceptions: rule exceptions do not carry an expiry in this version. Use an endpoint policy with <span class="code-inline">expires_ms</span> for time-bound denies, or a scoped allow rule you remove manually. Enrolling or rolling back writes configuration immediately (not part of the rule draft) and is recorded in the audit trail.
+        Time-limited exceptions: rules accept optional <span class="code-inline">expires_ms</span> (configured in the Rule editor), and endpoint policies have their own expiry below. Enrolling, toggling or rolling back writes configuration immediately (not part of the rule draft), is validated and backed up atomically, and is recorded in the audit history. Previewing an enrollment runs the real policy simulator against retained flows first; nothing is applied by a preview.
       </p>
       {#if !session.canManage}
         <div class="notice info small"><TriangleAlert size={14} /><span>Endpoint policy enrollment and rollback require an authenticated management session.</span></div>
@@ -831,6 +1104,12 @@
           {#if epSubmitError}
             <div class="notice danger" role="alert"><TriangleAlert size={15} /><span>{epSubmitError}</span></div>
           {/if}
+          <div class="row wrap">
+            <span class="small muted">Presets:</span>
+            {#each ENDPOINT_POLICY_PRESETS as preset (preset.id)}
+              <button class="btn small ghost" type="button" onclick={() => applyPreset(preset.id)}>{preset.label}</button>
+            {/each}
+          </div>
           <div class="form-grid">
             <div class="field">
               <label for="ep-id">Policy ID</label>
@@ -860,6 +1139,31 @@
             <div class="field">
               <label for="ep-dst-ports">Destination ports <span class="faint">(optional)</span></label>
               <input id="ep-dst-ports" class="input mono" bind:value={epForm.dstPorts} placeholder="443, 8443 (empty = all ports)" spellcheck="false" />
+            </div>
+            <div class="field">
+              <span class="label">Transport scope <span class="faint">(empty = any)</span></span>
+              <div class="row wrap" style="gap: 14px; padding-top: 6px">
+                <label class="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={epForm.transports.includes('tcp')}
+                    onchange={() => toggleEndpointTransport('tcp')}
+                  />
+                  TCP
+                </label>
+                <label class="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={epForm.transports.includes('udp')}
+                    onchange={() => toggleEndpointTransport('udp')}
+                  />
+                  UDP
+                </label>
+                <span class="small muted">
+                  {endpointTransportLabel(epForm.transports)}
+                </span>
+              </div>
+              <span class="hint">Applies to IPv4 and IPv6 flows. Uncheck both to mean any transport (legacy-compatible).</span>
             </div>
             <div class="field">
               <label for="ep-src-cidrs">Source scope CIDRs <span class="faint">(optional)</span></label>
@@ -908,12 +1212,61 @@
               </span>
             </div>
           </div>
+          {#if epPreviewError}
+            <div class="notice danger" role="alert"><TriangleAlert size={15} /><span>{epPreviewError}</span></div>
+          {/if}
+          {#if epPreview}
+            <div class="card stack" aria-label="Endpoint policy preview">
+              <div class="row wrap between">
+                <strong>Preview (simulated / dry-run only — nothing applied)</strong>
+                <span class="badge info">simulated impact</span>
+              </div>
+              <div class="notice info small">
+                <span>
+                  Evaluated <strong>{epPreview.evaluated}</strong> retained flows · <strong>{epPreview.changed}</strong> action changes · <strong>{epPreview.collateral}</strong> currently non-blocking flow(s) would become drop/reject.
+                  {#if epPreview.collateral > 0} Review the collateral rows before enrolling. {/if}
+                </span>
+              </div>
+              {#if epPreview.items.length > 0}
+                <div class="table-wrap">
+                  <table class="data">
+                    <thead><tr><th>Flow</th><th>Transport</th><th>Findings / confidence</th><th>Current</th><th>Candidate</th></tr></thead>
+                    <tbody>
+                      {#each epPreview.items as item (item.flow.id)}
+                        <tr>
+                          <td class="mono small">{item.flow.client} → {item.flow.server}</td>
+                          <td class="mono small">{item.flow.transport ?? item.flow.protocol}</td>
+                          <td class="small">
+                            {#each (item.flow.findings ?? []).slice(0, 2) as finding}
+                              <div><span class="pill">{finding.protocol}</span> <span class="mono">{percent(finding.confidence)}</span></div>
+                            {:else}
+                              <span class="muted">{item.flow.protocols.join(', ') || 'no finding'}</span>
+                            {/each}
+                          </td>
+                          <td><span class="pill {item.current.action}">{item.current.action}</span></td>
+                          <td>
+                            <span class="pill {item.candidate.action}">{item.candidate.action}</span>
+                            <div class="mono small muted">{item.candidate.matched_rule ?? 'default'}</div>
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+            </div>
+          {/if}
           <div class="row wrap between">
-            <button class="btn" type="button" onclick={() => { showEnroll = false; epErrors = []; epSubmitError = null; }} disabled={endpointBusy === 'enroll'}>Cancel</button>
-            <button class="btn primary" type="submit" disabled={endpointBusy === 'enroll' || !session.canManage}>
-              {#if endpointBusy === 'enroll'}<span class="spinner"></span>{/if}
-              {endpointBusy === 'enroll' ? 'Enrolling…' : 'Enroll endpoint policy'}
-            </button>
+            <button class="btn" type="button" onclick={() => { showEnroll = false; epErrors = []; epSubmitError = null; epPreview = null; epPreviewError = null; }} disabled={endpointBusy === 'enroll'}>Cancel</button>
+            <div class="row wrap">
+              <button class="btn" type="button" onclick={() => void previewEndpointPolicy()} disabled={epPreviewBusy || endpointBusy === 'enroll'}>
+                {#if epPreviewBusy}<span class="spinner"></span>{/if} Preview on retained flows
+              </button>
+              <button class="btn primary" type="submit" disabled={endpointBusy === 'enroll' || !session.canManage}>
+                {#if endpointBusy === 'enroll'}<span class="spinner"></span>{/if}
+                {endpointBusy === 'enroll' ? 'Enrolling…' : 'Enroll endpoint policy'}
+              </button>
+            </div>
           </div>
         </form>
       {/if}
@@ -927,7 +1280,7 @@
         <div class="table-wrap" style="border: 1px solid var(--line); border-radius: 8px">
           <table class="data">
             <thead>
-              <tr><th>Policy</th><th>Action &amp; state</th><th>Destination</th><th>Source scope</th><th>Expiry</th><th>Provenance</th><th class="right">Actions</th></tr>
+              <tr><th>Policy</th><th>Action &amp; state</th><th>Destination &amp; transport</th><th>Source scope</th><th>Flows / drops</th><th>Expiry</th><th>Provenance</th><th class="right">Actions</th></tr>
             </thead>
             <tbody>
               {#each endpointPolicies as policy (policy.id)}
@@ -936,6 +1289,7 @@
                     <div class="strong mono">{policy.id}</div>
                     {#if policy.description}<div class="small muted">{policy.description}</div>{/if}
                     {#if policy.reason}<div class="small">{policy.reason}</div>{/if}
+                    <div class="mt-4"><span class="badge plain">operator-enrolled endpoint · no protocol credit</span></div>
                   </td>
                   <td>
                     <span class="pill {policy.action}">{policy.action}</span>
@@ -944,8 +1298,21 @@
                   <td class="mono small wrap-any">
                     {policy.dst_cidrs.join(', ')}
                     <div class="muted">ports: {policy.dst_ports.length > 0 ? policy.dst_ports.join(', ') : 'all'}</div>
+                    <div class="muted">transport: {endpointTransportLabel(policy.transports)}</div>
                   </td>
                   <td class="mono small wrap-any">{policy.src_cidrs.length > 0 ? policy.src_cidrs.join(', ') : 'any client'}</td>
+                  <td class="small">
+                    <div>matched flows <strong class="mono">{policy.matched_flows ?? 0}</strong> · packet hits <strong class="mono">{policy.hits ?? 0}</strong></div>
+                    <div class="mt-4">
+                      <span class="badge {((policy.blocked_flows ?? 0) > 0) ? 'danger' : 'plain'}">actual enforced drops {policy.blocked_flows ?? 0}</span>
+                    </div>
+                    <div class="mt-4">
+                      <span class="badge info">simulated / dry-run {policy.would_block_flows ?? 0}</span>
+                    </div>
+                    {#if policy.last_hit_ms}
+                      <div class="muted mono mt-4">last hit {formatDateTime(policy.last_hit_ms)}</div>
+                    {/if}
+                  </td>
                   <td>
                     <div class="small strong">{endpointPolicyExpiryLabel(policy.expires_ms, serverNowMs)}</div>
                     {#if policy.expires_ms !== null}
@@ -985,6 +1352,38 @@
           </table>
         </div>
       {/if}
+
+      <details class="disclosure" aria-label="Endpoint policy audit history">
+        <summary>Audit history &amp; rollback ({auditEntries.length})</summary>
+        <div class="disclosure-content">
+          {#if auditError}
+            <div class="notice warn small"><TriangleAlert size={14} /><span>{auditError}</span></div>
+          {:else if auditEntries.length === 0}
+            <p class="small muted">No endpoint-policy or config-apply audit entries yet. Enroll, update, rollback or restore a backup (above) to create auditable history.</p>
+          {:else}
+            <div class="table-wrap">
+              <table class="data">
+                <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Summary</th></tr></thead>
+                <tbody>
+                  {#each auditEntries as entry (entry.id)}
+                    <tr>
+                      <td class="mono small nowrap">{formatDateTime(entry.ts_ms)}</td>
+                      <td class="mono small">{entry.actor}</td>
+                      <td class="mono small">{entry.action}</td>
+                      <td class="mono small">{entry.target}</td>
+                      <td class="small wrap-any">{entry.summary}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+          <div class="row wrap mt-8">
+            <span class="hint">Rollback options: remove an enrolled policy with <strong>Rollback</strong> above (immediate), or restore the latest configuration backup with <strong>Rollback backup</strong> in the draft toolbar.</span>
+            <button class="btn small ghost" type="button" onclick={() => router.navigate('system', { tab: 'audit' })}>Full audit trail <ArrowUpRight size={12} /></button>
+          </div>
+        </div>
+      </details>
     </div>
   </section>
 
@@ -1156,6 +1555,12 @@
                     <td>
                       {#each item.flow.protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}
                       {#if item.flow.sni}<div class="mono small muted">{item.flow.sni}</div>{/if}
+                      {#if item.flow.findings?.length}
+                        {@const strongest = item.flow.findings[0]}
+                        <div class="small muted mt-4">
+                          {strongest.protocol} · confidence {percent(strongest.confidence)} · {strongest.evidence?.[0] ?? strongest.category}
+                        </div>
+                      {/if}
                     </td>
                     <td><span class="pill {item.current.action}">{item.current.action}</span><div class="mono small muted">{item.current.matched_rule ?? 'default'}</div></td>
                     <td><span class="pill {item.candidate.action}">{item.candidate.action}</span><div class="mono small muted">{item.candidate.matched_rule ?? 'default'}</div></td>
@@ -1217,6 +1622,33 @@
       </div>
     </div>
     <p class="muted small mt-8">Draft: {selectedSim.candidate.reason}</p>
+    <div class="row wrap mt-8">
+      <span class="small muted">Transport: <span class="mono">{selectedSim.flow.transport ?? selectedSim.flow.protocol}</span> · confidence {percent(selectedSim.flow.confidence)}</span>
+      <button class="btn small ghost" type="button" onclick={() => { if (selectedSim) flagSimulationFalsePositive(selectedSim); }}>
+        <Flag size={12} /> Flag local false positive
+      </button>
+    </div>
+    {#if selectedSim.flow.findings?.length}
+      <div class="section-title">Findings and evidence</div>
+      <div class="stack tight">
+        {#each selectedSim.flow.findings as finding}
+          <div class="card">
+            <div class="row wrap">
+              <span class="pill">{finding.protocol}</span>
+              <span class="badge plain">{finding.category}</span>
+              <span class="mono small">confidence {percent(finding.confidence)}</span>
+              {#if finding.evidence_strength}<span class="small muted">{finding.evidence_strength}</span>{/if}
+            </div>
+            {#if finding.evidence?.length}
+              <ul class="stack tight small mt-4">
+                {#each finding.evidence as item}<li>{item}</li>{/each}
+              </ul>
+            {/if}
+            {#if finding.limitation}<p class="hint mt-4">{finding.limitation}</p>{/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
     <div class="section-title">Draft trace</div>
     <TraceStepList steps={selectedSim.candidate_trace} />
   </Modal>

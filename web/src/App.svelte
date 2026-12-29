@@ -33,6 +33,7 @@
   import PcapLab from './routes/PcapLab.svelte';
   import Alerts from './routes/Alerts.svelte';
   import System from './routes/System.svelte';
+  import Updates from './routes/Updates.svelte';
   import DemoLab from './routes/DemoLab.svelte';
   import Reference from './routes/Reference.svelte';
   import Setup from './routes/Setup.svelte';
@@ -48,6 +49,7 @@
     pcap: PcapLab,
     alerts: Alerts,
     system: System,
+    updates: Updates,
     demos: DemoLab,
     reference: Reference,
   };

@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch for Axion WebUI update requests
+Documentation=https://github.com/braydos-h/Axion
+After=local-fs.target
+
+[Path]
+PathExists=@AXION_REQUEST_FILE@
+Unit=axion-updater.service
+
+[Install]
+WantedBy=multi-user.target

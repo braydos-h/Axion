@@ -200,14 +200,24 @@ pub static PROTOCOLS: &[ProtocolSpec] = &[
         description: "Plaintext Trojan request header.",
     },
     ProtocolSpec {
+        id: "opaque-encrypted-stream",
+        family: "opaque",
+        layer: "heuristic",
+        category: "obfuscation",
+        evidence_strength: "weak_heuristic",
+        auto_action_eligible: false,
+        limitation: "High-entropy encrypted streams (VMess, Shadowsocks, encrypted VLESS/Trojan and benign encrypted data) are indistinguishable without keys or an observable handshake; never proof and never auto-blocked. Use explicit scoped rules or verified endpoint policies for enforcement.",
+        description: "Protocol-neutral opaque encrypted TCP/UDP stream observation (bounded, port-independent, ambiguous).",
+    },
+    ProtocolSpec {
         id: "vmess-suspected",
         family: "vmess",
         layer: "heuristic",
         category: "obfuscation",
         evidence_strength: "weak_heuristic",
         auto_action_eligible: false,
-        limitation: "Opaque high-entropy streams are indistinguishable from encrypted data; never proof.",
-        description: "Opaque high-entropy TCP stream (weak heuristic).",
+        limitation: "Deprecated legacy identifier retained for rule/API compatibility. New findings are emitted as opaque-encrypted-stream; rules referencing vmess-suspected are migrated to match it. VMess is not identified.",
+        description: "Legacy VMess-suspected identifier (deprecated alias of opaque-encrypted-stream; not emitted).",
     },
     ProtocolSpec {
         id: "reality-suspected",
@@ -295,6 +305,27 @@ pub fn lookup(id: &str) -> Option<&'static ProtocolSpec> {
     PROTOCOLS.iter().find(|spec| spec.id == id)
 }
 
+/// Migrate legacy protocol selector identifiers to their current canonical ID.
+///
+/// Existing rule/config files that select `vmess-suspected` continue to match
+/// the new protocol-neutral `opaque-encrypted-stream` finding instead of being
+/// silently attributed to VMess. The legacy registry entry remains for API
+/// consumers that enumerate historical IDs.
+pub fn canonical_id(id: &str) -> &str {
+    if id.eq_ignore_ascii_case("vmess-suspected") {
+        crate::protocols::opaque::OPAQUE_PROTOCOL_ID
+    } else {
+        id
+    }
+}
+
+/// Legacy-to-current protocol selector aliases exposed in the API catalog.
+pub fn legacy_aliases_json() -> serde_json::Value {
+    serde_json::json!({
+        "vmess-suspected": crate::protocols::opaque::OPAQUE_PROTOCOL_ID
+    })
+}
+
 pub fn ids() -> Vec<&'static str> {
     PROTOCOLS.iter().map(|spec| spec.id).collect()
 }
@@ -333,10 +364,28 @@ mod tests {
             }
             if matches!(
                 spec.id,
-                "tls" | "quic" | "websocket-transport" | "reality-suspected" | "xtls-suspected"
+                "tls"
+                    | "quic"
+                    | "websocket-transport"
+                    | "reality-suspected"
+                    | "xtls-suspected"
+                    | "opaque-encrypted-stream"
+                    | "vmess-suspected"
             ) {
                 assert!(!spec.auto_action_eligible, "{}", spec.id);
             }
         }
+    }
+
+    #[test]
+    fn legacy_vmess_selector_migrates_to_opaque_encrypted_stream() {
+        assert_eq!(canonical_id("vmess-suspected"), "opaque-encrypted-stream");
+        assert_eq!(canonical_id("VMESS-SUSPECTED"), "opaque-encrypted-stream");
+        assert_eq!(
+            canonical_id("opaque-encrypted-stream"),
+            "opaque-encrypted-stream"
+        );
+        assert!(lookup("opaque-encrypted-stream").is_some());
+        assert!(lookup("shadowsocks-suspected").is_none());
     }
 }

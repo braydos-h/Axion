@@ -114,6 +114,7 @@ class Lab:
         self.certs = self.work / "certs"
         self.vless = {}
         self.extra_proxies = {}
+        self.case_counter = 0
         self.curl_latencies_ms = []
         self.extension_latencies_ms = []
         self.gw_if_ip = "10.250.1.1"
@@ -402,7 +403,7 @@ class Lab:
 
     def start_origin(self):
         script = r'''
-import hashlib, json, os, socket, sys, threading, time
+import base64, hashlib, json, os, socket, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 bind_host = sys.argv[1]
 ports = [int(x) for x in sys.argv[2].split(",")]
@@ -437,6 +438,46 @@ class H(BaseHTTPRequestHandler):
             n = min(int(path.split("/large/",1)[1] or "0"), 8*1024*1024)
             body = (b"AXION-LAB-DATA-" * ((n // 15) + 1))[:n]
             self._send(200, body, "application/octet-stream")
+        elif path.startswith("/random/"):
+            n = min(int(path.split("/random/",1)[1] or "0"), 1024*1024)
+            out = bytearray()
+            counter = 0
+            while len(out) < n:
+                out.extend(hashlib.sha256(b"axion-lab-random" + struct.pack("!I", counter)).digest())
+                counter += 1
+            self._send(200, bytes(out[:n]), "application/octet-stream")
+        elif path == "/ws" and self.headers.get("Upgrade", "").lower() == "websocket":
+            key = self.headers.get("Sec-WebSocket-Key", "")
+            accept = base64.b64encode(hashlib.sha1(
+                (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            self.send_response(101, "Switching Protocols")
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", accept)
+            self.end_headers()
+            self.wfile.flush()
+            try:
+                head = self.rfile.read(2)
+                if len(head) == 2:
+                    opcode = head[0] & 0x0f
+                    masked = (head[1] & 0x80) != 0
+                    length = head[1] & 0x7f
+                    if length == 126:
+                        length = struct.unpack("!H", self.rfile.read(2))[0]
+                    mask = self.rfile.read(4) if masked else b"\x00\x00\x00\x00"
+                    payload = bytearray(self.rfile.read(length))
+                    for i in range(len(payload)):
+                        payload[i] ^= mask[i % 4]
+                    if opcode == 1:
+                        text = payload.decode("utf-8", "replace")
+                        entry["token"] = text.split(":", 1)[-1] if text.startswith("WS-ECHO:") else text
+                        reply = ("WS-ECHO:" + text).encode()
+                        self.wfile.write(bytes([0x81, len(reply)]) + reply)
+                        self.wfile.flush()
+            except Exception:
+                pass
+            log(entry)
+            return
         elif path == "/stream":
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -587,6 +628,17 @@ while True:
             with open(large, "wb") as f:
                 for _ in range(320):
                     f.write(chunk)
+        random_file = self.caddy_root / "random.bin"
+        if not random_file.exists():
+            # Backwards compatible persistent path in the per-run work dir.
+            with open(random_file, "wb") as f:
+                counter = 0
+                written = 0
+                while written < 1024 * 1024:
+                    block = hashlib.sha256(b"axion-lab-tls-random" + counter.to_bytes(4, "big")).digest()
+                    f.write(block)
+                    written += len(block)
+                    counter += 1
         caddyfile = self.work / "Caddyfile"
         common = "  bind %s\n  tls %s %s\n  root * %s\n  file_server\n  log {\n    output file %s\n    format json\n  }\n" % (
             self.alt_ip, self.leaf_pem, self.leaf_key, self.caddy_root, self.caddy_log
@@ -602,6 +654,53 @@ while True:
         self.wait_tcp(self.ns_srv, self.alt_ip, 8443)
         self.wait_tcp(self.ns_srv, self.alt_ip, 18444)
         self.wait_tcp(self.ns_srv, self.alt_ip, 18443)
+
+    def start_ssh_server(self):
+        """Isolated sshd/sftp server inside the server namespace (port 2222)."""
+        sshd = "/usr/sbin/sshd"
+        if not os.path.exists(sshd) or not which("ssh") or not which("sftp"):
+            self.results.setdefault("blocked_or_skipped", []).append(
+                "SSH/SFTP real transfer skipped: sshd/ssh/sftp binaries unavailable")
+            return
+        ssh_dir = self.work / "ssh"
+        ssh_dir.mkdir(exist_ok=True, mode=0o700)
+        host_key = ssh_dir / "host_ed25519"
+        client_key = ssh_dir / "client_ed25519"
+        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host_key)], check=True, timeout=20)
+        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(client_key)], check=True, timeout=20)
+        authorized = ssh_dir / "authorized_keys"
+        authorized.write_text((ssh_dir / "client_ed25519.pub").read_text())
+        os.chmod(str(authorized), 0o600)
+        os.chmod(str(host_key), 0o600)
+        os.chmod(str(client_key), 0o600)
+        config = ssh_dir / "sshd_config"
+        config.write_text(
+            "Port 2222\n"
+            "ListenAddress %s\n"
+            "HostKey %s\n"
+            "PidFile %s\n"
+            "AuthorizedKeysFile %s\n"
+            "PermitRootLogin yes\n"
+            "PubkeyAuthentication yes\n"
+            "PasswordAuthentication no\n"
+            "KbdInteractiveAuthentication no\n"
+            "UsePAM no\n"
+            "StrictModes no\n"
+            "AllowUsers root\n"
+            "Subsystem sftp internal-sftp\n"
+            "LogLevel ERROR\n"
+            % (self.srv_ip, host_key, ssh_dir / "sshd.pid", authorized)
+        )
+        try:
+            # Ensure privilege separation directory exists; normally present
+            # with the host sshd service. Do not modify host sshd config.
+            pathlib.Path("/run/sshd").mkdir(exist_ok=True)
+            self.spawn("sshd-lab", [sshd, "-D", "-f", str(config), "-E", str(ssh_dir / "sshd.log")], ns=self.ns_srv)
+            self.wait_tcp(self.ns_srv, self.srv_ip, 2222, timeout=10)
+            self.ssh_client_key = client_key
+        except Exception as exc:
+            self.results.setdefault("blocked_or_skipped", []).append(
+                "SSH/SFTP isolated sshd failed to start: %s" % str(exc)[:200])
 
     def start_gost(self):
         g = str(self.tools_bin / "gost")
@@ -641,6 +740,44 @@ while True:
         )
         if p.returncode != 0:
             raise RuntimeError("%s config failed xray -test: %s" % (label, (p.stdout + p.stderr)[-1500:]))
+
+    def start_xray_pair(self, name, srv_port, cli_port, inbound, outbound):
+        """Start an isolated Xray server+client pair for one proxy variant."""
+        xray = str(self.tools_bin / "xray")
+        freedom = {"protocol": "freedom"}
+        server = {
+            "log": {"loglevel": "warning", "error": str(self.work / ("xray-%s-server-error.log" % name))},
+            "inbounds": [inbound],
+            "outbounds": [freedom],
+        }
+        client = {
+            "log": {"loglevel": "warning", "error": str(self.work / ("xray-%s-client-error.log" % name))},
+            "inbounds": [{
+                "listen": "127.0.0.1", "port": cli_port, "protocol": "socks",
+                "settings": {"auth": "noauth", "udp": True},
+            }],
+            "outbounds": [dict({"tag": "proxy"}, **outbound)],
+        }
+        sp = self.work / ("xray-%s-server.json" % name)
+        cp = self.work / ("xray-%s-client.json" % name)
+        sp.write_text(json.dumps(server, indent=2))
+        cp.write_text(json.dumps(client, indent=2))
+        self.xray_test_config(sp, name + "-server")
+        self.xray_test_config(cp, name + "-client")
+        srv_name = "xray-%s-server" % name
+        cli_name = "xray-%s-client" % name
+        self.spawn(srv_name, [xray, "run", "-format", "json", "-config", str(sp)], ns=self.ns_srv)
+        self.wait_tcp(self.ns_srv, self.srv_ip, srv_port)
+        self.spawn(cli_name, [xray, "run", "-format", "json", "-config", str(cp)], ns=self.ns_cli)
+        self.wait_tcp(self.ns_cli, "127.0.0.1", cli_port)
+        return srv_name, cli_name
+
+    def stop_xray_pair(self, names):
+        for name in reversed(names):
+            try:
+                self.stop_proc(name)
+            except Exception:
+                pass
 
     def start_xray_extra_proxies(self):
         xray = str(self.tools_bin / "xray")
@@ -1218,10 +1355,12 @@ print("AXION_JSON " + json.dumps(out))
 '''
         return self.py_json(script, [self.srv_ip, port, token, dest_port], timeout=15)
 
-    def raw_socks5_udp_associate(self, port, dest_ip, dest_port, token):
+    def raw_socks5_udp_associate(self, port, dest_ip, dest_port, token, proxy_host=None, padded=False):
         script = r'''
 import json, socket, struct, sys
 srv = sys.argv[1]; port = int(sys.argv[2]); dest = sys.argv[3]; dport = int(sys.argv[4]); tok = sys.argv[5]
+padded = len(sys.argv) > 6 and sys.argv[6] == "1"
+payload_text = tok + ((":PAD:" + "Q" * 240) if padded else "")
 s = socket.create_connection((srv, port), timeout=6)
 tcp_port = s.getsockname()[1]
 s.sendall(b"\x05\x01\x00")
@@ -1241,10 +1380,10 @@ if greet == b"\x05\x00":
         u.settimeout(4)
         out["udp_client_port"] = u.getsockname()[1]
         out["bnd"] = "%s:%d" % (bnd_ip, bnd_port)
-        pkt = b"\x00\x00\x00\x01" + socket.inet_aton(dest) + struct.pack("!H", dport) + tok.encode()
+        pkt = b"\x00\x00\x00\x01" + socket.inet_aton(dest) + struct.pack("!H", dport) + payload_text.encode()
         try:
             u.sendto(pkt, (bnd_ip, bnd_port))
-            data, addr = u.recvfrom(2048)
+            data, addr = u.recvfrom(4096)
             out["udp_reply_len"] = len(data)
             out["echo_ok"] = (b"UDP-ECHO:" + tok.encode()) in data
         except Exception as exc:
@@ -1253,7 +1392,29 @@ if greet == b"\x05\x00":
 s.close()
 print("AXION_JSON " + json.dumps(out))
 '''
-        return self.py_json(script, [self.srv_ip, port, dest_ip, dest_port, token], timeout=15)
+        return self.py_json(
+            script,
+            [proxy_host or self.srv_ip, port, dest_ip, dest_port, token, "1" if padded else "0"],
+            timeout=15,
+        )
+
+    def udp_echo_roundtrip(self, host, port, token, timeout=4):
+        script = r'''
+import json, socket, sys
+host=sys.argv[1]; port=int(sys.argv[2]); tok=sys.argv[3].encode()
+s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(float(sys.argv[4]))
+out={"sent": False, "echo_ok": False}
+try:
+    s.sendto(tok, (host, port)); out["sent"]=True
+    data, addr = s.recvfrom(2048)
+    out["reply_len"]=len(data); out["echo_ok"]=(b"UDP-ECHO:"+tok) in data
+except Exception as exc:
+    out["error"]=str(exc)
+s.close()
+print("AXION_JSON " + json.dumps(out))
+'''
+        p, payload = self.py_json(script, [host, port, token, timeout], timeout=timeout + 5)
+        return payload or {"echo_ok": False, "error": p.stderr[-200:]}
 
     def raw_http_connect(self, port, authority, incomplete=False):
         script = r'''
@@ -1315,7 +1476,8 @@ print("AXION_JSON " + json.dumps(out))
                 obj = json.loads(line)
             except Exception:
                 continue
-            if obj.get("payload") == token:
+            payload = str(obj.get("payload") or "")
+            if payload == token or payload.startswith(token + ":"):
                 return {"found": True, "remote": obj.get("remote"), "remote_port": obj.get("remote_port"), "ts_ms": obj.get("ts_ms")}
         return {"found": False, "remote": None}
 
@@ -1381,10 +1543,17 @@ print("AXION_JSON " + json.dumps(out))
         }
 
     def add_case(self, **kw):
+        # Deterministic alternating calibration/held-out split assigned when
+        # the session is recorded. The classifier is not trained on either
+        # split; kept separate so reported metrics never reuse one cohort as
+        # both calibration and held-out evidence.
+        split = "calibration" if (self.case_counter % 2 == 0) else "held_out"
+        self.case_counter += 1
         case = {
             "run_id": self.run_id,
             "session_id": uuid.uuid4().hex[:12],
             "ts_ms": now_ms(),
+            "dataset_split": split,
             "origin_of_truth": "client_result + origin_log + server_stack + Axion_flow/event metadata",
             "direction": "client_to_server",
             "leg": "client-facing gateway veth before proxy/VPN server",
@@ -1489,6 +1658,226 @@ print("AXION_JSON " + json.dumps(out))
             flow=self.summarize_flow(flow),
             expected_protocol_present=any(f.get("protocol") == "dns" for f in self.flow_findings(flow)),
         )
+        # WebSocket application control (legitimate upgrade + masked frame).
+        tok = self.make_token()
+        ws_script = r'''
+import base64, json, os, socket, struct, sys
+host=sys.argv[1]; port=int(sys.argv[2]); tok=sys.argv[3]
+s=socket.create_connection((host, port), timeout=5)
+key=base64.b64encode(os.urandom(16)).decode()
+s.sendall(("GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (host, key)).encode())
+buf=b""
+while b"\r\n\r\n" not in buf:
+    c=s.recv(4096)
+    if not c: break
+    buf+=c
+ok = b"101" in buf.split(b"\r\n",1)[0]
+if ok:
+    payload=("WS-ECHO:"+tok).encode(); mask=b"\x11\x22\x33\x44"
+    masked=bytes(b ^ mask[i%4] for i,b in enumerate(payload))
+    s.sendall(bytes([0x81, 0x80 | len(payload)]) + mask + masked)
+    head=s.recv(2)
+    data=b""
+    if len(head)==2:
+        n=head[1]&0x7f
+        while len(data)<n:
+            c=s.recv(n-len(data))
+            if not c: break
+            data+=c
+    print("AXION_JSON " + json.dumps({"handshake_ok": ok, "echo_ok": tok.encode() in data}))
+else:
+    print("AXION_JSON " + json.dumps({"handshake_ok": False, "echo_ok": False, "head": buf[:120].decode("latin1","replace")}))
+s.close()
+'''
+        since = now_ms()
+        p, ws_payload = self.py_json(ws_script, ["origin.axion.test", 18080, tok], timeout=12)
+        time.sleep(0.2)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18080, server_ip=self.alt_ip)
+        findings = self.flow_findings(flow)
+        self.add_case(
+            scenario="baseline_websocket_app", family="baseline_websocket",
+            variant="legitimate cleartext WebSocket upgrade + frame echo",
+            expected_outer="http/websocket", configured_inner="echo app",
+            client_stack="python3 socket", server_stack="python origin 3",
+            expected_action="allow", enforcement_expectation="no default drop",
+            client_success=bool(ws_payload and ws_payload.get("echo_ok")),
+            origin_success=bool(ws_payload and ws_payload.get("echo_ok")),
+            flow=self.summarize_flow(flow),
+            expected_protocol_present=any(f.get("protocol") == "websocket" for f in findings),
+            opaque_finding_present=any(f.get("protocol") == "opaque-encrypted-stream" for f in findings),
+        )
+        # High-entropy benign HTTP download (recognized as HTTP, never opaque proxy).
+        since = now_ms()
+        p = self.curl(["--noproxy", "*", "-o", "/dev/null", "-w", "%{size_download}",
+                       "http://origin.axion.test:18080/random/262144"])
+        time.sleep(0.2)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18080, server_ip=self.alt_ip)
+        findings = self.flow_findings(flow)
+        self.add_case(
+            scenario="baseline_high_entropy_http", family="baseline_http",
+            variant="legitimate high-entropy HTTP download",
+            expected_outer="http1", configured_inner="random binary",
+            client_stack="curl", server_stack="python origin 3",
+            expected_action="allow", enforcement_expectation="no default drop",
+            client_success=(p.returncode == 0 and int(p.stdout.strip() or "0") >= 262144),
+            origin_success=(p.returncode == 0),
+            flow=self.summarize_flow(flow),
+            expected_protocol_present=any(f.get("protocol") == "http1" for f in findings),
+            opaque_finding_present=any(f.get("protocol") == "opaque-encrypted-stream" for f in findings),
+        )
+        # High-entropy benign HTTPS download (TLS metadata only; no opaque proxy claim).
+        since = now_ms()
+        p = self.curl(["--noproxy", "*", "--cacert", str(self.ca_pem), "-o", "/dev/null",
+                       "-w", "%{size_download}", "https://origin.axion.test:18444/random.bin"])
+        time.sleep(0.2)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18444, server_ip=self.alt_ip)
+        findings = self.flow_findings(flow)
+        self.add_case(
+            scenario="baseline_high_entropy_https", family="baseline_tls",
+            variant="legitimate high-entropy HTTPS download",
+            expected_outer="tls", configured_inner="random binary",
+            client_stack="curl", server_stack="caddy 2.11.9",
+            expected_action="allow", enforcement_expectation="no default drop",
+            client_success=(p.returncode == 0 and int(p.stdout.strip() or "0") >= 1000000),
+            origin_success=(p.returncode == 0),
+            flow=self.summarize_flow(flow),
+            expected_protocol_present=any(f.get("protocol") == "tls" for f in findings),
+            opaque_finding_present=any(f.get("protocol") == "opaque-encrypted-stream" for f in findings),
+        )
+        # Streaming response control.
+        since = now_ms()
+        p = self.curl(["--noproxy", "*", "http://origin.axion.test:18080/stream"])
+        time.sleep(0.2)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=18080, server_ip=self.alt_ip)
+        findings = self.flow_findings(flow)
+        self.add_case(
+            scenario="baseline_streaming", family="baseline_http",
+            variant="chunked streaming HTTP response",
+            expected_outer="http1", configured_inner="text stream",
+            client_stack="curl", server_stack="python origin 3",
+            expected_action="allow", enforcement_expectation="no default drop",
+            client_success=(p.returncode == 0 and "chunk-7" in p.stdout),
+            origin_success=(p.returncode == 0),
+            flow=self.summarize_flow(flow),
+            expected_protocol_present=any(f.get("protocol") == "http1" for f in findings),
+        )
+        # Legitimate UDP echo control (short payload: no finding expected).
+        tok = self.make_token()
+        since = now_ms()
+        udp_payload = self.udp_echo_roundtrip(self.alt_ip, 19090, tok)
+        time.sleep(0.2)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=19090, server_ip=self.alt_ip, protocol="udp")
+        findings = self.flow_findings(flow)
+        self.add_case(
+            scenario="baseline_udp_echo", family="baseline_udp",
+            variant="legitimate direct UDP echo",
+            expected_outer="udp", configured_inner="echo app",
+            client_stack="python3 socket", server_stack="python UDP echo",
+            expected_action="allow", enforcement_expectation="no default drop",
+            client_success=bool(udp_payload.get("echo_ok")), origin_success=bool(udp_payload.get("echo_ok")),
+            flow=self.summarize_flow(flow), expected_protocol_present=None,
+            opaque_finding_present=any(f.get("protocol") == "opaque-encrypted-stream" for f in findings),
+            protocol_labels=[f.get("protocol") for f in findings],
+        )
+        # Legitimate high-entropy UDP echo control: opaque heuristic may appear
+        # but must remain weak/non-blocking and never attributed to VMess/SS.
+        tok = self.make_token()
+        udp_high = ("UH" + tok + "-").encode() + b"".join(
+            hashlib.sha512(("axion-udp-control-%d" % i).encode()).digest() for i in range(8)
+        )
+        udp_script = r'''
+import base64, json, socket, sys
+host=sys.argv[1]; port=int(sys.argv[2]); payload=base64.b64decode(sys.argv[3])
+s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(4)
+out={"echo_ok": False, "sent": len(payload)}
+try:
+    s.sendto(payload, (host, port)); data, addr = s.recvfrom(4096)
+    out["reply_len"]=len(data); out["echo_ok"]=data.startswith(b"UDP-ECHO:")
+except Exception as exc:
+    out["error"]=str(exc)
+s.close()
+print("AXION_JSON " + json.dumps(out))
+'''
+        since = now_ms()
+        p, udp_high_payload = self.py_json(
+            udp_script, [self.alt_ip, 19090, base64.b64encode(udp_high).decode("ascii")], timeout=10)
+        time.sleep(0.2)
+        flows = self.query_flows_since(since)
+        flow = self.match_flow(flows, server_port=19090, server_ip=self.alt_ip, protocol="udp")
+        findings = self.flow_findings(flow)
+        self.add_case(
+            scenario="baseline_udp_high_entropy", family="baseline_udp",
+            variant="legitimate high-entropy UDP application payload",
+            expected_outer="udp", configured_inner="echo app",
+            client_stack="python3 socket", server_stack="python UDP echo",
+            expected_action="allow", enforcement_expectation="weak opaque finding may appear; never auto-block",
+            client_success=bool(udp_high_payload and udp_high_payload.get("echo_ok")),
+            origin_success=bool(udp_high_payload and udp_high_payload.get("echo_ok")),
+            flow=self.summarize_flow(flow), expected_protocol_present=None,
+            opaque_finding_present=any(f.get("protocol") == "opaque-encrypted-stream" for f in findings),
+            vmess_suspected_finding_present=any(f.get("protocol") == "vmess-suspected" for f in findings),
+            protocol_labels=[f.get("protocol") for f in findings],
+            auto_blocked=bool(flow and flow.get("action") in ("drop", "reject")),
+        )
+        # Isolated SSH/SFTP controls (real sshd inside server namespace).
+        ssh_key = getattr(self, "ssh_client_key", None)
+        if ssh_key:
+            tok = self.make_token()
+            since = now_ms()
+            ssh_args = ["ssh", "-i", str(ssh_key), "-o", "StrictHostKeyChecking=no",
+                        "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+                        "-o", "ConnectTimeout=5", "-p", "2222", "root@" + self.srv_ip,
+                        "echo SSH-TEST:" + tok]
+            p = run(ssh_args, ns=self.ns_cli, timeout=15)
+            time.sleep(0.2)
+            flows = self.query_flows_since(since)
+            flow = self.match_flow(flows, server_port=2222, server_ip=self.srv_ip)
+            findings = self.flow_findings(flow)
+            ssh_ok = p.returncode == 0 and tok in p.stdout
+            self.add_case(
+                scenario="baseline_ssh", family="baseline_ssh",
+                variant="isolated SSH exec session", expected_outer="ssh", configured_inner="shell",
+                client_stack="openssh client", server_stack="isolated sshd (port 2222)",
+                expected_action="allow", enforcement_expectation="no default drop",
+                client_success=ssh_ok, origin_success=ssh_ok, flow=self.summarize_flow(flow),
+                expected_protocol_present=any(f.get("protocol") == "ssh" for f in findings),
+            )
+            # SFTP upload + download over the same isolated sshd.
+            local_up = self.work / ("sftp-up-%s.txt" % tok)
+            local_down = self.work / ("sftp-down-%s.txt" % tok)
+            remote_file = "/tmp/axion-lab-sftp-%s.txt" % tok
+            local_up.write_text("SFTP-DATA-%s\n" % tok)
+            batch = "put %s %s\nget %s %s\n" % (local_up, remote_file, remote_file, local_down)
+            since = now_ms()
+            p = run(["sftp", "-b", "-", "-i", str(ssh_key), "-o", "StrictHostKeyChecking=no",
+                     "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+                     "-o", "ConnectTimeout=5", "-P", "2222", "root@" + self.srv_ip],
+                    ns=self.ns_cli, timeout=15, input_text=batch)
+            time.sleep(0.2)
+            flows = self.query_flows_since(since)
+            flow = self.match_flow(flows, server_port=2222, server_ip=self.srv_ip)
+            findings = self.flow_findings(flow)
+            sftp_ok = (p.returncode == 0 and local_down.exists() and
+                       local_down.read_text() == local_up.read_text())
+            for tmp in (local_up, local_down, pathlib.Path(remote_file)):
+                try:
+                    tmp.unlink()
+                except Exception:
+                    pass
+            self.add_case(
+                scenario="baseline_sftp", family="baseline_sftp",
+                variant="isolated SFTP upload + download", expected_outer="ssh/sftp",
+                configured_inner="sftp subsystem",
+                client_stack="openssh sftp client", server_stack="isolated sshd internal-sftp",
+                expected_action="allow", enforcement_expectation="no default drop",
+                client_success=sftp_ok, origin_success=sftp_ok, flow=self.summarize_flow(flow),
+                expected_protocol_present=any(f.get("protocol") == "ssh" for f in findings),
+            )
 
     def scenario_socks5(self):
         # no-auth IPv4 CONNECT
@@ -2275,7 +2664,7 @@ print("AXION_JSON " + json.dumps(out))
              "abstain: outer TLS metadata only; inner Trojan not claimed (weak reality-suspected heuristic may appear and is non-blocking)"),
             ("shadowsocks_aead_xray", "shadowsocks", 19086, 18451, "Shadowsocks AEAD TCP",
              "encrypted tcp (no outer TLS)", "shadowsocks-aead", False,
-             "abstain: opaque encrypted TCP; no inner protocol claim (a weak high-entropy vmess-suspected heuristic may appear and is never auto-block eligible)"),
+             "abstain: opaque encrypted TCP; no inner protocol claim (a weak protocol-neutral opaque-encrypted-stream observation may appear and is never auto-block eligible)"),
         ]
         extra_results = {}
         for scenario, family, cli_port, srv_port, variant, outer, inner, expect_tls, classification in family_specs:
@@ -2315,6 +2704,273 @@ print("AXION_JSON " + json.dumps(out))
                 "classification": case["classification"],
             }
         self.results["extra_proxies_results"] = extra_results
+
+    def scenario_proxy_variants(self):
+        """Real-traffic coverage for V2Ray/Xray and Shadowsocks variants.
+
+        Pairs are started one at a time and stopped immediately after the
+        transfer so constrained VPS hosts keep bounded memory use. Every
+        transfer is verified against the controlled origin; classification
+        expectations are honest: deterministic only for observable plaintext
+        headers, otherwise outer transport/TLS metadata or an ambiguous
+        protocol-neutral opaque-encrypted-stream observation, never a specific
+        VMess/Shadowsocks attribution and never an automatic block.
+        """
+        tls_leaf = {"certificates": [{"certificateFile": str(self.leaf_pem), "keyFile": str(self.leaf_key)}]}
+        verify_ca = [{"usage": "verify", "certificateFile": str(self.ca_pem)}]
+        tls_client = {"serverName": "origin.axion.test", "certificates": verify_ca}
+
+        uid = str(uuid.uuid4())
+        variants = []
+        # V2Ray/Xray VMess AEAD variants.
+        def vmess_specs():
+            defs = [
+                ("vmess_tcp_aead_xray", "vmess_tcp", "VMess AEAD over TCP", "tcp", "tcp", False),
+                ("vmess_tls_xray", "vmess_tls", "VMess AEAD over TLS", "tcp", "tcp", True),
+                ("vmess_ws_xray", "vmess_ws", "VMess AEAD over WebSocket (cleartext)", "ws", "ws", False),
+                ("vmess_grpc_xray", "vmess_grpc", "VMess AEAD over gRPC (cleartext)", "grpc", "grpc", False),
+            ]
+            for idx, (scenario, family, variant, server_net, client_net, use_tls) in enumerate(defs):
+                stream_srv = {"network": server_net}
+                stream_cli = {"network": client_net}
+                if server_net == "ws":
+                    stream_srv["wsSettings"] = {"path": "/vmess"}
+                    stream_cli["wsSettings"] = {"path": "/vmess"}
+                if server_net == "grpc":
+                    stream_srv["grpcSettings"] = {"serviceName": "vmessgrpc"}
+                    stream_cli["grpcSettings"] = {"serviceName": "vmessgrpc"}
+                if use_tls:
+                    stream_srv["security"] = "tls"
+                    stream_srv["tlsSettings"] = tls_leaf
+                    stream_cli["security"] = "tls"
+                    stream_cli["tlsSettings"] = tls_client
+                variants.append({
+                    "scenario": scenario, "family": family, "variant": variant,
+                    "srv_port": 18460 + idx, "cli_port": 19100 + idx,
+                    "inbound": lambda p, sn=stream_srv, n=server_net: {
+                        "listen": self.srv_ip, "port": p, "protocol": "vmess",
+                        "settings": {"clients": [{"id": uid, "alterId": 0}]},
+                        "streamSettings": sn,
+                    },
+                    "outbound": lambda p, cn=stream_cli: {
+                        "protocol": "vmess",
+                        "settings": {"vnext": [{"address": self.srv_ip, "port": p, "users": [{"id": uid, "alterId": 0, "security": "auto"}]}]},
+                        "streamSettings": cn,
+                    },
+                    "outer": "tls" if use_tls else ("http/websocket" if server_net == "ws" else "http2/grpc" if server_net == "grpc" else "opaque tcp"),
+                    "inner": "vmess (encrypted)",
+                    "visibility": "outer TLS metadata only; inner VMess concealed" if use_tls else (
+                        "cleartext WebSocket upgrade; inner VMess payload not claimed" if server_net == "ws" else
+                        "cleartext HTTP/2/gRPC transport metadata; inner VMess payload not claimed" if server_net == "grpc" else
+                        "opaque encrypted TCP (no outer TLS)"),
+                    "expect_tls": use_tls,
+                })
+        vmess_specs()
+
+        # VLESS over WebSocket, gRPC and XHTTP (inner VLESS encrypted/obscured
+        # by the transport; no plaintext VLESS header claim).
+        for idx, (scenario, family, variant, net, path) in enumerate([
+            ("vless_ws_xray", "vless_ws", "VLESS over WebSocket (cleartext)", "ws", "/vless"),
+            ("vless_grpc_xray", "vless_grpc", "VLESS over gRPC (cleartext)", "grpc", "vlessgrpc"),
+            ("vless_xhttp_xray", "vless_xhttp", "VLESS over XHTTP (cleartext)", "xhttp", "/xhttp"),
+        ]):
+            stream = {"network": net}
+            if net == "ws":
+                stream["wsSettings"] = {"path": path}
+            elif net == "grpc":
+                stream["grpcSettings"] = {"serviceName": path}
+            else:
+                stream["xhttpSettings"] = {"path": path}
+            uid2 = str(uuid.uuid4())
+            variants.append({
+                "scenario": scenario, "family": family, "variant": variant,
+                "srv_port": 18470 + idx, "cli_port": 19110 + idx,
+                "inbound": lambda p, st=stream, u=uid2: {
+                    "listen": self.srv_ip, "port": p, "protocol": "vless",
+                    "settings": {"decryption": "none", "clients": [{"id": u, "flow": ""}]},
+                    "streamSettings": st,
+                },
+                "outbound": lambda p, st=stream, u=uid2: {
+                    "protocol": "vless",
+                    "settings": {"vnext": [{"address": self.srv_ip, "port": p, "users": [{"id": u, "encryption": "none", "flow": ""}]}]},
+                    "streamSettings": st,
+                },
+                "outer": "http/websocket" if net == "ws" else ("http2/grpc" if net == "grpc" else "http/xhttp"),
+                "inner": "vless (obscured/encrypted by transport)",
+                "visibility": "cleartext HTTP-based transport handshake only; inner VLESS not claimed",
+                "expect_tls": False,
+            })
+
+        # Shadowsocks 2017 AEAD ciphers, 2022 methods, and transport wrappers.
+        ss_cases = [
+            ("shadowsocks_aes128gcm_xray", "shadowsocks", "Shadowsocks AEAD 2017 AES-128-GCM TCP", "aes-128-gcm", None),
+            ("shadowsocks_chacha20_xray", "shadowsocks", "Shadowsocks AEAD 2017 ChaCha20-IETF-Poly1305 TCP", "chacha20-ietf-poly1305", None),
+            ("shadowsocks_2022_aes128_xray", "shadowsocks_2022", "Shadowsocks AEAD-2022 AES-128-GCM TCP", "2022-blake3-aes-128-gcm", None),
+            ("shadowsocks_2022_aes256_xray", "shadowsocks_2022", "Shadowsocks AEAD-2022 AES-256-GCM TCP", "2022-blake3-aes-256-gcm", None),
+            ("shadowsocks_ws_xray", "shadowsocks_transport", "Shadowsocks AEAD over WebSocket (cleartext)", "aes-256-gcm", "ws"),
+            ("shadowsocks_tls_xray", "shadowsocks_transport", "Shadowsocks AEAD over TLS", "aes-256-gcm", "tls"),
+        ]
+        for idx, (scenario, family, variant, method, wrapper) in enumerate(ss_cases):
+            if method.startswith("2022-"):
+                keylen = 16 if "aes-128" in method else 32
+                password = base64.b64encode(os.urandom(keylen)).decode()
+            else:
+                password = secrets.token_hex(16)
+            stream_srv = {"network": "tcp"}
+            stream_cli = {"network": "tcp"}
+            if wrapper == "ws":
+                stream_srv = {"network": "ws", "wsSettings": {"path": "/ss"}}
+                stream_cli = {"network": "ws", "wsSettings": {"path": "/ss"}}
+            elif wrapper == "tls":
+                stream_srv = {"network": "tcp", "security": "tls", "tlsSettings": tls_leaf}
+                stream_cli = {"network": "tcp", "security": "tls", "tlsSettings": tls_client}
+            ss_srv_port = 18480 + idx
+            ss_cli_port = 19120 + idx
+            variants.append({
+                "scenario": scenario, "family": family, "variant": variant,
+                "srv_port": ss_srv_port, "cli_port": ss_cli_port,
+                "inbound": lambda p, m=method, pw=password, st=stream_srv: {
+                    "listen": self.srv_ip, "port": p, "protocol": "shadowsocks",
+                    "settings": {"method": m, "password": pw, "network": "tcp,udp"},
+                    "streamSettings": st,
+                },
+                "outbound": lambda p, m=method, pw=password, st=stream_cli: {
+                    "protocol": "shadowsocks",
+                    "settings": {"servers": [{"address": self.srv_ip, "port": p, "method": m, "password": pw}]},
+                    "streamSettings": st,
+                },
+                "outer": "tls" if wrapper == "tls" else ("http/websocket" if wrapper == "ws" else "opaque tcp"),
+                "inner": f"shadowsocks {method} (encrypted)",
+                "visibility": "outer TLS metadata only; inner Shadowsocks concealed" if wrapper == "tls" else (
+                    "cleartext WebSocket upgrade; inner Shadowsocks payload not claimed" if wrapper == "ws" else
+                    "opaque encrypted TCP (no outer TLS)"),
+                "expect_tls": wrapper == "tls",
+            })
+
+        variant_results = {}
+        for spec in variants:
+            started = []
+            try:
+                started = list(self.start_xray_pair(
+                    spec["scenario"], spec["srv_port"], spec["cli_port"],
+                    spec["inbound"](spec["srv_port"]), spec["outbound"](spec["srv_port"]),
+                ))
+                tok = self.make_token()
+                body = self.create_tls_token_file(tok)
+                since = now_ms()
+                p = self.curl(
+                    ["--socks5-hostname", "127.0.0.1:%d" % spec["cli_port"], "--cacert", str(self.ca_pem),
+                     "https://origin.axion.test:18444/t/%s.txt" % tok],
+                    timeout=25,
+                )
+                time.sleep(0.25)
+                flows = self.query_flows_since(since)
+                flow = self.match_flow(flows, server_port=spec["srv_port"], server_ip=self.srv_ip)
+                origin = self.origin_success(tok, "https")
+                findings = self.flow_findings(flow)
+                client_ok = p.returncode == 0 and body in p.stdout
+                tls_present = any(f.get("protocol") == "tls" for f in findings)
+                opaque_present = any(f.get("protocol") == "opaque-encrypted-stream" for f in findings)
+                vmess_legacy = any(f.get("protocol") == "vmess-suspected" for f in findings)
+                plaintext_vless = any(f.get("protocol") == "xray-vless" for f in findings)
+                sh_finding = any(f.get("protocol") in ("shadowsocks-suspected", "shadowsocks") for f in findings)
+                auto_blocked = bool(flow and flow.get("action") in ("drop", "reject"))
+                case = self.add_case(
+                    scenario=spec["scenario"], family=spec["family"], variant=spec["variant"],
+                    expected_outer=spec["outer"], configured_inner=spec["inner"],
+                    client_stack="xray 26.3.27 client (local SOCKS -> outbound)",
+                    server_stack="xray 26.3.27 server inbound with lab CA",
+                    expected_action="allow / abstain (no default block on encrypted proxy)",
+                    enforcement_expectation="never auto-block from encrypted-stream suspicion; use explicit endpoint policy for known endpoints",
+                    client_success=client_ok, origin_success=origin["found"], origin_remote=origin.get("remote"),
+                    flow=self.summarize_flow(flow), expected_protocol_present=None,
+                    protocol_labels=[f.get("protocol") for f in findings],
+                    tls_finding_present=tls_present,
+                    opaque_finding_present=opaque_present,
+                    plaintext_vless_finding_present=plaintext_vless,
+                    vmess_suspected_finding_present=vmess_legacy,
+                    shadowsocks_specific_finding_present=sh_finding,
+                    classification="abstain: " + spec["visibility"],
+                    visibility=spec["visibility"],
+                    auto_blocked=auto_blocked,
+                )
+                variant_results[spec["scenario"]] = {
+                    "session_id": case["session_id"], "client_success": client_ok,
+                    "origin_success": origin["found"], "protocol_findings": case["protocol_labels"],
+                    "classification": case["classification"], "opaque_finding_present": opaque_present,
+                    "vmess_suspected_finding_present": vmess_legacy,
+                    "shadowsocks_specific_finding_present": sh_finding,
+                    "auto_blocked": auto_blocked,
+                }
+            except Exception as exc:
+                variant_results[spec["scenario"]] = {"status": "failed", "error": str(exc)[:500]}
+            finally:
+                self.stop_xray_pair(started)
+
+        # Shadowsocks UDP relay (AEAD 2017 and 2022), verified with the
+        # controlled UDP echo origin through the local SOCKS UDP ASSOCIATE.
+        for scenario, family, method, srv_port, cli_port in (
+            ("shadowsocks_udp_aead_xray", "shadowsocks_udp", "aes-256-gcm", 18490, 19130),
+            ("shadowsocks_udp_2022_xray", "shadowsocks_udp", "2022-blake3-aes-128-gcm", 18491, 19131),
+        ):
+            started = []
+            if method.startswith("2022-"):
+                password = base64.b64encode(os.urandom(16)).decode()
+            else:
+                password = secrets.token_hex(16)
+            try:
+                started = list(self.start_xray_pair(
+                    scenario, srv_port, cli_port,
+                    {
+                        "listen": self.srv_ip, "port": srv_port, "protocol": "shadowsocks",
+                        "settings": {"method": method, "password": password, "network": "tcp,udp"},
+                    },
+                    {
+                        "protocol": "shadowsocks",
+                        "settings": {"servers": [{"address": self.srv_ip, "port": srv_port, "method": method, "password": password}]},
+                    },
+                ))
+                tok = self.make_token()
+                since = now_ms()
+                p, payload = self.raw_socks5_udp_associate(
+                    cli_port, self.alt_ip, 19090, tok, proxy_host="127.0.0.1", padded=True)
+                time.sleep(0.25)
+                flows = self.query_flows_since(since)
+                flow = self.match_flow(flows, server_port=srv_port, server_ip=self.srv_ip, protocol="udp")
+                origin = self.udp_origin_success(tok)
+                findings = self.flow_findings(flow)
+                echo_ok = bool(payload and payload.get("echo_ok"))
+                self.add_case(
+                    scenario=scenario, family=family, variant="Shadowsocks UDP relay (%s)" % method,
+                    expected_outer="encrypted udp (no outer TLS)", configured_inner="shadowsocks-udp",
+                    client_stack="xray 26.3.27 client + python SOCKS5 UDP ASSOCIATE",
+                    server_stack="xray 26.3.27 shadowsocks inbound + python UDP echo",
+                    expected_action="allow / abstain (no default block on encrypted UDP)",
+                    enforcement_expectation="never auto-block from encrypted-stream suspicion; endpoint policy supports UDP scope",
+                    client_success=echo_ok, origin_success=origin["found"], origin_remote=origin.get("remote"),
+                    flow=self.summarize_flow(flow), expected_protocol_present=None,
+                    protocol_labels=[f.get("protocol") for f in findings],
+                    opaque_finding_present=any(f.get("protocol") == "opaque-encrypted-stream" for f in findings),
+                    vmess_suspected_finding_present=any(f.get("protocol") == "vmess-suspected" for f in findings),
+                    shadowsocks_specific_finding_present=any(f.get("protocol") in ("shadowsocks", "shadowsocks-suspected") for f in findings),
+                    auto_blocked=bool(flow and flow.get("action") in ("drop", "reject")),
+                    classification="abstain: opaque encrypted UDP relay; no inner protocol claim",
+                    visibility="opaque encrypted UDP datagrams",
+                )
+                variant_results[scenario] = {
+                    "client_success": echo_ok, "origin_success": origin["found"],
+                    "protocol_findings": [f.get("protocol") for f in findings],
+                    "opaque_finding_present": any(f.get("protocol") == "opaque-encrypted-stream" for f in findings),
+                    "vmess_suspected_finding_present": any(f.get("protocol") == "vmess-suspected" for f in findings),
+                    "shadowsocks_specific_finding_present": any(f.get("protocol") in ("shadowsocks", "shadowsocks-suspected") for f in findings),
+                    "auto_blocked": bool(flow and flow.get("action") in ("drop", "reject")),
+                    "payload": payload,
+                }
+            except Exception as exc:
+                variant_results[scenario] = {"status": "failed", "error": str(exc)[:500]}
+            finally:
+                self.stop_xray_pair(started)
+        self.results["proxy_variants_results"] = variant_results
 
     # ----------------------------- enforcement -----------------------------
     def start_enforcement(self):
@@ -2533,6 +3189,62 @@ print("AXION_JSON " + json.dumps(out))
             "recovered": p_post.returncode == 0 and origin_post["found"],
         }
         endpoint["credit_statement"] = "Endpoint policy denies explicitly enrolled address/port; earns no protocol-detection credit. Passive VLESS evaluation remains separate."
+        # UDP endpoint policy with explicit transport scope (IP echo origin).
+        tok_udp = self.make_token()
+        pre_udp = self.udp_echo_roundtrip(self.alt_ip, 19090, tok_udp)
+        udp_policy_id = "lab-udp-%s" % hashlib.sha1((self.run_id + "udp").encode()).hexdigest()[:6]
+        udp_policy = {
+            "id": udp_policy_id,
+            "description": "Lab-only enrolled UDP endpoint (transport-scoped)",
+            "enabled": True,
+            "action": "drop",
+            "dst_cidrs": ["%s/32" % self.alt_ip],
+            "dst_ports": [19090],
+            "transports": ["udp"],
+            "src_cidrs": ["%s/32" % self.cli_ip],
+            "source": "lab-enrollment",
+            "owner": "lab-owner",
+            "scope": "private-lab-udp",
+            "created_ms": now_ms(),
+            "expires_ms": now_ms() + 3600000,
+            "reason": "verified-udp-endpoint-transport-scope",
+        }
+        udp_enroll = self.api("/api/v1/endpoint-policies", method="POST", body=udp_policy)
+        time.sleep(0.25)
+        tok_udp2 = self.make_token()
+        during_udp = self.udp_echo_roundtrip(self.alt_ip, 19090, tok_udp2)
+        # TCP control to a non-matching port (HTTP origin) still works while UDP policy is armed.
+        tok_tcp = self.make_token()
+        p_tcp = self.curl(["--noproxy", "*", "http://origin.axion.test:18080/token/" + tok_tcp], timeout=10)
+        tcp_origin = self.origin_success(tok_tcp, "http")
+        time.sleep(0.25)
+        udp_list = self.api("/api/v1/endpoint-policies")
+        udp_entry = next((p for p in (udp_list.get("policies") or []) if p.get("id") == udp_policy_id), {})
+        udp_delete = self.api("/api/v1/endpoint-policies/%s" % udp_policy_id, method="DELETE")
+        time.sleep(0.25)
+        tok_udp3 = self.make_token()
+        post_udp = self.udp_echo_roundtrip(self.alt_ip, 19090, tok_udp3)
+        endpoint["udp_transport_scope"] = {
+            "policy_id": udp_policy_id,
+            "pre_policy": pre_udp,
+            "enroll_ok": "endpoint policy enrolled" in json.dumps(udp_enroll),
+            "during_policy": during_udp,
+            "transfer_prevented": bool(pre_udp.get("echo_ok")) and not during_udp.get("echo_ok"),
+            "tcp_non_matching_port_control": {
+                "client_success": p_tcp.returncode == 0 and tok_tcp in p_tcp.stdout,
+                "origin_success": tcp_origin["found"],
+            },
+            "policy_list_counters": {
+                "transports": udp_entry.get("transports"),
+                "matched_flows": udp_entry.get("matched_flows"),
+                "blocked_flows": udp_entry.get("blocked_flows"),
+                "would_block_flows": udp_entry.get("would_block_flows"),
+                "hits": udp_entry.get("hits"),
+            },
+            "rollback_ok": "removed" in json.dumps(udp_delete),
+            "post_rollback": post_udp,
+            "recovered": bool(post_udp.get("echo_ok")),
+        }
         enforce["endpoint_policy"] = endpoint
         # emergency disarm -> recovery of HTTP CONNECT transfer
         dis = self.api("/api/v1/enforcement/disarm", method="POST", body={})
@@ -2660,6 +3372,7 @@ print("AXION_JSON " + json.dumps(out))
         self.start_udp_origin()
         self.start_dns()
         self.start_caddy()
+        self.start_ssh_server()
         self.start_gost()
         self.start_xray_https_proxy()
         self.start_xray_extra_proxies()
@@ -2677,6 +3390,7 @@ print("AXION_JSON " + json.dumps(out))
         self.scenario_http_proxy()
         self.scenario_vless_reality()
         self.scenario_extra_xray_proxies()
+        self.scenario_proxy_variants()
         # stop passive monitor before inline enforcement
         self.stop_axion()
         time.sleep(0.3)

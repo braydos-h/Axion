@@ -28,7 +28,17 @@ bash scripts/console-e2e.sh target/release/axion
 (cd site && npm run test:e2e)
 ```
 
-The WSL build used native Rust 1.101 and Node 24.24. The prepared Linux x86_64
+The two-VPS smoke/full report records per-session records with a deterministic
+alternating `dataset_split` (`calibration` / `held_out`), confusion counts,
+precision, recall, F1, false-positive rate, abstention rate, time to first
+finding/decision, per-policy blocked-flow counters, CPU/RSS samples and curl
+latency percentiles. The classifier is not trained on either cohort; the split
+is reported separately so identical sessions are never reused as both
+calibration and held-out evidence. Real traffic generation uses pinned Xray
+26.3.27, sing-box 1.14.11, Caddy 2.11.9, gost 3.3.3, curl, Python, OpenSSH and
+the installer-generator REALITY reference; no browser runtime (Chrome/Firefox)
+is available on the minimal shared VPSs and those families are recorded as
+blocked rather than claimed. The prepared Linux x86_64
 artifact was built with `cargo-zigbuild` targeting glibc 2.28 for Ubuntu 24.04
 compatibility; verify `file`, `ldd`/`readelf` and `axion --version` on each host
 and keep native x86_64/aarch64 release CI. `scripts/test-installer.sh` covers
@@ -39,7 +49,7 @@ without root or systemd; real systemd/ELF/API readiness checks and auto-rollback
 are exercised on disposable Linux hosts/VPSs.
 
 Current candidate checks (candidate binary at `lab/artifacts/axion`, version
-2.1.0, run inside WSL/Linux because it is a Linux ELF binary) validate every
+2.3.0, run inside WSL/Linux because it is a Linux ELF binary) validate every
 example config without starting a daemon:
 
 ```bash
@@ -104,14 +114,16 @@ wsl -d Ubuntu -- bash -lc 'cd /mnt/c/Users/BH/Documents/GitHub/Axion && \
 - `live_capture` opens AF_PACKET (and libpcap when available) on `lo`, sends a
   UDP datagram, and asserts a frame is captured. It also binds/unbinds an
   NFQUEUE and verifies the nfnetlink config acknowledgements.
-- `enforcement` creates a uniquely named nftables table, queues two loopback TCP
-  ports, starts the real NFQUEUE loop, verifies an allowed handshake completes
-  through a real NFQUEUE `ACCEPT` verdict and a SYN matching a DROP rule does
-  not, checks non-zero dropped-packet and zero enforcement-error counters, then
-  removes the table in a guard. It skips if not root, if `nft` is missing, or if
-  nfnetlink_queue cannot bind (or fails when strict mode is enabled). This test
-  catches UAPI/ABI regressions (for example wrong `NFQA_*` attribute numbers)
-  that unit tests cannot.
+- `enforcement` creates uniquely named nftables tables, queues loopback TCP and
+  UDP ports, starts the real NFQUEUE loop, and verifies: an allowed TCP
+  handshake completes through a real `ACCEPT` verdict; a TCP SYN matching a
+  DROP rule does not; endpoint policies block TCP IPv4, UDP IPv4 and UDP IPv6
+  traffic while transport scoping lets a same-port control through; blocked
+  flows increment per-policy counters, dropped-packet counters are non-zero
+  and enforcement-error counters stay zero. Tables are removed in guards. The
+  tests skip if not root, if `nft` is missing, or if nfnetlink_queue cannot
+  bind (or fail when strict mode is enabled). This catches UAPI/ABI regressions
+  (for example wrong `NFQA_*` attribute numbers) that unit tests cannot.
 
 The privileged job runs after the checks job in `.github/workflows/rust.yml` on
 Ubuntu 24.04 with nftables and libpcap installed and
@@ -136,14 +148,14 @@ Ubuntu 24.04 with nftables and libpcap installed and
 | First-boot setup | `src/api/setup.rs`, `src/api/mod.rs`, `web/src/lib/setup.ts` | bootstrap vs Quick Monitor backend selection (backend-none bug fixed), config status, loopback-only apply exception in read-only mode, proxy Host/forwarding-header rejection, token minimum, validated TOML write, setup flag cleared, prior-config restore on data-path failure, post-setup rejection, setup UI result heading/accessibility |
 | CLI/API E2E | `tests/cli.rs` | inspect pcap/pcapng/jsonl, read-only `inspect --serve` workbench, config round-trip, live API-only daemon, console bundle, token, status/readiness/rules CLI, hot reload, `axion demo`, SIGTERM |
 | Flow E2E | `tests/flows.rs` | SYN+out-of-order TCP reassembly, split ClientHello reanalysis, SNI rule drop, reverse-direction verdict, benign TLS no-block, CONNECT enforce verdict |
-| Quality | `tests/detection_quality.rs` | 25 labelled fixtures checked by exact protocol/stage/disposition (not merely event existence), no-secret/redaction, TLS pairing, CONNECT auth challenge, tuple reuse, multi-datagram DNS, finalized-flow replay determinism |
+| Quality | `tests/detection_quality.rs` | Labelled fixtures checked by exact protocol/stage/disposition (not merely event existence), no-secret/redaction, TLS pairing, CONNECT auth challenge, tuple reuse, multi-datagram DNS, opaque TCP/segmented/UDP protocol-neutral controls (port-independent, no VMess/Shadowsocks attribution, never auto-blocked), segmented plaintext VLESS reassembly, finalized-flow replay determinism |
 | Installer | `scripts/test-installer.sh`, `.github/workflows/build.yml`/`release.yml` | standalone/offline `install.sh` staging, signed manifest create/verify, bad signature/digest/version rejection, repeat install/backup location outside service state dir, rollback restore, symlinked backup-dir refusal, setuid/setgid strip, uninstall, empty-directory release install |
 | Console static/bundle | `tests/web-ui.cjs` | committed asset presence, no legacy dashboard files, console source/API route markers, CSP/no inline scripts/external assets |
 | Console unit/typecheck | `web/src/lib/*.test.ts`, `npm run check` | format/finding/readiness/setup/quality/feedback/VPS/config-change-risk helpers, lab summary schema import, rule reorder/expiry serialization, setup token/capability helpers, Svelte/TS diagnostics |
 | Console browser E2E | `scripts/console-e2e.sh`, `tests/console-e2e.mjs` | real daemon + Playwright Chromium: bootstrap setup wizard/API-only, token validation/sign-in error+recovery, command palette focus trap, route failure+Retry, flows/Decision Trace focus/Escape, policy preview/collateral/read-only, keyboard, light/dark WCAG AA contrast, mobile 390 px sidebar/drawer |
-| Public site | `site/tests/unit`, `site/tests/e2e`, `site/scripts/prepare-content.mjs` | guides generated from `docs/`, release normalization/verification commands, docs/links build checks, Playwright journeys, axe/layout/a11y, prepared v2.1.0 status honesty; tests never call GitHub |
-| Privileged | `tests/live_capture.rs`, `tests/enforcement.rs` | real AF_PACKET/libpcap capture, NFQUEUE bind/unbind and actual allow/drop verdicts; strict `AXION_REQUIRE_PRIVILEGED_TESTS=1` fails rather than skips |
-| Developer lab | `lab/run.ps1`, `lab/run.py`, `lab/vps_lab.py`, `lab/scenarios.json` | two-VPS isolated netns sessions with real pinned gost/Xray/sing-box/Caddy/curl/Python, installer-generator REALITY+Vision, endpoint-policy/trusted-context separation, inline NFQUEUE dry-run/armed/same-port benign/disarm/nft rollback, cleanup verification, sanitized reports |
+| Public site | `site/tests/unit`, `site/tests/e2e`, `site/scripts/prepare-content.mjs` | guides generated from `docs/`, release normalization/verification commands, docs/links build checks, Playwright journeys, axe/layout/a11y, honest snapshot/live/prepared release status; tests never call GitHub |
+| Privileged | `tests/live_capture.rs`, `tests/enforcement.rs` | real AF_PACKET/libpcap capture, NFQUEUE bind/unbind and actual allow/drop verdicts (including TCP/UDP IPv4/IPv6 endpoint-policy enforcement and transport scoping); strict `AXION_REQUIRE_PRIVILEGED_TESTS=1` fails rather than skips |
+| Developer lab | `lab/run.ps1`, `lab/run.py`, `lab/vps_lab.py`, `lab/scenarios.json` | two-VPS isolated netns sessions with real pinned gost/Xray/sing-box/Caddy/curl/Python/OpenSSH, installer-generator REALITY+Vision, sequential VMess/VLESS-Xray/Shadowsocks AEAD-2017/2022/WS/TLS/UDP variants, benign controls (HTTP/2, WebSocket, streaming, large/high-entropy downloads, SSH/SFTP, DNS, UDP echo), endpoint-policy (TCP/UDP transport scope, expiry/collateral/rollback) and trusted-context separation, inline NFQUEUE dry-run/armed/same-port benign/disarm/nft rollback, calibration/held-out metrics, cleanup verification, sanitized reports |
 
 Kernel WireGuard operations (interface creation, key push, peer handshakes,
 NAT) need `CAP_NET_ADMIN` and are not exercised by unprivileged CI: their unit
@@ -322,6 +334,8 @@ The committed fixtures now cover exact protocol/stage/control cases:
 |---|---|---|
 | Benign controls | `benign_tls.pcap`/`.pcapng`, `benign_tls_pair.pcap`, `benign_http.pcap`, `benign_http_absolute.pcap`, `benign_http_incomplete.pcap`, `benign_dns.pcap`, `ipv4_fragmented_dns.pcap`, `dns_multi_datagram.pcap` | TLS metadata/no security event; HTTP/1 metadata or low-confidence `http-forward` (no block); DNS/out-of-order fragments/multi-datagram retained, no block; TLS pairing records offered TLS 1.3 vs negotiated TLS 1.2 with `tls_version_paired` |
 | Benign VPN/SSH metadata | `benign_wireguard.pcap`, `benign_ikev2.pcap`, `benign_ssh.pcap` | Structural `wireguard`/`ikev2`/`ssh` metadata only, no security event/block |
+| Opaque encrypted-stream controls | `opaque_tcp_nonstandard.pcap`, `opaque_tcp_segmented.pcap`, `opaque_udp.pcap`, `opaque_low_entropy.pcap` | High-entropy TCP/segmented/UDP raises only protocol-neutral `opaque-encrypted-stream` (0.12–0.22, port-independent, never auto-blocked, never `vmess-suspected`/`shadowsocks-suspected`); low-entropy control emits nothing |
+| Segmented plaintext VLESS | `proxy_vless_split.pcap` | Out-of-order reassembled VLESS header remains deterministic (`xray-vless`, auto-action eligible) |
 | Direct proxy controls | `proxy_socks4_ipv4.pcap`, `proxy_socks4a_hostname.pcap`, `proxy_socks5.pcap`, `proxy_socks5_split.pcap`, `proxy_socks5_auth.pcap`, `proxy_http_connect.pcap`, `proxy_http_connect_success.pcap`, `proxy_http_connect_refused.pcap`, `proxy_http_forward.pcap`, `proxy_vless_plaintext.pcap`, `proxy_trojan_plaintext.pcap` | Exact protocol IDs/stages (`request`, `connect_established`, `connect_auth_required`, `absolute_form_request`, ...); direct proxy cases auto-block (simulated in `inspect`); `http-forward` stays low-confidence/non-blocking; auth/query secrets absent from reports |
 | Negative/control cases | `negative_socks4_unterminated_user.pcap`, `proxy_socks5_udp_only.pcap` | Incomplete SOCKS4 user ID (`userid_incomplete`) and isolated SOCKS5 UDP shape (`socks5-udp`, `socks_udp_shape_only`) are reported without blocking |
 | Lifecycle | `tcp_tuple_reuse.pcap` | Finalized record with reason `tuple_reuse` plus the new flow record; CONNECT still evaluated correctly |
@@ -341,11 +355,14 @@ source `lab` when absent. The parser/UI behavior is unit-tested in
 `web/src/lib/quality.test.ts`; the browser E2E does not require a live lab.
 
 The exact fixture quality test reports case/family/auto-block/control totals
-(for example `synthetic exact fixture suite: cases=25 families=...`), asserts
-every case's protocol/stage/disposition, and fails on any wrong protocol,
-missing stage, leaked secret or unexpected block. This is a regression set, not
-a representative Internet corpus. It contains no encrypted VLESS/Trojan/VMess/
-REALITY positives because those are not observable without keys. A real-world
+(for example `synthetic exact fixture suite: cases=25 families=...`) plus
+dedicated opaque TCP/segmented/UDP protocol-neutral controls (never attributed
+to VMess/Shadowsocks, never auto-blocked) and segmented plaintext VLESS
+reassembly checks, asserts every case's protocol/stage/disposition, and fails
+on any wrong protocol, missing stage, leaked secret or unexpected block. This
+is a regression set, not a representative Internet corpus. It contains no
+encrypted VLESS/Trojan/VMess/REALITY positives because those are not observable
+without keys. A real-world
 evaluation needs a labelled, privacy-reviewed capture corpus; real lab session
 evidence lives separately under `lab/reports/` and no Internet-wide accuracy is
 claimed here.
@@ -381,6 +398,34 @@ Derived single-core estimate for the synthetic existing-flow benchmark:
 locking contention and analysis mix. It is included to make the measurement
 interpretable, not as a claimed end-to-end rate. Quick-mode samples vary with
 CPU frequency and host load; rerun for publication numbers.
+
+Protocol-neutral opaque-stream overhead measured with the same release bench
+profile (`cargo bench --bench packet -- -- opaque_stream --quick`, Linux 6.8
+x86_64, Rust 1.101):
+
+| Benchmark | Time |
+|---|---:|
+| `opaque_stream_analyze_4096_tcp` (worst-case bounded sample both directions) | 3.9 µs |
+| `opaque_stream_small_prefix_tcp` (256-byte single direction) | 0.71 µs |
+
+Offline mixed-workload comparison against the v1.2.0 baseline artifact
+(`lab/artifacts/axion-baseline`) using a generated 5,000-flow pcap (2,500
+high-entropy opaque TCP flows + 2,500 TLS ClientHello flows, one packet each)
+and `axion inspect --pcap ... --json > /dev/null` (three runs, WSL Linux,
+single core):
+
+| Binary | Wall time | User + sys | Max RSS |
+|---|---:|---:|---:|
+| baseline v1.2.0 | 0.11–0.12 s | 0.08–0.09 s | 45.4–46.0 MiB |
+| candidate 2.1 | 0.15–0.17 s | 0.12–0.13 s | 77.7–77.9 MiB |
+
+The candidate is ~0.04 s slower on this classification-heavy offline replay
+(about 33k vs 42k flows/s) and uses about 32 MiB more peak RSS at 5,000 retained
+flow records. This comparison includes all structured-finding/flow-record
+changes since v1.2.0 rather than only the opaque analyzer; in the live
+two-VPS smoke lab the candidate daemon's sampled RSS was 10.5–12.4 MiB
+(VmHWM 11.9–12.4 MiB). Re-run on the target host for deployment-specific
+numbers; these are not line-rate claims.
 
 The historical TLS sample predates the JA3 correction and JA3S/JA4 support.
 Current parsing and hashing costs depend on the observed hello messages and
@@ -452,12 +497,18 @@ installer-generator VLESS+REALITY+XTLS Vision profile (real xray/sing-box
 transfers and an alternate listener; compatible profile with lab substitutions
 recorded), encrypted P1 Trojan-over-TLS, VLESS-over-TLS and Shadowsocks AEAD
 transfers via pinned Xray (client+origin verified; passive honestly abstains or
-stays opaque with weak non-blocking `reality-suspected`/`vmess-suspected`
-heuristics only), and baseline HTTP/HTTPS/TLS 1.2/TLS 1.3/DNS/curl/HTTP2/
-download controls. P1/P2 families (WireGuard, OpenVPN, IPsec, VMess, SSH
-sessions, modern web variants [partial], QUIC proxies/VPNs, extra VPNs/privacy
-tools) and the cross-host private peer link remain explicitly blocked,
-unsupported or partial with reasons/next steps, not relabelled as passes.
+stays opaque with weak non-blocking `reality-suspected`/`opaque-encrypted-stream`
+observations only, never `vmess-suspected`), and baseline HTTP/HTTPS/TLS 1.2/
+TLS 1.3/DNS/curl/HTTP2/WebSocket/streaming/high-entropy-download/UDP/SSH/SFTP
+controls. Newer V2Ray/Xray/Shadowsocks extensions in the same harness start real Xray
+pairs sequentially and stop them after each transfer: VMess AEAD TCP/TLS/WS/
+gRPC, VLESS WS/gRPC/XHTTP, Shadowsocks AEAD-2017 (AES-128-GCM, AES-256-GCM,
+ChaCha20-IETF-Poly1305), AEAD-2022 (AES-128/256-GCM), Shadowsocks WS/TLS
+wrappers, TCP/UDP relays, benign WebSocket/streaming/high-entropy HTTP+HTTPS/
+high-entropy UDP, isolated SSH/SFTP, and UDP endpoint-policy enforcement.
+WireGuard, OpenVPN, IPsec, QUIC proxies/VPNs, browser Chrome/Firefox sessions
+and other extra VPN/privacy tools remain explicitly blocked, unsupported or
+partial with reasons/next steps, not relabelled as passes.
 
 Reports are sanitized derivatives under `lab/reports/<run-id>/`: `report.md`,
 `summary.json` and per-case `cases.jsonl` (with `summary.json` containing
@@ -497,6 +548,54 @@ Final real-traffic evidence from this cycle:
   binary: 43 cases/host, zero regressions, cleanup ok, all new SOCKS/HTTP/TLS/
   encrypted-proxy controls and enforcement/endpoint/trusted-context checks
   passed on both hosts.
+- V2Ray/Xray/Shadowsocks smoke run `20261229T105010Z-d37ce7` (candidate 2.1
+  binary sha256 `e9f46c01c8ee95cb5bf2cf373775a105800447f86d2d1809a408f6ed6087bc33`):
+  66 cases/host, cleanup ok on both hosts, zero flagged regressions. Real Xray
+  transfers passed and abstained honestly for VMess AEAD TCP/TLS/WS/gRPC, VLESS
+  WS/gRPC/XHTTP, Shadowsocks AEAD-2017 (AES-128-GCM, AES-256-GCM,
+  ChaCha20-IETF-Poly1305), AEAD-2022, WS/TLS wrappers and UDP relays; direct
+  opaque streams produced only weak `opaque-encrypted-stream` (never
+  `vmess-suspected`, never `shadowsocks-suspected`, never auto-blocked);
+  VMess-over-TLS/WS/gRPC and Shadowsocks-over-TLS/WS reported only outer
+  transport metadata. Benign HTTP/2, TLS 1.2/1.3, WebSocket, streaming,
+  high-entropy HTTP/HTTPS downloads, high-entropy UDP, DNS, SSH and SFTP all
+  succeeded with no unintended block. Binary default-block confusion per host:
+  TP=16 FP=0 TN=47 FN=0; calibration 33 cases (TP=7 FP=0 TN=25 FN=0) and
+  held-out 33 cases (TP=9 FP=0 TN=22 FN=0) reported separately (no training
+  performed); time-to-detection mean ~2.5 ms (n=62), abstention rate ~0.30
+  across all cases including documented encrypted abstentions. Endpoint-policy
+  TCP deny/rollback and UDP transport-scoped deny/rollback passed with
+  `blocked_flows=1, hits=1, matched_flows=1, would_block_flows=0` and a
+  non-matching TCP control unaffected; NFQUEUE dry-run/armed/disarm/nft
+  rollback passed. Sampled Axion RSS was 10.8–12.0 MiB (VmHWM max 12.0 MiB).
+  This controlled real-traffic smoke matrix is not an Internet-wide accuracy
+  claim; browser Chrome/Firefox sessions remain unavailable on the minimal VPS
+  hosts and are recorded as blocked.
+- Full-suite extension run `20261229T105436Z-1ebde4` (same candidate binary,
+  `--p0-target 20 --benign-target 200`): 406 cases/host, both hosts completed
+  with cleanup verified (no namespaces/processes left; routes/nft/ssh and
+  pre-existing oracle xray untouched), zero flagged regressions, requested
+  bounded targets met on both hosts (20 sessions for each of 7 P0 families and
+  200 benign controls: 100 HTTP, 50 HTTPS, 50 DNS) plus the expanded
+  VMess/VLESS/Shadowsocks/SSH/SFTP/UDP/WebSocket controls. Per host binary
+  default-block confusion: TP=96 FP=0 TN=307 FN=0, precision/recall/F1=1.0/1.0/
+  1.0, false-positive rate 0, abstention rate 4.7%; calibration cohort 203
+  cases (TP=47 FP=0 TN=155 FN=0) and held-out cohort 203 cases (TP=49 FP=0
+  TN=152 FN=0) reported separately with no training. Time-to-detection mean
+  ~2.0–2.3 ms (max 30–82 ms) across 401 observed findings. All 15 sequential
+  real proxy variant pairs, UDP relays, honest abstentions, benign controls,
+  endpoint-policy TCP/UDP deny+rollback and NFQUEUE dry-run/armed/disarm/nft
+  rollback passed; sampled daemon RSS was ~10–12 MiB (VmHWM max ~15 MiB);
+  curl wall-clock latency p50 ~15–19 ms, p95 ~4 s including intentional
+  endpoint-policy/blocked-connection timeouts (not pure network RTT).
+- Final-build verification smoke run `20261229T110858Z-5e958f` on the final
+  release binary sha256
+  `347d87c859638db20e6a1e8269147dbc03487555fb77a22cec49efba64979583`:
+  66 cases/host, both hosts completed, cleanup ok, zero regressions, TP=16
+  FP=0 TN=47 FN=0 per host (calibration 33: TP=7 FP=0 TN=25 FN=0; held-out
+  33: TP=9 FP=0 TN=22 FN=0) with all VMess/VLESS/Shadowsocks variants, SSH/SFTP,
+  benign high-entropy controls, UDP endpoint-policy enforcement and
+  dry-run/armed/disarm/nft rollback passing.
 - Resource observations in the final full candidate run: Axion process RSS
   roughly 11–39 MiB and VmHWM ~36–39 MiB on the ~1 GiB VPSs; curl wall-clock
   latency (including intentional failures/blocks) p50 ~14–18 ms, p95 ~25–53 ms,

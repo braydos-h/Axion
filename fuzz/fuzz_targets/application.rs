@@ -1,5 +1,7 @@
 #![no_main]
 
+use axion::packet::IpProtocol;
+use axion::protocols::opaque::{self, OpaqueOutcome};
 use axion::protocols::{dns, http, http2, plaintext_proxy, quic, socks, tls, vpn};
 use libfuzzer_sys::fuzz_target;
 
@@ -21,6 +23,20 @@ fuzz_target!(|data: &[u8]| {
     let _ = http2::parse_http2(data);
     let _ = plaintext_proxy::parse_vless(data);
     let _ = plaintext_proxy::parse_trojan(data);
+    for transport in [IpProtocol::TCP, IpProtocol::UDP] {
+        let analysis = opaque::analyze(client, server, transport);
+        assert!(analysis.confidence <= opaque::MAX_OPAQUE_CONFIDENCE);
+        assert!(analysis.confidence >= 0.0);
+        assert!(analysis.sample_bytes <= opaque::MAX_OPAQUE_SAMPLE_BYTES);
+        assert!(analysis.ambiguous && analysis.port_independent);
+        if analysis.outcome == OpaqueOutcome::EncryptedAmbiguous {
+            assert!(analysis.confidence > 0.0);
+            assert!(!analysis.evidence.is_empty());
+            assert!(analysis.reason_codes.iter().any(|c| c == "opaque_encrypted_stream"));
+        } else {
+            assert_eq!(analysis.confidence, 0.0);
+        }
+    }
     for hello in [tls::parse_tls(data), tls::parse_quic_client_hello(data)]
         .into_iter()
         .flatten()

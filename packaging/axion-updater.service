@@ -1,0 +1,24 @@
+[Unit]
+Description=Axion verified update helper (WebUI request)
+Documentation=https://github.com/braydos-h/Axion
+After=network-online.target axion.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Runs only when /var/lib/axion-updater/requests/request.json exists. The
+# helper accepts only a strict newer X.Y.Z version and invokes the protected
+# installer copy with fixed arguments; that installer verifies the signed
+# manifest, backs up, swaps and rolls back on failed health checks.
+ExecStart=@AXION_BIN@ updater-helper --request-dir @AXION_REQUEST_DIR@ --state-dir @AXION_STATE_DIR@ --installer @AXION_INSTALLER@
+User=root
+Group=root
+UMask=0077
+TimeoutStartSec=1200
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX

@@ -386,6 +386,50 @@ on.
   limited to the configured config path, state directory backups (validated
   names), and uploaded PCAP temp files.
 
+## WebUI update path (privilege boundary)
+
+- Release checks are disabled by default for periodic use; a manual check is an
+  explicit operator action and contacts only the fixed GitHub Releases API.
+  Release-note text and payload URLs are treated as untrusted display data;
+  links are built from the validated stable tag, and notes are rendered as
+  escaped plain text with a bounded length. Demo and inspect runtimes never
+  check, install or contact the network for updates.
+- The Axion daemon never runs a privileged updater. It can only write a
+  schema-checked `request.json` (stable version, operation id, timestamp) into a
+  `root:axion 0730` request directory. Root-owned helper state lives in a
+  separate `root:axion 0750` directory that the daemon cannot write. Helper
+  state files are `0644` and contain no secrets.
+- `axion-updater.service` is an on-demand root oneshot helper started by
+  `axion-updater.path`. It runs with `NoNewPrivileges`, `ProtectHome`,
+  `PrivateTmp`, `ProtectKernelTunables`, `ProtectKernelModules`, restricted
+  address families and a 1200-second timeout. Its child installer needs write
+  access to install paths and systemd, so filesystem sandboxing cannot be
+  Strict.
+- The helper treats the request as hostile: no symlink following, 4 KiB read
+  cap, strict JSON schema, 10-minute expiry, strict `X.Y.Z` sanitization,
+  strictly-newer-than-running version check, exclusive lock and a check that the
+  protected installer copy is a root-owned regular file not writable by
+  group/others. It never accepts URLs, paths, commands, environment variables or
+  extra installer arguments from the request.
+- The protected installer copy is root-owned and comes from the trusted
+  install or the verified signed release archive. The installer independently
+  verifies the Ed25519 manifest signature with its embedded public key and
+  matching SHA-256 digests before extracting the archive, then validates archive
+  members, ELF architecture, candidate `--version`, staged config validation,
+  backups, atomic replacement, health/readiness and automatic rollback. No
+  release without a signed manifest is eligible for WebUI installation.
+- A compromised `axion` service account can therefore at most queue a signed
+  newer release and restart the service (availability impact); it cannot choose
+  a binary, download URL, install path or root command. Management-token
+  holders are trusted operators: they can request a signed update and restart,
+  which is equivalent to the documented CLI update capability.
+- Update checks and apply requests are audited. Helper output can appear in the
+  `axion-updater` journal; installer output never includes configuration tokens
+  and the helper stores only a bounded sanitized error summary for the console.
+- Automatic checks send `Axion/<version>` as User-Agent to GitHub; installs also
+  download release assets from GitHub. Hosts with egress filtering must allow
+  `api.github.com` and GitHub release asset hosts. No telemetry is sent.
+
 ## Live Demo / workbench boundaries
 
 - Demo endpoints accept only a static scenario ID and numeric speed. They never
@@ -401,11 +445,19 @@ on.
 
 Do not treat heuristic labels as cryptographic identification:
 
-- VLESS/Trojan/VMess/REALITY/XTLS inside TLS are opaque.
-- `vmess-suspected`, `reality-suspected`, `xtls-suspected` and
-  WebSocket/gRPC transport scores can have false positives and never auto-block.
+- VLESS/Trojan/VMess/Shadowsocks (AEAD-2017/2022) and REALITY/XTLS inside TLS
+  or AEAD are opaque; encrypted proxy streams cannot be reliably attributed to
+  a specific protocol without keys.
+- `opaque-encrypted-stream` (high-entropy TCP/UDP, bounded and port-independent,
+  confidence <=0.22), `reality-suspected`, `xtls-suspected` and WebSocket/gRPC
+  transport scores can have false positives and never auto-block. Legacy
+  `vmess-suspected` rules migrate to `opaque-encrypted-stream`; no
+  `shadowsocks-suspected` finding is fabricated.
 - Only structurally decoded plaintext proxy handshakes enter the auto-block
-  category by default.
+  category by default. Verified `[[endpoint_policies]]` deny explicitly
+  enrolled endpoints (IPv4/IPv6, CIDR/port, optional TCP/UDP transport) and
+  earn no protocol-detection credit; global allowlist/ALLOW rules take
+  precedence.
 - ECH/DoH/DoT hide names; QUIC beyond Initial is encrypted.
 
 ## Logging and privacy
@@ -457,6 +509,7 @@ possible, the exact commit, configuration (redacted), kernel and privileges.
   the packaged unit includes `ReadWritePaths=/etc/axion` by default. Remove it
   (and keep `/etc/axion` root-owned `0750`) for read-only deployments where
   configuration is managed externally; browser setup/console saves then fail.
-- Public site/docs generation (offline snapshot) must not be confused with a
-  published release; source version 2.1.0 stays labelled prepared/unpublished
-  until the signed release is actually published.
+- Public site/docs release metadata must not be confused with source code:
+  generated content labels whether it came from the validated offline snapshot
+  or a live GitHub Releases refresh, and published-versus-prepared status must
+  match the actual GitHub release.

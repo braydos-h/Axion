@@ -69,14 +69,14 @@ listener as the HTTP management API.
 | Area | Capabilities |
 |---|---|
 | **Packet and flow pipeline** | Native AF_PACKET capture with `recvmmsg` batching, optional runtime-loaded libpcap, PCAP/PCAPNG replay and NFQUEUE L3 input; zero-copy packet parsing, bounded IPv4/IPv6 fragment reassembly, bidirectional flow tracking, TCP stream reassembly, a 16-datagram UDP window, atomic tuple reuse and finalized flow-instance records. |
-| **Detection engine** | Shared protocol registry with stable IDs, exercised by 25 labelled synthetic regression fixtures; parsers for SOCKS4/4a/5, HTTP/1 and CONNECT, TLS ClientHello/ServerHello pairing with JA3/JA3S/JA4, QUIC v1/v2 Initial decryption and CRYPTO reassembly, HTTP/2/gRPC hints, WebSocket, DNS, plaintext VLESS/Trojan, and structural VPN recognizers (WireGuard, OpenVPN, IKEv2/NAT-T, DTLS, SSH, ESP). |
+| **Detection engine** | Shared protocol registry with stable IDs, exercised by labelled synthetic regression fixtures; parsers for SOCKS4/4a/5, HTTP/1 and CONNECT, TLS ClientHello/ServerHello pairing with JA3/JA3S/JA4, QUIC v1/v2 Initial decryption and CRYPTO reassembly, HTTP/2/gRPC hints, WebSocket, DNS, plaintext VLESS/Trojan, a bounded protocol-neutral `opaque-encrypted-stream` analyzer for encrypted proxy traffic, and structural VPN recognizers (WireGuard, OpenVPN, IKEv2/NAT-T, DTLS, SSH, ESP). |
 | **Structured findings** | Every finding carries its own protocol, family, category, observed layer, direction, handshake stage, evidence strength, confidence/score, reason codes, limitation, first-seen time, auto-action eligibility and evidence. Confidence is never borrowed from an unrelated finding. |
-| **Policy and enforcement** | Finding-scoped rule matching, global allow/block CIDRs, explicit `[[endpoint_policies]]`, optional rule expiry (`expires_ms`), non-mutating policy lint/simulation, live Decision Trace, dry-run mode, runtime monitor/enforce switching, emergency disarm and batched NFQUEUE verdicts. |
+| **Policy and enforcement** | Finding-scoped rule matching, global allow/block CIDRs, explicit `[[endpoint_policies]]` (IPv4/IPv6, destination CIDR/port, optional TCP/UDP transport selector, source scope, expiry, provenance, per-policy counters and rollback), optional rule expiry (`expires_ms`), non-mutating policy lint/simulation including endpoint-policy previews, live Decision Trace, dry-run mode, runtime monitor/enforce switching, emergency disarm and batched NFQUEUE verdicts. |
 | **Operator console** | Embedded Svelte 5 UI with Overview answer cards, flows and Decision Trace, Detections quality imports and local false-positive feedback, Policy Studio, Capture & Enforcement, WireGuard, Integrations, PCAP Lab, Alerts, System diagnostics and Demo Lab. Works read-only without a token and authenticated with one. |
 | **Observability and readiness** | Strict readiness states, a harmless bounded UDP visibility probe, configured/effective/restart-pending mode reporting, bounded telemetry counters, rate history, event ring, finalized-flow totals, audit trail, redacted diagnostics and SSE status streaming. |
 | **Optional integrations** | Read-only Pi-hole v6 DNS visibility with bounded polling, backoff and DNS-to-flow correlation; built-in kernel WireGuard ingress with client config generation, peer management, optional nftables NAT and capture of decrypted client traffic. Both are disabled by default. |
 | **Offline investigation** | `axion demo` replays embedded deterministic captures through the real engine with no privileges or network; `axion inspect --pcap FILE --serve` opens a loopback read-only workbench for any capture; JSON, JSONL and packet-header JSONL reports are available. |
-| **Packaging and lifecycle** | Standalone `install.sh` with Quick Monitor defaults, generated token and loopback console, systemd unit with minimal capabilities, signed-release verification workflow, known-good snapshots and automatic rollback, update/repair/diagnostics/uninstall, and x86_64/aarch64 release archives. |
+| **Packaging and lifecycle** | Standalone `install.sh` with Quick Monitor defaults, generated token and loopback console, systemd unit with minimal capabilities, signed-release verification workflow, known-good snapshots and automatic rollback, update/repair/diagnostics/uninstall, x86_64/aarch64 release archives, and an in-console update checker plus signed updater (Updates page) backed by a narrow root systemd helper. |
 
 ## Detection coverage
 
@@ -100,16 +100,21 @@ policy.
 | QUIC Initial | Long header and reassembled CRYPTO/TLS ClientHello metadata | 0.84–0.99 | No |
 | HTTP/1, HTTP/2, WebSocket, gRPC | Request/frame/handshake metadata | 0.80–0.99 | No |
 | WebSocket / gRPC transport | Upgrade or content-type hint; inner payload opaque | 0.30–0.32 transport score | Explicit rule only |
-| VMess | Opaque high-entropy stream heuristic | 0.16–0.20 | No |
+| Opaque encrypted stream (VMess, Shadowsocks, encrypted VLESS/Trojan) | Protocol-neutral, port-independent bounded high-entropy TCP/UDP analysis; never attributed to VMess/Shadowsocks | 0.12–0.22 weak | No (explicit scoped rule or endpoint policy only) |
 | REALITY / XTLS | TLS mimicry and long-flow heuristics | 0.15–0.28 / 0.15 | No |
 | WireGuard, OpenVPN, IKEv2, DTLS, SSH, ESP | Structural handshake/banner/transport metadata only | Metadata only | No |
-| TLS-wrapped VLESS/Trojan/VMess/REALITY/Shadowsocks | Not decryptable | n/a | n/a |
-| Enrolled endpoint policy | Operator-supplied destination/port/scope decision | n/a; not a protocol finding | Explicit policy only |
+| V2Ray/Xray VMess, VLESS-TLS/REALITY/XTLS/WS/gRPC/XHTTP, Trojan-TLS; Shadowsocks AEAD-2017/2022 TCP+UDP | Encrypted/obscured: deterministic recognition is unavailable except observable plaintext VLESS/Trojan headers; transport/TLS metadata or `opaque-encrypted-stream` only | n/a | Explicit verified endpoint policy only |
+| Enrolled endpoint policy | Operator-supplied destination CIDR/port, optional TCP/UDP transport, source scope, provenance and expiry; IPv4/IPv6; no protocol-detection credit | n/a; not a protocol finding | Explicit policy only (allows override by global allowlist/ALLOW rules) |
 
 Traffic categories exposed to rules are `proxy`, `proxy_transport`,
 `obfuscation`, `encrypted`, `http` and `dns`. Protocol IDs live in the shared
-registry and are exposed live by `GET /api/v1/catalog`; the full list is in
-[docs/RULES.md](docs/RULES.md).
+registry and are exposed live by `GET /api/v1/catalog` (including the
+`proxy_coverage` matrix and `legacy_aliases` such as `vmess-suspected` →
+`opaque-encrypted-stream`); the full list and the V2Ray/Xray/Shadowsocks
+coverage matrix are in [docs/DETECTION.md](docs/DETECTION.md) and
+[docs/RULES.md](docs/RULES.md). `vmess-suspected` is no longer emitted; legacy
+rules referencing it continue to match the protocol-neutral opaque-stream
+finding, and no unsubstantiated `shadowsocks-suspected` finding is emitted.
 
 ## Quick start
 
@@ -158,7 +163,7 @@ Download an archive matching your architecture, verify its checksum, extract it
 and try the binary:
 
 ```bash
-VERSION=2.1.0
+VERSION=2.3.0
 ARCH=x86_64   # or aarch64
 
 curl -fLO "https://github.com/braydos-h/Axion/releases/download/v${VERSION}/axion-v${VERSION}-linux-${ARCH}.tar.gz"
@@ -210,10 +215,11 @@ no release signature. Transfer installers only over a trusted channel.
 > **Release verification status.** The release workflow supports an Ed25519
 > signed `manifest.json`/`manifest.json.sig`; `install.sh` requires those assets
 > for remote and archive verification and checks version, architecture,
-> filename, size, SHA-256, safe archive members and ELF metadata. The published
-> v2.1.0 release currently includes `install.sh`, both Linux archives and
-> `SHA256SUMS`, but **no signed manifest assets** because the repository signing
-> secret is not configured. Verify the checksummed archive, use
+> filename, size, SHA-256, safe archive members and ELF metadata. The v2.3.0
+> release includes `install.sh`, both Linux archives and `SHA256SUMS`, but
+> **no signed manifest assets** because the repository signing secret is not
+> configured (and `manifest.json`/`manifest.json.sig` are attached only when
+> `AXION_RELEASE_SIGNING_KEY` is configured). Verify the checksummed archive, use
 > `--offline --binary`, or build from source until signed manifests are
 > published. `SHA256SUMS` provides integrity/transport checking only and is not
 > an independent identity. See [docs/RELEASING.md](docs/RELEASING.md).
@@ -406,7 +412,7 @@ Axion uses TOML with strict validation: unknown keys are rejected. Copy
 | `[integrations.pihole]` | Optional read-only Pi-hole v6 connector (disabled by default) |
 | `[wireguard]` | Optional kernel WireGuard ingress (disabled by default) |
 | `[[rules]]` | Ordered policy rules with match selectors, actions and optional `expires_ms` |
-| `[[endpoint_policies]]` | Explicit enrolled-destination denies, separate from protocol detection |
+| `[[endpoint_policies]]` | Explicit enrolled-destination denies (IPv4/IPv6, CIDR/port, optional TCP/UDP transport, source scope, expiry, provenance), separate from protocol detection |
 
 ### Minimal monitor configuration
 
@@ -466,6 +472,7 @@ enabled = true
 action = "drop"                 # drop | reject (reject maps to DROP in NFQUEUE)
 dst_cidrs = ["198.51.100.40/32"]
 dst_ports = [443]               # empty = all destination ports
+transports = ["tcp"]            # optional tcp/udp; empty/omitted = any transport
 src_cidrs = ["192.0.2.0/24"]    # empty = any client
 source = "operator"
 owner = "network-team"
@@ -895,9 +902,10 @@ for target in frames application capture reassembly; do
 done
 ```
 
-The Rust suite includes 25 labelled synthetic fixture cases with exact
-protocol/stage/disposition assertions, no-secret checks, replay determinism and
-bounded-input tests. These are regression guards, not Internet-wide accuracy
+The Rust suite includes labelled synthetic fixture cases with exact
+protocol/stage/disposition assertions plus port-independent opaque TCP/UDP
+controls and segmented plaintext VLESS reassembly checks, no-secret checks,
+replay determinism and bounded-input tests. These are regression guards, not Internet-wide accuracy
 claims. Privileged tests exercise real AF_PACKET/libpcap capture and NFQUEUE
 allow/drop verdicts. Offline differential tests pin external captures by
 checksum and record field-level comparisons against TShark, Arkime, Zeek and
@@ -962,12 +970,16 @@ fuzz targets.
 - **Controlled evaluation scope.** The two-VPS lab and labelled fixtures are
   controlled evidence, not Internet-wide accuracy claims. P1/P2 families marked
   blocked or unsupported in `lab/scenarios.json` are explicit gaps.
-- **Optional outbound traffic only.** Axion makes no telemetry or update calls.
-  The only outbound integrations are operator-configured opt-in alert webhooks
-  and the read-only Pi-hole connector.
-- **Release signing gap.** The v2.1.0 release does not include signed manifest
-  assets; see the installation note above. Build from source or verify the
-  checksummed archive until signing is configured.
+- **Outbound traffic is opt-in.** Axion makes no telemetry calls. Release
+  checking is off by default; a manual **Check for updates** in the console
+  contacts `api.github.com` once, and periodic checks require
+  `[updates] auto_check = true`. Applying an update is always an explicit,
+  confirmed action. Other outbound integrations are operator-configured alert
+  webhooks and the read-only Pi-hole connector.
+- **Release signing gap.** The v2.3.0 release does not include signed manifest
+  assets because `AXION_RELEASE_SIGNING_KEY` is not configured; see the
+  installation note above. Build from source or verify the checksummed archive
+  until signing is configured.
 
 ## Contributing
 

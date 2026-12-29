@@ -16,9 +16,8 @@ use crate::packet::IpProtocol;
 use crate::protocols::dns::{dns_type_name, parse_dns, DnsInfo};
 use crate::protocols::http::{parse_http, HttpInfo};
 use crate::protocols::http2::{parse_http2, Http2Info};
-use crate::protocols::plaintext_proxy::{
-    byte_entropy, parse_trojan, parse_vless, TrojanInfo, VlessInfo,
-};
+use crate::protocols::opaque::{self, OpaqueOutcome};
+use crate::protocols::plaintext_proxy::{parse_trojan, parse_vless, TrojanInfo, VlessInfo};
 use crate::protocols::quic::{parse_quic_with_fingerprints, QuicInfo};
 use crate::protocols::registry;
 use crate::protocols::socks::{parse_socks, SocksInfo};
@@ -1011,23 +1010,29 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
         if let Some(tls) = out.tls.clone() {
             tls_heuristics(&mut out, &tls, &input);
         }
-        if out.findings.is_empty() && tcp {
-            let sample = &client[..client.len().min(4096)];
-            let entropy = byte_entropy(sample);
-            if sample.len() >= 96 && entropy >= 7.45 {
-                let mut confidence = 0.16;
-                if matches!(input.server_port, 80 | 443 | 8080 | 8443) {
-                    confidence += 0.04;
-                }
-                add(
-                    &mut out,
-                    "vmess-suspected",
+        // Protocol-neutral opaque-stream observation. Only evaluated when no
+        // stronger protocol parser recognized the flow; never port-based and
+        // never attributed to a specific encrypted proxy. TLS/QUIC/HTTP/VPN
+        // findings neither inflate this score nor receive confidence from it.
+        if out.findings.is_empty() && matches!(input.transport, IpProtocol::TCP | IpProtocol::UDP) {
+            let result = opaque::analyze(client, server, input.transport);
+            if result.outcome == OpaqueOutcome::EncryptedAmbiguous && result.confidence > 0.0 {
+                let mut finding = Finding::new(
+                    result.protocol,
                     CAT_OBFUSCATION,
-                    confidence,
-                    vec![format!(
-                        "opaque high-entropy stream (entropy {entropy:.2} bits/byte); VMess is encrypted, this is not proof"
-                    )],
-                );
+                    result.confidence,
+                    result.evidence.clone(),
+                )
+                .with_direction("either")
+                .with_stage("opaque_prefix")
+                .with_reason("no_recognized_protocol_signature");
+                for code in &result.reason_codes {
+                    finding = finding.with_reason(code);
+                }
+                finding.limitation = crate::protocols::registry::lookup(result.protocol)
+                    .map(|spec| spec.limitation.to_string())
+                    .unwrap_or(finding.limitation);
+                merge_finding(&mut out, finding);
             }
         }
     }
@@ -1405,6 +1410,98 @@ mod tests {
         assert!(!a
             .detected_protocols
             .contains(&"vmess-suspected".to_string()));
+        assert!(!a
+            .detected_protocols
+            .contains(&"opaque-encrypted-stream".to_string()));
+        let tls = a.findings.iter().find(|f| f.protocol == "tls").unwrap();
+        assert!(tls.confidence > 0.9);
+        assert!(a.max_confidence <= 0.99 + f32::EPSILON);
+    }
+
+    fn pseudo_random(len: usize, seed: u64) -> Vec<u8> {
+        let mut state = seed;
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            out.push((state.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32) as u8);
+        }
+        out
+    }
+
+    #[test]
+    fn opaque_stream_is_neutral_port_independent_and_not_auto_blocked() {
+        let data = pseudo_random(1500, 12345);
+        let mut a = input(&data, &[]);
+        a.server_port = 39999;
+        let a = analyze(a, &config());
+        let finding = a
+            .findings
+            .iter()
+            .find(|f| f.protocol == "opaque-encrypted-stream")
+            .expect("opaque finding");
+        assert_eq!(finding.category, CAT_OBFUSCATION);
+        assert_eq!(finding.evidence_strength, "weak_heuristic");
+        assert!(!finding.auto_action_eligible);
+        assert!(!finding.is_auto_action_eligible());
+        assert!(finding.confidence > 0.0 && finding.confidence <= 0.22);
+        assert!(finding
+            .reason_codes
+            .iter()
+            .any(|c| c == "opaque_port_independent"));
+        assert!(!a
+            .detected_protocols
+            .contains(&"vmess-suspected".to_string()));
+        assert!(!a
+            .detected_protocols
+            .contains(&"shadowsocks-suspected".to_string()));
+
+        // Same payload on port 443 must have exactly the same confidence and
+        // must not be upgraded to a VMess/Shadowsocks attribution.
+        let mut b = input(&data, &[]);
+        b.server_port = 443;
+        let b = analyze(b, &config());
+        let other = b
+            .findings
+            .iter()
+            .find(|f| f.protocol == "opaque-encrypted-stream")
+            .unwrap();
+        assert!((finding.confidence - other.confidence).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn opaque_stream_supports_udp_without_protocol_attribution() {
+        let data = pseudo_random(512, 777);
+        let mut a = input(&data, &[]);
+        a.transport = IpProtocol::UDP;
+        a.server_port = 8388;
+        let a = analyze(a, &config());
+        let finding = a
+            .findings
+            .iter()
+            .find(|f| f.protocol == "opaque-encrypted-stream")
+            .expect("udp opaque finding");
+        assert!(finding
+            .reason_codes
+            .iter()
+            .any(|c| c == "opaque_udp_datagram_prefix"));
+        assert!(!finding.auto_action_eligible);
+        assert!(finding.confidence <= 0.22);
+    }
+
+    #[test]
+    fn short_or_low_entropy_flows_do_not_emit_opaque_finding() {
+        let short = pseudo_random(32, 1);
+        let a = analyze(input(&short, &[]), &config());
+        assert!(!a
+            .detected_protocols
+            .contains(&"opaque-encrypted-stream".to_string()));
+        let text = b"hello world this is plain text repeated repeated repeated repeated repeated repeated repeated repeated repeated repeated repeated repeated";
+        let a = analyze(input(text, &[]), &config());
+        assert!(!a
+            .detected_protocols
+            .contains(&"opaque-encrypted-stream".to_string()));
     }
 
     #[test]

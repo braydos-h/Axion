@@ -39,6 +39,74 @@ def expected_default_drop(case):
             and str(case.get("expected_action", "")).startswith("drop"))
 
 
+def _confusion_metrics(cases):
+    """Compute default-block confusion, abstention, timing and transfer metrics."""
+    tp = fp = tn = fn = 0
+    abstained = total_for_abstention = 0
+    detection_latencies = []
+    enforcement_latencies = []
+    auto_blocked_expected = unintended_blocks = 0
+    for c in cases:
+        family = c.get("family") or ""
+        if family == "vless_reality_vision":
+            continue
+        expected_drop = expected_default_drop(c)
+        flow = c.get("flow") or {}
+        observed_drop = bool(flow.get("action") in ("drop", "reject"))
+        if expected_drop and observed_drop:
+            tp += 1
+        elif expected_drop and not observed_drop:
+            fn += 1
+        elif not expected_drop and observed_drop:
+            fp += 1
+        else:
+            tn += 1
+        if c.get("auto_blocked"):
+            if expected_drop:
+                auto_blocked_expected += 1
+            else:
+                unintended_blocks += 1
+        if c.get("expected_protocol_present") is None:
+            abstained += 1
+        total_for_abstention += 1
+        started = flow.get("started_ms")
+        finding = flow.get("first_finding_ms")
+        decision = flow.get("first_decision_ms")
+        if isinstance(started, (int, float)):
+            if isinstance(finding, (int, float)) and finding >= started:
+                detection_latencies.append(float(finding - started))
+            if observed_drop and isinstance(decision, (int, float)) and decision >= started:
+                enforcement_latencies.append(float(decision - started))
+    precision = tp / (tp + fp) if (tp + fp) else None
+    recall = tp / (tp + fn) if (tp + fn) else None
+    f1 = (2 * precision * recall / (precision + recall)) if precision and recall else None
+    fpr = fp / (fp + tn) if (fp + tn) else None
+
+    def avg(values):
+        return round(sum(values) / len(values), 3) if values else None
+
+    return {
+        "tp": tp, "fp": fp, "tn": tn, "fn": fn,
+        "precision": precision, "recall": recall, "f1": f1,
+        "false_positive_rate": fpr,
+        "abstentions": abstained,
+        "abstention_rate": (abstained / total_for_abstention) if total_for_abstention else None,
+        "auto_blocked_expected": auto_blocked_expected,
+        "unintended_block": unintended_blocks,
+        "time_to_detection_ms": {
+            "count": len(detection_latencies),
+            "mean": avg(detection_latencies),
+            "max": max(detection_latencies) if detection_latencies else None,
+        },
+        "time_to_enforcement_ms": {
+            "count": len(enforcement_latencies),
+            "mean": avg(enforcement_latencies),
+            "max": max(enforcement_latencies) if enforcement_latencies else None,
+        },
+        "note": "synthetic/real lab sessions only; small sample; not Internet-wide accuracy",
+    }
+
+
 def evaluate_cases(cases):
     """Derive passive family counters and the default-block confusion matrix
     from sanitized case records (same definitions as vps_lab.py)."""
@@ -65,30 +133,19 @@ def evaluate_cases(cases):
                 f["unintended_block"] += 1
         if family != "vless_reality_vision" and c.get("expected_protocol_present") is None:
             f["abstentions"] += 1
-    tp = fp = tn = fn = 0
-    for c in cases:
-        if (c.get("family") or "") == "vless_reality_vision":
-            continue
-        expected_drop = expected_default_drop(c)
-        observed_drop = bool((c.get("flow") or {}).get("action") in ("drop", "reject"))
-        if expected_drop and observed_drop:
-            tp += 1
-        elif expected_drop and not observed_drop:
-            fn += 1
-        elif not expected_drop and observed_drop:
-            fp += 1
-        else:
-            tn += 1
-    precision = tp / (tp + fp) if (tp + fp) else None
-    recall = tp / (tp + fn) if (tp + fn) else None
-    f1 = (2 * precision * recall / (precision + recall)) if precision and recall else None
+    # Separately report calibration and held-out cohorts; the classifier is
+    # not trained on either, but keeping the splits explicit prevents
+    # reusing the same session as both calibration and held-out evidence.
+    splits = {}
+    for split in ("calibration", "held_out"):
+        cohort = [c for c in cases if c.get("dataset_split") == split]
+        if cohort:
+            splits[split] = {"cases": len(cohort), **_confusion_metrics(cohort)}
     return {
         "families": fam,
-        "binary_default_block": {
-            "tp": tp, "fp": fp, "tn": tn, "fn": fn,
-            "precision": precision, "recall": recall, "f1": f1,
-            "note": "synthetic/real lab sessions only; small sample; not Internet-wide accuracy",
-        },
+        "binary_default_block": _confusion_metrics(cases),
+        "dataset_splits": splits,
+        "dataset_split_note": "Alternating deterministic case assignment; no training was performed on either cohort; metrics are reported separately so sessions are not reused across calibration and held-out evaluation.",
     }
 
 
@@ -658,6 +715,7 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                 "resources": data.get("resources"),
                 "extra_proxies": data.get("extra_proxies"),
                 "extra_proxies_results": data.get("extra_proxies_results"),
+                "proxy_variants_results": data.get("proxy_variants_results"),
                 "vless_reality_passive": data.get("vless_reality", {}).get("passive", {}),
                 "endpoint_policy": data.get("endpoint_policy", {}),
                 "enforcement": {
@@ -697,6 +755,27 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                     "observed_action": (c.get("flow") or {}).get("action"),
                     "reproduction": "re-run `python lab/run.py --suite smoke --hosts vps,oracle --action all` and inspect scenario `%s` in lab/vps_lab.py" % c.get("scenario"),
                 })
+            if c.get("vmess_suspected_finding_present"):
+                regressions.append({
+                    "kind": "legacy_vmess_attribution",
+                    "scenario": c.get("scenario"), "family": fam,
+                    "session_id": c.get("session_id"),
+                    "reproduction": "opaque encrypted traffic must use opaque-encrypted-stream, not vmess-suspected",
+                })
+            if c.get("shadowsocks_specific_finding_present"):
+                regressions.append({
+                    "kind": "unjustified_shadowsocks_attribution",
+                    "scenario": c.get("scenario"), "family": fam,
+                    "session_id": c.get("session_id"),
+                    "reproduction": "no Shadowsocks-specific passive finding is claimed without differentiating evidence",
+                })
+            if c.get("opaque_finding_present") and c.get("auto_blocked"):
+                regressions.append({
+                    "kind": "opaque_stream_auto_block",
+                    "scenario": c.get("scenario"), "family": fam,
+                    "session_id": c.get("session_id"),
+                    "reproduction": "opaque-encrypted-stream is weak evidence and must never trigger the built-in auto-block",
+                })
         summary["regressions"] = regressions
         # Optional baseline comparison
         if self.args.baseline_run_id:
@@ -721,7 +800,7 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                 f.write(json.dumps(c, sort_keys=True) + "\n")
         # report.md
         lines = []
-        lines.append("# Axion 2.0 two-VPS lab report\n")
+        lines.append("# Axion two-VPS lab report\n")
         lines.append("- Run ID: `%s`  Suite: `%s`  Candidate sha256: `%s`" % (self.run_id, self.suite, summary.get("candidate_sha256")))
         lines.append("- Scenario manifest: `lab/scenarios.json`; sanitized case records: `%s`" % cases_path.name)
         lines.append("- Cross-host private peer link: **blocked** (isolated on-host namespaces used on both VPSs; see summary.json for reason and next step)\n")
@@ -752,7 +831,37 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                         stats.get("client_success", 0), stats.get("origin_success", 0),
                         stats.get("auto_blocked_expected", 0), stats.get("unintended_block", 0)))
                 bb = ev.get("binary_default_block", {})
-                lines.append("\nBinary default-block confusion matrix (direct observable proxies vs controls): TP=%s FP=%s TN=%s FN=%s precision=%s recall=%s" % (bb.get("tp"), bb.get("fp"), bb.get("tn"), bb.get("fn"), bb.get("precision"), bb.get("recall")))
+                lines.append("\nBinary default-block confusion matrix (direct observable proxies vs controls): TP=%s FP=%s TN=%s FN=%s precision=%s recall=%s F1=%s FPR=%s abstention_rate=%s" % (
+                    bb.get("tp"), bb.get("fp"), bb.get("tn"), bb.get("fn"), bb.get("precision"), bb.get("recall"),
+                    bb.get("f1"), bb.get("false_positive_rate"), bb.get("abstention_rate")))
+                ttd = bb.get("time_to_detection_ms") or {}
+                tte = bb.get("time_to_enforcement_ms") or {}
+                lines.append("- Timing: time_to_detection_ms mean=%s max=%s (n=%s); time_to_enforcement_ms mean=%s max=%s (n=%s)" % (
+                    ttd.get("mean"), ttd.get("max"), ttd.get("count"), tte.get("mean"), tte.get("max"), tte.get("count")))
+                splits = ev.get("dataset_splits") or {}
+                if splits:
+                    lines.append("\nCalibration vs held-out cohorts (separate sessions; no training performed):\n")
+                    lines.append("| Cohort | Cases | TP | FP | TN | FN | Precision | Recall | FPR | Abstention rate |")
+                    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+                    for split_name in ("calibration", "held_out"):
+                        sp = splits.get(split_name)
+                        if not sp:
+                            continue
+                        lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+                            split_name, sp.get("cases"), sp.get("tp"), sp.get("fp"), sp.get("tn"), sp.get("fn"),
+                            sp.get("precision"), sp.get("recall"), sp.get("false_positive_rate"), sp.get("abstention_rate")))
+                pv = hd.get("proxy_variants_results") or {}
+                if pv:
+                    lines.append("\n### V2Ray/Xray/Shadowsocks real-traffic variants (sequential pairs)\n")
+                    for scen, rec in sorted(pv.items()):
+                        if rec.get("status") == "failed":
+                            lines.append("- %s: FAILED %s" % (scen, rec.get("error")))
+                        else:
+                            lines.append("- %s: client_success=%s origin_success=%s findings=%s opaque=%s vmess_legacy=%s shadowsocks_specific=%s auto_blocked=%s" % (
+                                scen, rec.get("client_success"), rec.get("origin_success"),
+                                ",".join(rec.get("protocol_findings") or []) or "none",
+                                rec.get("opaque_finding_present"), rec.get("vmess_suspected_finding_present"),
+                                rec.get("shadowsocks_specific_finding_present"), rec.get("auto_blocked")))
                 lines.append("\n### VLESS + REALITY + XTLS Vision — passive\n")
                 vp = hd.get("vless_reality_passive", {})
                 lines.append("- Sessions: %s, verified transfers: %s, VLESS identified passively: %s, abstained: %s" % (
@@ -796,6 +905,15 @@ echo "CLOCK_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || ec
                         ep.get("denied", {}).get("no_protocol_detection_credit")))
                     lines.append("- Same-endpoint benign collateral: %s" % json.dumps(ep.get("denied", {}).get("benign_same_endpoint_collateral", {})))
                     lines.append("- Rollback recovered: %s" % ep.get("post_rollback", {}).get("recovered"))
+                    udp_ep = ep.get("udp_transport_scope")
+                    if udp_ep:
+                        lines.append("- UDP endpoint policy: pre_echo=%s during_echo=%s transfer_prevented=%s tcp_control_ok=%s rollback_echo=%s counters=%s" % (
+                            (udp_ep.get("pre_policy") or {}).get("echo_ok"),
+                            (udp_ep.get("during_policy") or {}).get("echo_ok"),
+                            udp_ep.get("transfer_prevented"),
+                            (udp_ep.get("tcp_non_matching_port_control") or {}).get("client_success"),
+                            (udp_ep.get("post_rollback") or {}).get("echo_ok"),
+                            json.dumps(udp_ep.get("policy_list_counters") or {}, sort_keys=True)))
                 lines.append("\n### Enforcement (isolated gateway namespace)\n")
                 en = hd.get("enforcement", {})
                 if en.get("status") == "unsupported_baseline":

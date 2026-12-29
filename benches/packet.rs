@@ -81,6 +81,38 @@ fn benchmarks(c: &mut Criterion) {
         b.iter(|| black_box(parse_dns(black_box(&dns), false)))
     });
 
+    // Bounded protocol-neutral opaque-stream analysis: worst-case 4096-byte
+    // high-entropy prefix per direction, and a TLS flow that must skip it.
+    let opaque_sample: Vec<u8> = {
+        let mut state = 0x1234_5678_9abc_def0u64;
+        (0..4096)
+            .map(|_| {
+                state ^= state >> 12;
+                state ^= state << 25;
+                state ^= state >> 27;
+                ((state.wrapping_mul(0x2545_f491_4f6c_dd1d)) >> 32) as u8
+            })
+            .collect()
+    };
+    c.bench_function("opaque_stream_analyze_4096_tcp", |b| {
+        b.iter(|| {
+            black_box(axion::protocols::opaque::analyze(
+                black_box(&opaque_sample),
+                black_box(&opaque_sample[..1024]),
+                axion::packet::IpProtocol::TCP,
+            ))
+        })
+    });
+    c.bench_function("opaque_stream_small_prefix_tcp", |b| {
+        b.iter(|| {
+            black_box(axion::protocols::opaque::analyze(
+                black_box(&opaque_sample[..256]),
+                black_box(&[]),
+                axion::packet::IpProtocol::TCP,
+            ))
+        })
+    });
+
     let mut config = Config::default();
     config.general.mode = Mode::Monitor;
     config.firewall.bypass_cidrs.clear();

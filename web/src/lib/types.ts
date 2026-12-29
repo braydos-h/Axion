@@ -557,14 +557,27 @@ export interface ProtocolRegistryEntry {
   description: string;
 }
 
+export interface ProxyCoverageEntry {
+  platform: string;
+  variant: string;
+  transport: string;
+  deterministic_recognition: string;
+  suspected_signal: string;
+  endpoint_policy_enforcement: string;
+  unsupported: string;
+}
+
 export interface Catalog {
   actions: string[];
   transports: string[];
   directions: string[];
   protocols: string[];
   protocol_registry?: ProtocolRegistryEntry[];
+  legacy_aliases?: Record<string, string>;
+  proxy_coverage?: ProxyCoverageEntry[];
   finding_fields?: string[];
   match_semantics?: Record<string, string>;
+  endpoint_policy_fields?: { key: string; type: string; values?: string[]; help?: string }[];
   categories: string[];
   match_fields: { key: string; type: string; help?: string }[];
 }
@@ -961,6 +974,7 @@ export interface EndpointPolicy {
   action: 'drop' | 'reject' | string;
   dst_cidrs: string[];
   dst_ports: number[];
+  transports?: string[];
   src_cidrs: string[];
   source: string;
   owner: string;
@@ -969,6 +983,12 @@ export interface EndpointPolicy {
   expires_ms: number | null;
   reason: string;
   state: EndpointPolicyState;
+  hits?: number;
+  matched_flows?: number;
+  blocked_flows?: number;
+  would_block_flows?: number;
+  last_hit_ms?: number | null;
+  enforcement_active?: boolean;
 }
 
 export interface EndpointPolicyInput {
@@ -978,6 +998,7 @@ export interface EndpointPolicyInput {
   action: 'drop' | 'reject';
   dst_cidrs: string[];
   dst_ports: number[];
+  transports?: string[];
   src_cidrs: string[];
   source: string;
   owner: string;
@@ -991,4 +1012,18 @@ export interface EndpointPolicyListResponse {
   policies: EndpointPolicy[];
   now_ms: number;
   semantics: string;
+  mode?: string;
+  dry_run?: boolean;
+  enforcement_active?: boolean;
+}
+
+export interface AuditEntry {
+  id: number;
+  ts_ms: number;
+  actor: string;
+  action: string;
+  target: string;
+  summary: string;
+  result: string;
+  remote: string | null;
 }

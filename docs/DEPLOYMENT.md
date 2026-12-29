@@ -15,6 +15,8 @@
 | Readiness visibility probe | same capture privileges as the active path; no extra capability |
 | Console config/policy editing | `api.token` set + config file/directory writable by service |
 | Optional Pi-hole integration | outbound TCP to configured Pi-hole API port; no extra capability |
+| WebUI update checks | opt-in/manual outbound HTTPS to `api.github.com`; no extra capability |
+| WebUI update install (systemd) | root-owned on-demand helper (`axion-updater.path`/`.service`) plus protected installer copy; requests only a newer signed release version |
 | Release signing (maintainers) | Ed25519 private key outside the repository; `openssl` |
 
 The installed unit grants only `CAP_NET_RAW` for passive monitor and adds
@@ -326,7 +328,7 @@ The user-facing path is the standalone one-file installer (see
 [RELEASING.md](RELEASING.md) and [UPGRADING.md](UPGRADING.md)):
 
 ```bash
-sudo bash ./install.sh                 # Quick Monitor on fresh hosts (after v2.1.0 is published)
+sudo bash ./install.sh                 # Quick Monitor on fresh hosts (resolves v2.3.0)
 sudo bash ./install.sh --offline --binary ./axion   # local candidate before release
 sudo bash ./install.sh --profile api-only           # browser-setup bootstrap path
 ```
@@ -370,6 +372,20 @@ Configurations with `mode = "enforce"` or `[wireguard] enabled = true` get
 The base unit keeps `NoNewPrivileges=true`, `ProtectSystem=strict`,
 `ProtectHome=true`, `PrivateTmp=true`, `StateDirectory=axion` (mode `0700`) and
 `AXION_STATE_DIR=/var/lib/axion`.
+
+Systemd installs also receive `axion-updater.path` and `axion-updater.service`.
+The path unit watches `/var/lib/axion-updater/requests/request.json` and starts
+the root oneshot helper only when the console queues an update. The helper
+runs the protected installer copy with fixed arguments; the proven signed
+manifest, backup, health check and rollback path is unchanged. Request and
+state directories have separate ownership (`root:axion 0730` for requests,
+`root:axion 0750` for state) so the service user can queue only a version string.
+Non-systemd manual installs do not install the helper; the console still checks
+releases but directs the operator to run `install.sh --update --version X.Y.Z`.
+For egress-filtered hosts, allow HTTPS to `api.github.com` for checks and to
+`github.com` plus its release asset hosts for downloads. See
+[UPGRADING.md](UPGRADING.md#webui-updates) and
+[SECURITY.md](SECURITY.md#webui-update-path-privilege-boundary).
 
 The base unit includes:
 

@@ -312,22 +312,23 @@ export const detectionRows: DetectionRow[] = [
 
   // Weak heuristics ----------------------------------------------------------
   {
-    id: 'vmess-suspected',
+    id: 'opaque-encrypted-stream',
     group: 'weak',
-    signal: 'VMess (suspected)',
-    evidence: 'High-entropy opaque TCP stream observed on a common proxy port.',
+    signal: 'Opaque encrypted stream (VMess, Shadowsocks, encrypted proxy)',
+    evidence:
+      'Bounded, port-independent high-entropy TCP or UDP stream observed when no stronger protocol parser recognized the flow.',
     category: 'obfuscation',
-    score: '0.16–0.20 evidence range',
-    autoBlock: 'No — obfuscation findings never auto-block.',
+    score: '0.12–0.22 evidence range (weak, ambiguous)',
+    autoBlock: 'No — obfuscation findings never auto-block; explicit scoped rules or verified endpoint policies are required.',
     eligibility: 'no',
     limitations:
-      'Deliberately weak heuristic: modern VMess is AEAD-encrypted with no reliable passive signature. Not identification; can false-positive.',
+      'Protocol-neutral by design: encrypted VMess, Shadowsocks AEAD-2017/2022, encrypted VLESS/Trojan and benign encrypted data look alike without keys or an observable handshake. No VMess or Shadowsocks attribution is claimed, and no shadowsocks-suspected finding is emitted. Legacy rules selecting vmess-suspected migrate to this ID.',
     example:
-      'An opaque encrypted stream on a common proxy port raises a weak suspicion only. Axion does not claim to decrypt or identify VMess.',
+      'A real VMess TCP session, a Shadowsocks transfer and a benign high-entropy UDP application can all raise the same weak opaque-stream observation. It stays below the monitor threshold by default and never blocks.',
     demo: null,
-    guideHref: `${guideBase}#vmess`,
-    guideHeading: 'VMess',
-    protocolLabels: ['vmess-suspected', 'obfuscation']
+    guideHref: `${guideBase}#v2ray-xray-and-shadowsocks-encrypted-proxy-streams`,
+    guideHeading: 'V2Ray, Xray and Shadowsocks — encrypted proxy streams',
+    protocolLabels: ['opaque-encrypted-stream', 'vmess-suspected (legacy alias)', 'obfuscation']
   },
   {
     id: 'reality-suspected',
@@ -370,16 +371,16 @@ export const detectionRows: DetectionRow[] = [
   {
     id: 'tls-wrapped-proxies',
     group: 'unavailable',
-    signal: 'TLS-wrapped VLESS, Trojan, VMess or Shadowsocks',
+    signal: 'TLS-wrapped VLESS, Trojan, VMess or Shadowsocks (AEAD-2017/2022)',
     evidence: 'Unavailable — only the outer TLS handshake metadata is visible; the proxy protocol is inside encrypted application data.',
     category: 'not observable',
     score: 'Unavailable',
-    autoBlock: 'No — hidden payload fields cannot be matched or blocked.',
+    autoBlock: 'No — hidden payload fields cannot be matched or blocked; verified endpoint policies can explicitly deny known destinations without protocol-detection credit.',
     eligibility: 'unavailable',
     limitations:
-      'Axion has no keys and does not attempt to decrypt TLS application payloads. Plaintext detectors do not fire on these flows.',
+      'Axion has no keys and does not attempt to decrypt TLS application payloads. Plaintext detectors do not fire; TLS/SNI, WebSocket and gRPC metadata are not proof of proxy usage, and Shadowsocks AEAD/2022 TCP/UDP stays opaque.',
     example:
-      'A well-configured VLESS or Trojan client inside TLS looks like an encrypted connection to a server. Only the outer SNI and TLS traits are observable.',
+      'A well-configured VLESS/REALITY/XTLS, Trojan-over-TLS, VMess-over-TLS or Shadowsocks endpoint looks like an encrypted connection. Operators block verified known endpoints with [[endpoint_policies]] (IPv4/IPv6, CIDR/port, TCP/UDP scope, expiry, rollback) and earn no DPI protocol-detection credit.',
     demo: null,
     guideHref: `${guideBase}#plaintext-vless`,
     guideHeading: 'Plaintext VLESS',

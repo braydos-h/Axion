@@ -79,7 +79,9 @@ const KNOWN_SUMMARIES: Record<string, string> = {
   'v2.0.0':
     'Prepared 2.0.0 release: hardened one-file verified installer, Quick Monitor, honest readiness with derived small-VPS guidance, structured findings, time-limited rules, endpoint policies, browser console E2E and a real-traffic lab.',
   'v2.1.0':
-    'Accuracy and compatibility update: corrected JA3 GREASE filtering, JA3S/JA4/QUIC JA4, four-engine differential validation, console progressive disclosure and operational diagnostics.'
+    'Accuracy and compatibility update: corrected JA3 GREASE filtering, JA3S/JA4/QUIC JA4, four-engine differential validation, console progressive disclosure and operational diagnostics.',
+  'v2.3.0':
+    'Encrypted proxy coverage and in-console updates: protocol-neutral opaque-encrypted-stream analysis for V2Ray/Xray/Shadowsocks, transport-scoped endpoint policies with counters and audit, expanded two-VPS lab evidence and a signed update checker/updater.'
 };
 
 export function isValidTag(value: string): boolean {

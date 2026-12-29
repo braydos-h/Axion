@@ -74,9 +74,11 @@ allow_overrides = true
 allowlist_cidrs = []
 blocklist_cidrs = []
 
-# Optional explicit endpoint denies belong in [[endpoint_policies]]; see
-# config/axion.example.toml and docs/RULES.md. They earn no protocol-detection
-# credit and are evaluated after ALLOW rules (when allow_overrides = true) and
+# Optional explicit endpoint denies belong in [[endpoint_policies]] (IPv4/IPv6
+# CIDRs/ports, optional `transports = ["tcp"]`/`["udp"]` scope, provenance,
+# expiry and rollback); see config/axion.example.toml and docs/RULES.md. They
+# earn no protocol-detection credit and are evaluated after ALLOW rules (when
+# allow_overrides = true) and
 # before other rules.
 
 # Finding-scoped matching: one finding must satisfy protocols, categories and

@@ -312,16 +312,50 @@ Policy Studio is a draft-based workflow:
    dirty draft, and a `beforeunload` guard warns on navigation with unsaved
    changes.
 
-The same page includes an **Endpoint policies** panel for explicit, time-bound
-denies of enrolled endpoints. Enroll/update/disable/delete policies with id,
-description, action (`drop`/`reject`), destination CIDRs/ports, optional source
-CIDRs, source/owner/scope, optional expiry and reason. The panel states that
-these policies deny an enrolled endpoint, appear in Decision Trace as
+The same page includes a **V2Ray / Xray / Shadowsocks detection & enforcement
+status** panel that clearly distinguishes detected protocol (deterministic
+decoded handshake), suspected encrypted traffic (weak ambiguous
+`opaque-encrypted-stream`, never auto-blocked), operator-enrolled endpoint
+(explicit policy, no protocol credit), actual enforced drops
+(`blocked_flows` / enforcement armed) and simulated or dry-run drops
+(`would_block_flows`). It renders the live `proxy_coverage` matrix from
+`/api/v1/catalog` (V2Ray/Xray VMess, VLESS/TLS/REALITY/XTLS/WS/gRPC/XHTTP,
+Trojan-TLS; Shadowsocks AEAD-2017/2022 TCP/UDP/plugins) with deterministic,
+suspected, endpoint-policy and unsupported columns, plus current monitor/dry-run/
+enforcement mode and a local false-positive review link.
+
+The **Endpoint policies** panel provides an integrated enrollment workflow for
+known V2Ray/Xray and Shadowsocks endpoints:
+
+- presets for V2Ray/Xray and Shadowsocks prefill description/scope/ports and
+  TCP/UDP transport selection; nothing is written until enrollment;
+- form fields: id, description, `drop`/`reject`, destination CIDRs (IPv4/IPv6),
+  destination ports, TCP/UDP transport checkboxes (empty = any, backwards
+  compatible), optional source CIDRs, provenance (`source`/`owner`/`scope`),
+  reason, and optional relative expiry converted to `expires_ms`;
+- **Preview on retained flows** runs the real simulator with candidate
+  `endpoint_policies` and displays action changes, collateral flows, per-flow
+  transport/findings/confidence and current vs candidate decisions before
+  saving;
+- the table shows state, transport scope, matched flows, packet hits,
+  **actual enforced drops** (`blocked_flows`), **simulated / dry-run**
+  (`would_block_flows`), last hit, owner/scope/provenance and immediate
+  **Rollback** (delete) plus **Rollback backup**;
+- **Audit history** lists endpoint-policy enrollment/update/rollback and config
+  apply entries with actor/target/summary and links to the full System audit
+  trail; actions refresh backups, audit, status and policies immediately.
+
+These policies deny an enrolled endpoint, appear in Decision Trace as
 `endpoint:<id>` with source `endpoint_policy`, earn **no protocol-detection
-credit**, respect explicit allow precedence (when `allow_overrides` is on), and
-are audited on enrollment and rollback. Deletion is immediate config rollback
-with backup/audit and remains the one-click rollback path. The panel refreshes
-backups after every config mutation.
+credit**, respect explicit allow precedence (global allowlist and ALLOW rules
+when `allow_overrides` is on), and never create protocol findings. Simulation
+detail in Policy Studio shows structured findings, confidence, evidence and
+limitations, and offers a local-only false-positive flag stored in browser
+storage (never uploaded). **Apply draft** remains validated, compiled, backed
+up and atomic; **Refresh** asks before discarding unsaved changes and a
+`beforeunload` guard warns on navigation with unsaved changes. Time-limited
+rules use `expires_ms` in the Rule editor; endpoint policies have their own
+expiry and rollback.
 
 ### Integrations
 
@@ -423,6 +457,46 @@ never waits on disk or network I/O. Webhook URLs reject embedded credentials
 (`user:pass@`) and fragments; use the signing secret field for HMAC signing.
 The UI displays only the webhook host[:port], and delivery errors are sanitized
 so URL path/query tokens are not shown or stored.
+
+### Updates
+
+**Updates** (in the Operate sidebar group) checks GitHub Releases for a newer
+stable release and can install it from the console. The page shows the running
+version, build commit, platform, last check, opt-in automatic check interval,
+release notes, release link and updater-helper status.
+
+- Periodic checks are **off by default** (`[updates] auto_check = false`,
+  `check_interval_hours = 24`). **Check for updates** makes one explicit request
+  to the fixed `api.github.com/repos/braydos-h/Axion/releases/latest` endpoint
+  and sends only Axion's version in the User-Agent. Demo and inspect runtimes
+  never make update calls.
+- Only newer stable `vX.Y.Z` releases with the target-architecture archive,
+  `manifest.json`, `manifest.json.sig` and `SHA256SUMS` are eligible. Releases
+  without a signed manifest are shown as manual-only with the reason.
+- **Install vX.Y.Z** is available for a signed-in operator when the root updater
+  helper is installed. The confirmation dialog explains that the updater
+  downloads and verifies the release, backs it up, installs, restarts Axion and
+  automatically restores the previous version if health checks fail.
+  Configurations with `mode = "enforce"` (or active enforcement) show a danger
+  warning and require an explicit acknowledgment that the restart briefly
+  interrupts capture/enforcement and restores the configured mode.
+- Progress advances through download, signature/checksum verification, backup,
+  install, restart and health check. During the restart the API connection is
+  expected to drop; the page shows "Restarting Axion…" and reconnects with
+  bounded backoff. On success it shows the new version and a **Reload console**
+  button (so the browser loads the new embedded frontend). On failure it shows
+  whether the update failed or was rolled back, a sanitized error, and the
+  `journalctl -u axion-updater` command.
+- A queued request waits for the systemd path unit to start the helper. If the
+  helper does not pick it up within 15 seconds the page shows a warning to check
+  `systemctl status axion-updater.path`; requests expire after 10 minutes.
+- Read-only sessions can view the cached status but cannot check or install.
+  When the updater helper is unavailable (for example a manual or non-systemd
+  install), the page shows the reason and the equivalent CLI command:
+  `sudo bash ./install.sh --update --version X.Y.Z`.
+- Every check and apply request is audited (`updates.check`, `updates.apply`).
+  The terminal helper outcome is recorded once after the restarted daemon reads
+  the root-owned helper state.
 
 ### System
 

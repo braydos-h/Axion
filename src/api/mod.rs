@@ -24,6 +24,7 @@ use crate::demo::{
 };
 use crate::engine::Engine;
 use crate::runtime::Runtime;
+use crate::updates::{UpdateOptions, UpdateService};
 
 mod alerts;
 pub mod auth;
@@ -33,6 +34,7 @@ mod policy;
 mod query;
 mod setup;
 mod system;
+mod updates;
 mod wireguard;
 use auth::{
     cookie_value, host_is_allowed, is_safe_method, origin_matches_host, session_cookie,
@@ -57,6 +59,7 @@ pub(crate) struct ApiState {
     pub(crate) demo: Option<Arc<DemoManager>>,
     pub(crate) demo_only: bool,
     pub(crate) runtime: Option<Arc<Runtime>>,
+    pub(crate) updates: Arc<UpdateService>,
     auth: Arc<SessionStore>,
     auth_config: Arc<ApiAuthConfig>,
 }
@@ -109,6 +112,7 @@ pub struct ApiHandle {
     pub addr: SocketAddr,
     join: JoinHandle<()>,
     demo_ticker: Option<JoinHandle<()>>,
+    updates_task: Option<JoinHandle<()>>,
 }
 
 impl ApiHandle {
@@ -116,6 +120,9 @@ impl ApiHandle {
         let _ = self.join.await;
         if let Some(ticker) = self.demo_ticker {
             ticker.abort();
+        }
+        if let Some(task) = self.updates_task {
+            task.abort();
         }
     }
 }
@@ -161,12 +168,43 @@ async fn serve_internal(
     shutdown: oneshot::Receiver<()>,
 ) -> Result<ApiHandle> {
     let demo_ticker = demo.as_ref().map(|manager| manager.spawn_ticker());
+    let updates = Arc::new(
+        match runtime
+            .as_ref()
+            .filter(|rt| !demo_only && rt.state_dir.is_some())
+        {
+            Some(runtime) => {
+                UpdateService::new(runtime.state_dir.as_deref(), UpdateOptions::default())
+            }
+            None => UpdateService::disabled(),
+        },
+    );
+    let updates_task = match runtime.as_ref().filter(|_| updates.is_enabled()) {
+        Some(runtime) => {
+            let service = Arc::clone(&updates);
+            let runtime = Arc::clone(runtime);
+            Some(tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(60));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    ticker.tick().await;
+                    let config = runtime.engine.config().updates.clone();
+                    if service.background_check_due(&config) {
+                        let service = Arc::clone(&service);
+                        let _ = tokio::task::spawn_blocking(move || service.check_blocking()).await;
+                    }
+                }
+            }))
+        }
+        None => None,
+    };
     let state = ApiState {
         engine,
         token: ApiToken::new(config.token.as_deref()),
         demo,
         demo_only,
         runtime,
+        updates,
         auth: Arc::new(SessionStore::new()),
         auth_config: Arc::new(ApiAuthConfig {
             bind: config.bind,
@@ -194,6 +232,7 @@ async fn serve_internal(
         addr,
         join,
         demo_ticker,
+        updates_task,
     })
 }
 
@@ -207,6 +246,7 @@ fn router(state: ApiState, body_limit: usize) -> Router {
         .merge(policy::router())
         .merge(pcap::router())
         .merge(system::router())
+        .merge(updates::router())
         .merge(alerts::router())
         .merge(wireguard::router())
         .merge(setup::router())
@@ -1239,6 +1279,7 @@ mod tests {
             demo: None,
             demo_only: false,
             runtime: None,
+            updates: Arc::new(UpdateService::disabled()),
             auth: Arc::new(SessionStore::new()),
             auth_config: Arc::new(ApiAuthConfig {
                 bind: "127.0.0.1:8787".parse().unwrap(),
@@ -1314,6 +1355,7 @@ mod tests {
             demo: None,
             demo_only: false,
             runtime: Some(Arc::clone(&runtime)),
+            updates: Arc::new(UpdateService::disabled()),
             auth: Arc::new(SessionStore::new()),
             auth_config: Arc::new(ApiAuthConfig {
                 bind: "127.0.0.1:8787".parse().unwrap(),

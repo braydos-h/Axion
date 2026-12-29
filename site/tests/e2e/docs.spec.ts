@@ -11,7 +11,7 @@ const manifest = JSON.parse(
 
 test.describe('documentation', () => {
   test('builds all repository guides with metadata and source links', async ({ request }) => {
-    expect(manifest.guides).toHaveLength(17);
+    expect(manifest.guides).toHaveLength(18);
     const baseline = [
       'CONSOLE.md',
       'DEMOS.md',
@@ -47,9 +47,9 @@ test.describe('documentation', () => {
     await gotoApp(page, '/docs/');
     await expect(page.locator('h1')).toHaveText('Documentation');
     await expect(page.locator('.guide-group')).toHaveCount(5);
-    await expect(page.locator('.guide-card')).toHaveCount(17);
+    await expect(page.locator('.guide-card')).toHaveCount(18);
     const revision = page.locator('.revision-banner');
-    await expect(revision).toContainText('v2.1.0');
+    await expect(revision).toContainText('v2.3.0');
     await expect(revision).toContainText('v1.0.0');
     await expect(revision.locator('a')).toHaveAttribute(
       'href',
@@ -150,7 +150,7 @@ test.describe('documentation', () => {
       'href',
       'https://github.com/braydos-h/Axion/blob/main/docs/RULES.md'
     );
-    await expect(page.locator('.revision-banner')).toContainText('v2.1.0');
+    await expect(page.locator('.revision-banner')).toContainText('v2.3.0');
     await expect(page.locator('.revision-banner a')).toHaveAttribute(
       'href',
       'https://github.com/braydos-h/Axion/tree/v1.0.0/docs'

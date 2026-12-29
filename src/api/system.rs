@@ -87,6 +87,8 @@ async fn about(State(state): State<ApiState>) -> Json<Value> {
     let mut value = about_json();
     value["mode"] = json!(state.engine.mode().to_string());
     value["demo_only"] = json!(state.demo_only);
+    value["outbound_update_check"] = json!(state.engine.config().updates.auto_check);
+    value["manual_update_check"] = json!(true);
     Json(value)
 }
 

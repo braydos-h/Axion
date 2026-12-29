@@ -1,4 +1,5 @@
 <h1 align="center">Axion</h1>
+<img width="2172" height="724" alt="image" src="https://github.com/user-attachments/assets/ce5664bb-f042-43da-a175-25e45dee9317" />
 
 <p align="center"><strong>Rust-native deep packet inspection and Linux traffic enforcement, with an embedded operator console.</strong></p>
 
@@ -30,12 +31,6 @@ limitations, evaluates a finding-scoped rule and endpoint-policy engine, and can
 accept or drop packets inline through NFQUEUE. A self-contained Svelte 5
 operator console is compiled into the binary and served from the same loopback
 listener as the HTTP management API.
-
-Axion is an independent implementation. It is **not** a wrapper around
-Xray-core, REALITY, Suricata, Zeek or nDPI, and it does not bundle or invoke
-their binaries or libraries. Packet capture, flow tracking, detection scoring,
-rule evaluation, NFQUEUE handling, WireGuard generic-netlink control and the
-console are implemented in this repository.
 
 > **Scope and honesty.** Encrypted traffic cannot be inspected without keys.
 > Axion detects what is observable: decoded plaintext proxy handshakes,

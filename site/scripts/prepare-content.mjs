@@ -72,7 +72,7 @@ const GUIDE_GROUPS = [
   { id: 'understand', label: 'Understand traffic', description: 'How packets become flows, findings and policy decisions.' },
   { id: 'operate', label: 'Operate', description: 'Capabilities, deployment, security, upgrades and optional integrations.' },
   { id: 'integrate', label: 'Integrate and contribute', description: 'HTTP API, testing, the development workflow and releases.' },
-  { id: 'release', label: 'Release notes', description: 'Release notes and prepared notes for current and previous versions.' },
+  { id: 'release', label: 'Release notes', description: 'Release notes for current and previous versions.' },
   { id: 'additional', label: 'Additional guides', description: 'Other guides discovered in the repository docs directory.' }
 ];
 

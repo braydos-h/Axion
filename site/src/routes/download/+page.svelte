@@ -316,7 +316,7 @@
               <strong>Source tree: v{sourceVersion} is prepared but not yet published; the latest published release is {release.tag}.</strong>
               It has no published v{sourceVersion} binary yet, so every archive download below comes only from {release.tag} assets.
               The prepared v{sourceVersion} installer can be tested with the offline local-candidate command above. Read the
-              <a href={href('/docs/release-notes-v2-3-0/')}>v2.3.0 release notes (prepared)</a> or
+              <a href={href('/docs/release-notes-v2-3-0/')}>v2.3.0 release notes</a> or
               <a href={repoMeta.links.changelog} target="_blank" rel="noopener noreferrer">CHANGELOG.md</a>.
             </p>
           </div>

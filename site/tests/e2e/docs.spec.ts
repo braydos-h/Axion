@@ -48,13 +48,8 @@ test.describe('documentation', () => {
     await expect(page.locator('h1')).toHaveText('Documentation');
     await expect(page.locator('.guide-group')).toHaveCount(5);
     await expect(page.locator('.guide-card')).toHaveCount(18);
-    const revision = page.locator('.revision-banner');
-    await expect(revision).toContainText('v2.3.0');
-    await expect(revision).toContainText('v1.0.0');
-    await expect(revision.locator('a')).toHaveAttribute(
-      'href',
-      'https://github.com/braydos-h/Axion/tree/v1.0.0/docs'
-    );
+    await expect(page.locator('.revision-banner')).toHaveCount(0);
+    await expect(page.locator('.docs-source-line')).toContainText('2.3.0');
     await expect(page.locator('.docs-source-line a')).toHaveAttribute(
       'href',
       'https://github.com/braydos-h/Axion/tree/main/docs'
@@ -150,11 +145,7 @@ test.describe('documentation', () => {
       'href',
       'https://github.com/braydos-h/Axion/blob/main/docs/RULES.md'
     );
-    await expect(page.locator('.revision-banner')).toContainText('v2.3.0');
-    await expect(page.locator('.revision-banner a')).toHaveAttribute(
-      'href',
-      'https://github.com/braydos-h/Axion/tree/v1.0.0/docs'
-    );
+    await expect(page.locator('.revision-banner')).toHaveCount(0);
     const tocLinks = page.locator('.guide-toc a[href^="#"]');
     expect(await tocLinks.count()).toBeGreaterThan(4);
     await page.locator('.guide-toc a[href="#precedence"]').click();

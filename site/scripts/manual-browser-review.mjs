@@ -98,8 +98,8 @@ for (const viewport of [
   const selectedFile = await page.locator('.selected-file').innerText();
   const commandText = await page.locator('body').innerText();
   check(`download ${tag}: explicit choice required`, radios === 2 && emptyBefore && checkedBefore === 0, `${radios} radios, none preselected`);
-  check(`download ${tag}: uname guide, manifest and verification command`, /uname -m/.test(text) && /SHA256SUMS/.test(commandText) && selectedFile === 'axion-v1.0.0-linux-x86_64.tar.gz' && /sha256sum --check/.test(commandText) && /this command checks the selected archive against SHA256SUMS/i.test(commandText), selectedFile);
-  check(`download ${tag}: prepared v2.3.0 installer and offline candidate are honest`, /prepared, not published/i.test(text) && /sudo bash \.\/install\.sh --offline --binary \.\/axion/.test(text) && /Quick Monitor/.test(text) && /\/etc\/axion\/axion\.token/.test(text), 'installer section');
+  check(`download ${tag}: uname guide, manifest and verification command`, /uname -m/.test(text) && /SHA256SUMS/.test(commandText) && selectedFile === 'axion-v2.3.0-linux-x86_64.tar.gz' && /sha256sum --check/.test(commandText) && /this command checks the selected archive against SHA256SUMS/i.test(commandText), selectedFile);
+  check(`download ${tag}: published v2.3.0 installer and offline candidate are honest`, /Unsigned release:/i.test(text) && /sudo bash \.\/install\.sh --offline --binary \.\/axion/.test(text) && /Quick Monitor/.test(text) && /\/etc\/axion\/axion\.token/.test(text), 'installer section');
   check(`download ${tag}: build-from-source and local demo notes`, /Rust 1\.95\+ and a C linker/.test(text) && /cargo build --release --locked/.test(text) && /http:\/\/127\.0\.0\.1:8787\//.test(text) && /does not include the repository/.test(text));
   check(`download ${tag}: no horizontal overflow`, overflow.overflow <= 0, `overflow=${overflow.overflow}`);
   await context.close();
@@ -117,9 +117,9 @@ for (const viewport of [
   const cards = await page.locator('.release-card').count();
   const assets = await page.locator('.asset-row').count();
   check(
-    `releases ${tag}: release card, assets, snapshot and dev separation`,
-    cards === 1 && assets === 3 && /v1\.0\.0/.test(text) && /Verified snapshot/.test(text) && /v2\.3\.0/.test(text) && /prepared/.test(text) && /axion-v1\.0\.0-linux-aarch64\.tar\.gz/.test(text),
-    `${cards} release, ${assets} assets`
+    `releases ${tag}: published releases, assets and live data`,
+    cards === 4 && assets === 17 && /v2\.3\.0/.test(text) && /Live GitHub Releases data/.test(text) && /Axion v2\.3\.0/.test(text) && /axion-v2\.3\.0-linux-aarch64\.tar\.gz/.test(text),
+    `${cards} releases, ${assets} assets`
   );
   check(`releases ${tag}: no horizontal overflow`, overflow.overflow <= 0, `overflow=${overflow.overflow}`);
   await context.close();
@@ -137,8 +137,8 @@ for (const viewport of [
   const guideCards = await page.locator('.guide-card').count();
   const pickerVisible = await page.locator('#docs-guide-picker').isVisible().catch(() => false);
   const revisions = ['Start and investigate', 'Understand traffic', 'Operate', 'Integrate and contribute'].every((group) => text.includes(group));
-  const translation = await page.locator('a[href*="/tree/v1.0.0/docs"]').count();
-  check(`docs index ${tag}: 18 guides grouped with revision tag link`, guideCards === 18 && revisions && /main@[0-9a-f]+(\s|\+|$)/.test(text) && /v2\.3\.0/.test(text) && translation > 0, `${guideCards} guide cards`);
+  const translation = await page.locator('a[href*="/tree/main/docs"]').count();
+  check(`docs index ${tag}: 18 guides grouped with source link`, guideCards === 18 && revisions && /main@[0-9a-f]+(\s|\+|$)/.test(text) && /2\.3\.0/.test(text) && translation > 0, `${guideCards} guide cards`);
   check(`docs index ${tag}: ${viewport.width <= 760 ? 'mobile picker visible' : 'sidebar guide navigation'}`, viewport.width <= 760 ? pickerVisible : /All guides/.test(text));
   check(`docs index ${tag}: no horizontal overflow`, overflow.overflow <= 0, `overflow=${overflow.overflow}`);
   await context.close();
@@ -313,7 +313,7 @@ console.log('\n=== Section B: manual-style keyboard, clipboard, reduced-motion a
   };
   check(
     'keyboard: Download radio arrows switch architecture and commands',
-    afterDown.checked === 'aarch64' && afterDown.file === 'axion-v1.0.0-linux-aarch64.tar.gz' && afterUp.checked === 'x86_64' && afterUp.file === 'axion-v1.0.0-linux-x86_64.tar.gz',
+    afterDown.checked === 'aarch64' && afterDown.file === 'axion-v2.3.0-linux-aarch64.tar.gz' && afterUp.checked === 'x86_64' && afterUp.file === 'axion-v2.3.0-linux-x86_64.tar.gz',
     `${afterDown.checked}=${afterDown.file}; ${afterUp.checked}=${afterUp.file}`
   );
   await context.close();

@@ -39,8 +39,8 @@ describe('site configuration and companion copies', () => {
     expect((rawScenarios as any).source.repository).toBe('https://github.com/braydos-h/Axion');
     expect((rawScenarios as any).source.revision).toBe('31261ecd23598ad7ba037a7c522c5c14ea2fcdee');
     expect((rawScenarios as any).scenarios).toHaveLength(7);
-    expect(rawSnapshot.asOf).toBe('2026-12-19');
-    expect(rawSnapshot.release.tag_name).toBe('v1.0.0');
-    expect(rawSnapshot.release.assets).toHaveLength(3);
+    expect(rawSnapshot.asOf).toBe('2026-12-29');
+    expect(rawSnapshot.release.tag_name).toBe('v2.3.0');
+    expect(rawSnapshot.release.assets).toHaveLength(4);
   });
 });

@@ -60,27 +60,29 @@ describe('release data normalization', () => {
     const model = snapshotModel();
     expect(model.source).toBe('snapshot');
     expect(model.failed).toBe(false);
-    expect(model.checkedAt).toBe('2026-12-19');
-    expect(model.checkedLabel).toBe('19 Dec 2026, 00:00 UTC');
+    expect(model.checkedAt).toBe('2026-12-29');
+    expect(model.checkedLabel).toBe('29 Dec 2026, 00:00 UTC');
     expect(model.releases).toHaveLength(1);
     expect(model.stable).toHaveLength(1);
     expect(model.prereleases).toHaveLength(0);
-    expect(model.latestStable?.tag).toBe('v1.0.0');
-    expect(model.latestStable?.version).toBe('1.0.0');
-    expect(model.latestStable?.publishedAt).toBe('2026-12-18T02:22:36Z');
+    expect(model.latestStable?.tag).toBe('v2.3.0');
+    expect(model.latestStable?.version).toBe('2.3.0');
+    expect(model.latestStable?.publishedAt).toBe('2026-12-29T12:10:22Z');
     expect(model.latestStable?.assets.map((item) => item.name)).toEqual([
+      'install.sh',
       'SHA256SUMS',
-      'axion-v1.0.0-linux-x86_64.tar.gz',
-      'axion-v1.0.0-linux-aarch64.tar.gz'
+      'axion-v2.3.0-linux-x86_64.tar.gz',
+      'axion-v2.3.0-linux-aarch64.tar.gz'
     ]);
-    expect(model.latestStable?.assets[1].size).toBe(4440959);
+    expect(model.latestStable?.assets[2].size).toBe(5566272);
     expect(model.latestStable?.checksums?.name).toBe('SHA256SUMS');
     expect(model.truncated).toBe(false);
 
-    // Generated build data uses the offline snapshot and must match.
-    expect(rawReleaseData.source).toBe('snapshot');
-    expect(releaseModel.latestStable?.tag).toBe('v1.0.0');
-    expect(releaseModel.source).toBe('snapshot');
+    // Generated build data uses the committed live release refresh and must match.
+    expect(rawReleaseData.source).toBe('live');
+    expect(releaseModel.latestStable?.tag).toBe('v2.3.0');
+    expect(releaseModel.source).toBe('live');
+    expect(releaseModel.releases).toHaveLength(4);
   });
 
   it('validates both architectures and builds exact verification commands', () => {
@@ -89,26 +91,26 @@ describe('release data normalization', () => {
 
     const x86 = getBuildSelection(latest, 'x86_64');
     expect(x86.archive).toMatchObject({
-      name: 'axion-v1.0.0-linux-x86_64.tar.gz',
-      size: 4440959,
-      url: 'https://github.com/braydos-h/Axion/releases/download/v1.0.0/axion-v1.0.0-linux-x86_64.tar.gz'
+      name: 'axion-v2.3.0-linux-x86_64.tar.gz',
+      size: 5566272,
+      url: 'https://github.com/braydos-h/Axion/releases/download/v2.3.0/axion-v2.3.0-linux-x86_64.tar.gz'
     });
-    expect(x86.manifest?.url).toMatch(/\/v1\.0\.0\/SHA256SUMS$/);
+    expect(x86.manifest?.url).toMatch(/\/v2\.3\.0\/SHA256SUMS$/);
     const x86Commands = buildVerifyCommands(latest.tag, 'x86_64', true);
-    expect(x86Commands.archiveName).toBe('axion-v1.0.0-linux-x86_64.tar.gz');
-    expect(x86Commands.expectedCheckLine).toBe('axion-v1.0.0-linux-x86_64.tar.gz: OK');
+    expect(x86Commands.archiveName).toBe('axion-v2.3.0-linux-x86_64.tar.gz');
+    expect(x86Commands.expectedCheckLine).toBe('axion-v2.3.0-linux-x86_64.tar.gz: OK');
     expect(x86Commands.verified).toBe(true);
     expect(x86Commands.commands).toBe(
-      "archive='axion-v1.0.0-linux-x86_64.tar.gz'\nawk -v name=\"$archive\" '$2 == name {print}' SHA256SUMS | sha256sum --check - &&\n  tar -xzf \"$archive\" &&\n  ./axion demo"
+      "archive='axion-v2.3.0-linux-x86_64.tar.gz'\nawk -v name=\"$archive\" '$2 == name {print}' SHA256SUMS | sha256sum --check - &&\n  tar -xzf \"$archive\" &&\n  ./axion demo"
     );
 
     const arm = getBuildSelection(latest, 'aarch64');
-    expect(arm.archive?.name).toBe('axion-v1.0.0-linux-aarch64.tar.gz');
-    expect(arm.archive?.size).toBe(4225869);
+    expect(arm.archive?.name).toBe('axion-v2.3.0-linux-aarch64.tar.gz');
+    expect(arm.archive?.size).toBe(5274372);
     const armCommands = buildVerifyCommands(latest.tag, 'aarch64', true);
-    expect(armCommands.archiveName).toBe('axion-v1.0.0-linux-aarch64.tar.gz');
-    expect(armCommands.expectedCheckLine).toBe('axion-v1.0.0-linux-aarch64.tar.gz: OK');
-    expect(armCommands.commands).toContain("archive='axion-v1.0.0-linux-aarch64.tar.gz'");
+    expect(armCommands.archiveName).toBe('axion-v2.3.0-linux-aarch64.tar.gz');
+    expect(armCommands.expectedCheckLine).toBe('axion-v2.3.0-linux-aarch64.tar.gz: OK');
+    expect(armCommands.commands).toContain("archive='axion-v2.3.0-linux-aarch64.tar.gz'");
     expect(armCommands.commands).not.toContain('x86_64');
   });
 
@@ -269,8 +271,8 @@ describe('release data normalization', () => {
     expect(isDevelopmentAhead('1.0.0', 'v1.2.0')).toBe(false);
     expect(isDevelopmentAhead('1.2.0', null)).toBe(true);
     expect(repoMeta.sourceVersion).toBe('2.3.0');
-    expect(repoMeta.latestStableTag).toBe('v1.0.0');
-    expect(repoMeta.versionsDiffer).toBe(true);
+    expect(repoMeta.latestStableTag).toBe('v2.3.0');
+    expect(repoMeta.versionsDiffer).toBe(false);
     expect(releaseSummary('v2.0.0', null)).toContain('one-file verified installer');
     expect(releaseSummary('v2.3.0', null)).toContain('opaque-encrypted-stream');
   });

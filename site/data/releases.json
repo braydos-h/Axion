@@ -1,0 +1,137 @@
+{
+  "source": "live",
+  "fetchedAt": "2026-12-29T12:15:57.172Z",
+  "repository": "https://github.com/braydos-h/Axion",
+  "truncated": false,
+  "releases": [
+    {
+      "tag_name": "v2.3.0",
+      "name": "Axion v2.3.0",
+      "published_at": "2026-12-29T12:10:22Z",
+      "html_url": "https://github.com/braydos-h/Axion/releases/tag/v2.3.0",
+      "prerelease": false,
+      "draft": false,
+      "body": "# Axion v2.3.0 - Encrypted Proxy Coverage, Scoped Endpoint Policies and In-Console Updates\n\n## Highlights\n\n- **WebUI update checker and signed updater**: the new **Updates** console page\n  checks GitHub Releases (manually, or opt-in periodic checks with\n  `[updates] auto_check = true`, off by default), shows release notes and\n  eligibility, and installs a newer signed stable release after explicit\n  confirmation. A root-owned systemd oneshot helper (`axion-updater.path` →\n  `axion-updater.service`) accepts only a strict version request written by the\n  daemon, re-validates it, and runs the protected installer copy with fixed\n  arguments. The installer verifies the Ed25519 manifest, SHA-256 digests,\n  archive members and binary version/architecture, backs up, atomically swaps,\n  restarts, checks health and rolls back automatically on failure. The console\n  polls through the restart and shows progress, success (reload console) or\n  rollback. Enforcement deployments require an extra confirmation acknowledging\n  the brief interruption and mode restoration; configuration and state are\n  preserved. Manual non-systemd installs show the equivalent\n  `install.sh --update --version X.Y.Z` command. API: `GET /api/v1/updates`,\n  `POST /api/v1/updates/check`, `POST /api/v1/updates/apply`.\n- **V2Ray / Xray / Shadowsocks workflow**: bounded protocol-neutral\n  `opaque-encrypted-stream` analysis for high-entropy encrypted TCP/UDP streams\n  (minimum 96 bytes, 4096-byte bounded sample per direction, fixed-size\n  histograms, port-independent, structured reason codes, confidence bounded to\n  0.12–0.22, never auto-action eligible). Applied to TCP reassembled prefixes\n  and UDP datagram prefixes, with explicit abstention outcomes for insufficient\n  data and low-entropy/structured traffic.\n- **Proxy coverage matrix** exposed in `/api/v1/catalog` (`proxy_coverage`) and\n  Policy Studio, distinguishing deterministic recognition, ambiguous suspected\n  signals, explicit endpoint-policy enforcement and unsupported variants for\n  VMess AEAD TCP/TLS/WS/gRPC, plaintext/VLESS-TLS/REALITY/XTLS/WS/gRPC/XHTTP,\n  Trojan-TLS and Shadowsocks AEAD-2017/2022 TCP/UDP/plugins. Encrypted proxy\n  payloads are not deterministically identifiable, and no\n  `shadowsocks-suspected` finding is emitted.\n- **Endpoint policy transport scope and operations**: optional\n  `transports = [\"tcp\"]`, `[\"udp\"]` (or both) on `[[endpoint_policies]]`,\n  backwards compatible with existing configs (empty/omitted = any transport),\n  validated for IPv4/IPv6 CIDRs/ports and enforced through the real NFQUEUE\n  path. Per-policy `hits`, `matched_flows`, `blocked_flows` (actual enforced\n  drops) and `would_block_flows` (monitor/dry-run) counters, update auditing,\n  candidate `endpoint_policies` preview through `/api/v1/rules/simulate`,\n  Policy Studio presets for V2Ray/Xray and Shadowsocks, TCP/UDP selection,\n  coverage/detection/enforcement status display, confidence/evidence display\n  in simulation, local false-positive feedback hooks, and endpoint audit\n  history/rollback.\n- **Expanded two-VPS real-traffic lab**: sequential real Xray VMess TCP/TLS/\n  WS/gRPC, VLESS WS/gRPC/XHTTP, Shadowsocks AEAD-2017 (AES-128-GCM,\n  AES-256-GCM, ChaCha20-IETF-Poly1305), AEAD-2022, WS/TLS wrappers and TCP/UDP\n  relays; legitimate WebSocket, streaming, high-entropy HTTP/HTTPS downloads,\n  high-entropy UDP, isolated SSH/SFTP controls; UDP endpoint-policy\n  enforcement; calibration/held-out dataset split with precision, recall, FPR,\n  abstention and timing metrics. Final-build smoke and full runs recorded 0\n  regressions on both hosts; sanitized reports are committed under\n  `lab/reports/`.\n\n## Upgrade and compatibility notes\n\n- Existing configs and rules remain valid. `vmess-suspected` is no longer\n  emitted; rules/configurations selecting it are canonicalized to\n  `opaque-encrypted-stream` (also listed under `legacy_aliases` in\n  `GET /api/v1/catalog`). Update labels to `opaque-encrypted-stream` when\n  convenient. Because confidence is now lower/bounded and port-independent,\n  rules with a higher `min_confidence` threshold (for example `0.5`) will no\n  longer match and should be reviewed.\n- Verified known V2Ray/Xray/Shadowsocks endpoints should be enrolled as\n  `[[endpoint_policies]]` (or via Policies → presets/enroll/preview) with\n  optional TCP/UDP scope, expiry, provenance and rollback. Endpoint policies\n  earn no protocol-detection credit and remain subject to global allowlist and\n  ALLOW rule precedence (`allow_overrides = true`).\n- `POST /api/v1/rules/simulate` accepts optional candidate `endpoint_policies`\n  for previewing enrollments without writing. Policy Studio and\n  `/api/v1/catalog` expose the coverage matrix, per-policy counters and explicit\n  detected/suspected/enrolled/dry-run distinctions.\n- Update checks are the only new outbound path: manual checks contact the fixed\n  GitHub Releases API once; periodic checks require `[updates] auto_check = true`\n  and are disabled in `axion demo` and `axion inspect --serve`. Applying an\n  update is always an explicit confirmed action and requires signed release\n  manifest assets. See [UPGRADING.md](UPGRADING.md) for the updater threat model,\n  systemd helper paths, rollback and troubleshooting.\n\n## Install and verify\n\nThe v2.3.0 release publishes `install.sh`, both Linux archives\n(`axion-v2.3.0-linux-x86_64.tar.gz`, `axion-v2.3.0-linux-aarch64.tar.gz`) and\n`SHA256SUMS`. The repository signing secret is not configured for this release,\nso `manifest.json`/`manifest.json.sig` are not attached; `install.sh` remote and\narchive verification requires those signed assets. Until signing is configured,\ndownload the archive matching your architecture, verify it against `SHA256SUMS`,\nextract it and install the verified local binary offline:\n\n```bash\nVERSION=2.3.0\nARCH=x86_64   # or aarch64\n\ncurl -fLO \"https://github.com/braydos-h/Axion/releases/download/v${VERSION}/axion-v${VERSION}-linux-${ARCH}.tar.gz\"\ncurl -fLO \"https://github.com/braydos-h/Axion/releases/download/v${VERSION}/SHA256SUMS\"\nsha256sum --check --ignore-missing SHA256SUMS\ntar -xzf \"axion-v${VERSION}-linux-${ARCH}.tar.gz\"\nsudo ./install.sh --offline --binary ./axion\n```\n\n`SHA256SUMS` covers both archives and `install.sh` and provides\nintegrity/transport checking only; it is not an independent release identity.\nThe archive contains the binary, installer, example configs, docs, scripts and\npackaging assets. Quick Monitor runs on `http://127.0.0.1:8787/` (or the next\nfree loopback port shown by the installer) with blocking off, a generated token\nstored only in `/etc/axion/axion.toml` (`0640 root:axion`) and\n`/etc/axion/axion.token` (`0600 root:root`), and no nftables/NFQUEUE rules or OS\npackages installed. From a workstation, forward the console over SSH:\n`ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 <host>`.\n\nWhen signed release assets are available, the one-file installer path is:\n\n```bash\ncurl -fsSL -o install.sh \\\n  https://github.com/braydos-h/Axion/releases/download/v2.3.0/install.sh\nsudo bash ./install.sh\n```\n\nThe installer verifies the Ed25519 `manifest.json` against its embedded release\nkey (also in `packaging/release-key.pub`), plus version, architecture, filename,\nsize, SHA-256, safe archive members and ELF metadata before extraction. It\nrejects missing/bad signatures, wrong version/architecture/filename, bad\ndigests and unsafe archive members before any system change. The bootstrap\n`install.sh` digest is published in co-hosted `SHA256SUMS` and is not covered\nby the archive manifest; fetch it over a trusted channel or verify its digest\nindependently.\n\n## Configuration and API additions\n\nOptional update settings (defaults shown; disabled by default):\n\n```toml\n[updates]\nauto_check = false          # opt in to periodic checks\ncheck_interval_hours = 24   # 1..720\n```\n\nNew endpoints:\n\n- `GET /api/v1/updates` — current version/commit/target, update-check state\n  and cached result, updater helper availability/operation state and eligible",
+      "assets": [
+        {
+          "name": "axion-v2.3.0-linux-aarch64.tar.gz",
+          "size": 5274372,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.3.0/axion-v2.3.0-linux-aarch64.tar.gz"
+        },
+        {
+          "name": "axion-v2.3.0-linux-x86_64.tar.gz",
+          "size": 5566272,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.3.0/axion-v2.3.0-linux-x86_64.tar.gz"
+        },
+        {
+          "name": "install.sh",
+          "size": 176934,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.3.0/install.sh"
+        },
+        {
+          "name": "SHA256SUMS",
+          "size": 276,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.3.0/SHA256SUMS"
+        }
+      ]
+    },
+    {
+      "tag_name": "v2.1.0",
+      "name": "v2.1.0",
+      "published_at": "2026-12-29T08:01:03Z",
+      "html_url": "https://github.com/braydos-h/Axion/releases/tag/v2.1.0",
+      "prerelease": false,
+      "draft": false,
+      "body": "## What's Changed\n* Harden Axion packet inspection and management boundaries by @braydos-h in https://github.com/braydos-h/Axion/pull/15\n* Improve DPI accuracy, differential validation, console usability and operational reliability by @braydos-h in https://github.com/braydos-h/Axion/pull/18\n* Bump version to 2.1.0 by @braydos-h in https://github.com/braydos-h/Axion/pull/19\n* fix(fuzz): refresh locked dependencies for 2.1.0 by @braydos-h in https://github.com/braydos-h/Axion/pull/20\n* fix(installer-test): quote empty management ports for shellcheck by @braydos-h in https://github.com/braydos-h/Axion/pull/21\n* fix(scripts): satisfy ShellCheck 0.9 in CI by @braydos-h in https://github.com/braydos-h/Axion/pull/22\n* test(console-e2e): wait for async empty state and retry recovery by @braydos-h in https://github.com/braydos-h/Axion/pull/23\n* chore(release): stabilize console E2E waits and decouple publish from flaky checks by @braydos-h in https://github.com/braydos-h/Axion/pull/24\n* fix(release): allow release publication without signing secret by @braydos-h in https://github.com/braydos-h/Axion/pull/25\n\n\n**Full Changelog**: https://github.com/braydos-h/Axion/compare/v2.0.0...v2.1.0\n\n> **Note:** Signed manifest assets are not attached because the repository AXION_RELEASE_SIGNING_KEY secret is not configured. Verify downloaded archives with SHA256SUMS.",
+      "assets": [
+        {
+          "name": "axion-v2.1.0-linux-aarch64.tar.gz",
+          "size": 5112216,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.1.0/axion-v2.1.0-linux-aarch64.tar.gz"
+        },
+        {
+          "name": "axion-v2.1.0-linux-x86_64.tar.gz",
+          "size": 5396777,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.1.0/axion-v2.1.0-linux-x86_64.tar.gz"
+        },
+        {
+          "name": "install.sh",
+          "size": 159840,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.1.0/install.sh"
+        },
+        {
+          "name": "SHA256SUMS",
+          "size": 276,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.1.0/SHA256SUMS"
+        }
+      ]
+    },
+    {
+      "tag_name": "v2.0.0",
+      "name": "Axion v2.0.0",
+      "published_at": "2026-12-28T22:02:47Z",
+      "html_url": "https://github.com/braydos-h/Axion/releases/tag/v2.0.0",
+      "prerelease": false,
+      "draft": false,
+      "body": "## Install Axion v2.0.0\n\nRun this on Linux or in WSL.\n\n```bash\n(work=$(mktemp -d) && trap 'rm -rf -- \"$work\"' EXIT && curl -fsSL https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh -o \"$work/install.sh\" && bash \"$work/install.sh\")\n```\n\nThe installer verifies the signed release archive for x86_64 or ARM64. Quick Monitor sets up passive capture and a private dashboard with blocking off. For browser-led setup, choose **Customize**.\n\n## What's new\n\n- Structured protocol findings, Decision Trace and endpoint policies in the dashboard.\n- Readiness checks that show whether packets are reaching the monitor.\n- An installer that preserves existing config, backs up upgrades and rolls back if service verification fails.\n\nThe Linux archives were built from commit `7efafc69b97e` and use the signed manifest published here. The release tag also includes the updated installer and documentation.\n\nRead the [full release notes](https://github.com/braydos-h/Axion/blob/v2.0.0/docs/RELEASE_NOTES_v2.0.0.md) and the [upgrade guide](https://github.com/braydos-h/Axion/blob/v2.0.0/docs/UPGRADING.md).\n",
+      "assets": [
+        {
+          "name": "axion-v2.0.0-linux-aarch64.tar.gz",
+          "size": 5025180,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.0.0/axion-v2.0.0-linux-aarch64.tar.gz"
+        },
+        {
+          "name": "axion-v2.0.0-linux-x86_64.tar.gz",
+          "size": 5319162,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.0.0/axion-v2.0.0-linux-x86_64.tar.gz"
+        },
+        {
+          "name": "install.sh",
+          "size": 159783,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.0.0/install.sh"
+        },
+        {
+          "name": "manifest.json",
+          "size": 522,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.0.0/manifest.json"
+        },
+        {
+          "name": "manifest.json.sig",
+          "size": 64,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.0.0/manifest.json.sig"
+        },
+        {
+          "name": "SHA256SUMS",
+          "size": 276,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.0.0/SHA256SUMS"
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.0.0",
+      "name": "Axion v1.0.0",
+      "published_at": "2026-12-18T02:22:36Z",
+      "html_url": "https://github.com/braydos-h/Axion/releases/tag/v1.0.0",
+      "prerelease": false,
+      "draft": false,
+      "body": "# Axion v1.0.0\n\nFirst production release of the Axion 1.0 operator console and control plane.\n\n### Added\n\n- **Svelte 5 operator console** (`web/` → `src/api/web/`, embedded with\n  `rust-embed`, self-hosted fonts, dark/light tokens, accessible SVG charts,\n  command palette, responsive layout):\n  - Overview with live rates, active flows, decisions, enforcement status,\n    protocol distribution, top destinations, recent detections and flows.\n  - Flows search/filter/detail with Decision Trace, evidence, metadata,\n    enforcement provenance and explicit \"what this does not prove\" notes.\n  - Detections triage with facets, detail drawer, CSV/JSONL export.\n  - Policy Studio: draft editing, lint, simulation against retained flows /\n    embedded fixtures / PCAP jobs, diff, atomic apply with backups.\n  - Capture & Enforcement: preflight doctor checks, interfaces, capture\n    controls, NFQUEUE state, enforcement ladder and emergency disarm.\n  - PCAP Lab: bounded uploads/samples, isolated monitor-only replay, job\n    lifecycle.\n  - Alerts: inbox, acknowledge, matching rules, cooldowns, opt-in signed\n    webhooks and delivery log.\n  - System: raw TOML editor with validation/redaction/versioning, log ring,\n    audit trail, config backups and redacted diagnostics bundle.\n  - Demo Lab and Reference pages.\n- **Runtime control plane** (`src/runtime.rs`): capture/NFQUEUE supervisors,\n  atomic validated config apply with backups/restore, optimistic concurrency,\n  restart-required reporting, audit trail, structured log ring, alert manager,\n  PCAP job manager, interfaces/doctor diagnostics and SSE status stream.\n- **Single-operator auth**: token → HttpOnly SameSite=Strict session cookie +\n  per-session CSRF token, host/origin checks, `api.allowed_hosts`,\n  `api.cookie_secure`, rate-limited login, constant-time token comparison,\n  read-only mode when no token is configured, default-deny demo-only mutations.\n- **Versioned `/api/v1/*` API**: overview, SSE stream, flows/events queries +\n  detail + exports, config/rules/policy CRUD, lint/simulation/catalog/samples,\n  PCAP Lab, alerts, system logs/audit/diagnostics, capture/enforcement\n  controls, impact preview. Legacy `/api/*` endpoints remain.\n- **`axion inspect --pcap FILE --serve`**: loopback-only read-only console\n  workbench for zero-privilege analysis of a capture.\n- **`axion doctor [--json]`**: environment/capability/interface/queue preflight.\n- Example config fields `api.allowed_hosts`, `api.cookie_secure`,\n  `capture.pcap_file`; sample systemd unit state directory support.\n- Documentation: rewritten README, new console/API/development/releasing/\n  upgrading/contributing/changelog docs, updated architecture/deployment/\n  security/testing/rules/demos references and console screenshots.\n- CI: frontend typecheck, unit tests and bundle reproducibility check; new\n  privileged enforcement test paths; release workflow verification.\n\n### Changed\n\n- `config/axion.example.toml` documents management-token/read-only behavior,\n  allowed hosts, secure cookies and pcap replay.\n- Console typography/formatting: byte counters under 1 KiB render cleanly\n  without decimals.\n- Legacy static dashboard assets (`dashboard.html/js/css`) replaced by the\n  built Svelte bundle in `src/api/web/`.\n\n### Fixed\n\n- **NFQUEUE netlink ABI constants**: payload attribute is `NFQA_PAYLOAD = 10`\n  and timestamp is `NFQA_TIMESTAMP = 4` (the old values collided with\n  `NFQA_HWADDR`/`NFQA_MARK`, breaking inline packet parsing). Added a constant\n  regression test and privileged allow/drop coverage.\n- NFQUEUE malformed/unparseable packets with a recoverable ID now receive a\n  verdict immediately instead of waiting for kernel timeout; failed verdict\n  batches retry with bounded backoff.\n- Policy hot reload keeps config, thresholds, allow/block lists and bypass sets\n  in one atomic snapshot; existing flows re-evaluate on policy generation change.\n- Demo-only routing is default-deny for all non-demo mutations.\n- Policy forms and summaries round floating-point thresholds consistently;\n  rule table layout readability; Demo Lab hidden when no demo manager exists.\n\n### Security\n\n- All management mutations require auth when a token is configured and are\n  rejected read-only otherwise. Config/diagnostics redact tokens and webhook\n  secrets; no secret is stored in browser storage.\n- State files and backups are owner-only, config writes reject symlinks and use\n  atomic rename; backup restore validates before applying.\n- CSP without inline scripts, `X-Frame-Options: DENY`, `nosniff`,\n  `no-referrer`, restrictive Permissions-Policy, no CORS, body/session/job/alert\n  bounds throughout.\n\nSee the full documentation in `docs/` and `README.md`. Verify release archives with the attached `SHA256SUMS`.\n",
+      "assets": [
+        {
+          "name": "axion-v1.0.0-linux-aarch64.tar.gz",
+          "size": 4225869,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v1.0.0/axion-v1.0.0-linux-aarch64.tar.gz"
+        },
+        {
+          "name": "axion-v1.0.0-linux-x86_64.tar.gz",
+          "size": 4440959,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v1.0.0/axion-v1.0.0-linux-x86_64.tar.gz"
+        },
+        {
+          "name": "SHA256SUMS",
+          "size": 199,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v1.0.0/SHA256SUMS"
+        }
+      ]
+    }
+  ]
+}

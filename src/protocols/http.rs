@@ -231,35 +231,27 @@ pub fn parse_http(data: &[u8]) -> Option<HttpInfo> {
                 info.content_type = Some(value_str.chars().take(128).collect());
             }
             "content-length" => {
-                if value_str.trim().parse::<u64>().is_ok() {
-                    info.content_length = value_str.trim().parse().ok();
-                }
+                info.content_length = value_str.trim().parse().ok().or(info.content_length);
             }
             "transfer-encoding" => {
-                if value_str
+                info.chunked |= value_str
                     .split(',')
-                    .any(|v| v.trim().eq_ignore_ascii_case("chunked"))
-                {
-                    info.chunked = true;
-                }
+                    .any(|v| v.trim().eq_ignore_ascii_case("chunked"));
             }
             "proxy-authorization" => {
                 // Presence only; credentials are never stored or logged.
                 info.has_proxy_auth = true;
             }
-            "proxy-authenticate" => {
-                if proxy_authenticate.is_none() {
-                    proxy_authenticate = Some(value.to_vec());
-                }
+            "proxy-authenticate" if proxy_authenticate.is_none() => {
+                proxy_authenticate = Some(value.to_vec());
             }
-            "upgrade" => {
+            "upgrade"
                 if value_str
                     .split(',')
-                    .any(|v| v.trim().eq_ignore_ascii_case("websocket"))
-                {
-                    upgrade_value = true;
-                    info.upgrade_websocket = true;
-                }
+                    .any(|v| v.trim().eq_ignore_ascii_case("websocket")) =>
+            {
+                upgrade_value = true;
+                info.upgrade_websocket = true;
             }
             "connection" => {
                 if value_str
@@ -598,8 +590,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_control_characters_and_bad_framing() {
-        assert!(parse_http(b"GET / HTTP/1.1\r\nHost: exa\x01mple.com\r\n\r\n").is_none() || true);
+    fn omits_host_header_with_control_characters() {
+        let info = parse_http(b"GET / HTTP/1.1\r\nHost: exa\x01mple.com\r\n\r\n").unwrap();
+        assert!(info.host.is_none());
+        assert_eq!(info.header_count, 0);
+        assert!(info.truncated);
+    }
+
+    #[test]
+    fn reports_transfer_encoding_and_content_length() {
         let info = parse_http(b"GET / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n").unwrap();
         assert!(info.chunked);
         assert_eq!(info.content_length, Some(5));

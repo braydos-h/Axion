@@ -13,6 +13,12 @@ unauthorized policy changes, credential disclosure through config/log
 responses, installer supply-chain spoofing, and browser-based localhost attacks
 (DNS rebinding/CSRF).
 
+Passive capture sees traffic present on the configured interface, including
+internet-origin traffic that reaches it. A loopback management bind only limits
+API access. Inline inspection sees traffic selected by the host's NFQUEUE rules.
+When WireGuard capture is enabled, Axion can inspect decrypted peer traffic on
+the tunnel interface.
+
 ## Installer and release verification
 
 - `install.sh` is a standalone release asset that embeds the release public key
@@ -73,16 +79,17 @@ responses, installer supply-chain spoofing, and browser-based localhost attacks
   length, IPv6 extension lengths, TCP data offset, UDP length, TLS handshake
   sizes, DNS pointers, HTTP header lengths and pcap record lengths are all
   validated. pcapng interface blocks are capped at 64.
-- No unsafe code is used in parsers/classifier/rules. Unsafe is confined to OS
+- The packet, flow reassembly, protocol, and DPI modules forbid unsafe Rust.
+  Unsafe code is confined to OS
   FFI (AF_PACKET, libpcap dynamic loading, NFQUEUE netlink, WireGuard generic
   netlink, diagnostics interface/capability helpers, `/proc` clock ticks, and
   Linux `getrandom`) with documented pointer/lifetime invariants.
-- Fragment overlap conflicts discard the whole set; fragment expiry scans are
-  throttled to `timeout / 4` with incremental byte accounting, and dropped
-  fragment entries/payloads are counted in `fragment_drops`. Queued
-  out-of-order TCP data is capped by both bytes and 64 pending segments per
-  direction; overflow clears pending data and marks the stream truncated;
-  parser loops have iteration limits.
+- Truncated captures stay out of IP fragment reassembly. Conflicting IPv4
+  overlaps, nonduplicate IPv6 overlaps, and inconsistent final lengths discard
+  the set. Fragment expiry scans are throttled to `timeout / 4` with incremental
+  accounting, and dropped fragments are counted in `fragment_drops`. Contiguous
+  and queued TCP data share one byte budget per direction, with at most 64
+  queued segments. Overflow clears pending data and marks the stream truncated.
 - Flow/event/rate/fragment/capture queues, auth sessions (64), live SSE status
   streams (32; excess returns `503 stream_limit`), log/audit rings, alerts/
   deliveries, PCAP jobs and diagnostics are bounded and evict/drop with counters
@@ -159,7 +166,8 @@ responses, installer supply-chain spoofing, and browser-based localhost attacks
   idle TTL, `Secure` when `api.cookie_secure = true`) and a random CSRF token.
   The management token is never stored in browser storage. Unsafe cookie
   requests require a matching `X-Axion-CSRF` header. Sessions are capped at 64
-  with LRU eviction; login is rate limited (10 failures/minute per peer).
+  with LRU eviction. Login allows 10 failures per minute per peer and tracks
+  at most 4,096 peers. Login bodies must arrive within 10 seconds.
 - **Host/Origin checks:** all data/control routes reject foreign `Host` headers
   (loopback names, the bind IP, literal-IP hosts for wildcard binds, and
   `api.allowed_hosts` are accepted), preventing DNS-rebinding reads even in
@@ -356,10 +364,11 @@ on.
   JSON mutations.
 - Policy simulation, lint and config validation are side-effect-free and
   bounded (max 1,000 flows evaluated, 200 items returned, 64 MiB uploads).
-- PCAP Lab streams uploads to owner-only paths inside the state directory (or
-  a private per-process temp directory), rejects malformed/truncated multipart
-  bodies, caps jobs (20 retained / 2 running / 1 hour), and removes temporary
-  files when a job finishes, fails, is cancelled or deleted.
+- PCAP Lab streams uploads to owner-only files inside the state directory (or
+  a private per-process temp directory). Uploads have five minutes to finish,
+  and uploads and analysis workers share two active slots. The console retains
+  at most 20 jobs for one hour. Temporary captures are removed after processing
+  or when an upload is interrupted.
 - Alert webhooks are strictly opt-in, do not follow redirects, have a 5-second
   timeout, at most 3 attempts, bounded queues/history and optional HMAC-SHA256
   signing via `webhook_secret`. Webhook URLs reject embedded userinfo

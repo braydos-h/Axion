@@ -2,6 +2,9 @@ use serde::Serialize;
 
 use super::tls::valid_hostname;
 
+const MAX_SOCKS4_USER_LEN: usize = 255;
+const MAX_SOCKS4_HOST_LEN: usize = 253;
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct SocksInfo {
     pub version: u8,
@@ -168,7 +171,12 @@ fn parse_server(data: &[u8]) -> Option<SocksInfo> {
         ..Default::default()
     };
     let mut saw = false;
-    while offset < data.len() {
+    // Inspect at most the method selection, authentication result, and first
+    // request reply.
+    for _ in 0..3 {
+        if offset == data.len() {
+            break;
+        }
         let rest = &data[offset..];
         match rest[0] {
             5 => {
@@ -355,7 +363,11 @@ fn parse_socks4_client(data: &[u8]) -> Option<SocksInfo> {
             ..Default::default()
         });
     }
-    let Some(user_len) = data[8..].iter().position(|b| *b == 0) else {
+    let user_field = &data[8..];
+    let Some(user_len) = bounded_terminator(user_field, MAX_SOCKS4_USER_LEN) else {
+        if user_field.len() > MAX_SOCKS4_USER_LEN {
+            return None;
+        }
         // Unterminated user field: explicitly not a request stage.
         return Some(SocksInfo {
             version: 4,
@@ -367,10 +379,7 @@ fn parse_socks4_client(data: &[u8]) -> Option<SocksInfo> {
             ..Default::default()
         });
     };
-    if user_len > 255 {
-        return None;
-    }
-    let after = &data[8 + user_len + 1..];
+    let after = &user_field[user_len + 1..];
     let mut address = format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
     let mut address_type = "ipv4".to_string();
     // SOCKS4a sentinel: 0.0.0.x with x != 0 carries a hostname. 0.0.0.0 is not
@@ -379,7 +388,10 @@ fn parse_socks4_client(data: &[u8]) -> Option<SocksInfo> {
         if ip[3] == 0 {
             return None;
         }
-        let Some(end) = after.iter().position(|b| *b == 0) else {
+        let Some(end) = bounded_terminator(after, MAX_SOCKS4_HOST_LEN) else {
+            if after.len() > MAX_SOCKS4_HOST_LEN {
+                return None;
+            }
             return Some(SocksInfo {
                 version: 4,
                 stage: "hostname_incomplete".to_string(),
@@ -391,9 +403,6 @@ fn parse_socks4_client(data: &[u8]) -> Option<SocksInfo> {
             });
         };
         let host = &after[..end];
-        if host.is_empty() || host.len() > 253 || end > 255 {
-            return None;
-        }
         let Ok(host_text) = std::str::from_utf8(host) else {
             return None;
         };
@@ -417,6 +426,10 @@ fn parse_socks4_client(data: &[u8]) -> Option<SocksInfo> {
         incomplete: false,
         ..Default::default()
     })
+}
+
+fn bounded_terminator(data: &[u8], max_field_len: usize) -> Option<usize> {
+    data.iter().take(max_field_len + 1).position(|b| *b == 0)
 }
 
 fn parse_socks4_server(data: &[u8]) -> Option<SocksInfo> {
@@ -642,5 +655,13 @@ mod tests {
     #[test]
     fn rejects_bad_version() {
         assert!(parse_socks(&[3, 1, 2], true).is_none());
+    }
+
+    #[test]
+    fn terminator_respects_field_length() {
+        let field_and_body = b"abc\0data";
+        assert_eq!(bounded_terminator(field_and_body, 3), Some(3));
+        assert_eq!(bounded_terminator(field_and_body, 2), None);
+        assert_eq!(bounded_terminator(b"ab", 3), None);
     }
 }

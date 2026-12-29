@@ -36,7 +36,7 @@ toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
-x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+x25519-dalek = { version = "3.0", features = ["static_secrets"] }
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }

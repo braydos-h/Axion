@@ -10,7 +10,8 @@
 #     including reply packets, unless restricted explicitly;
 #   - protects management ports (SSH, API/dashboard and any extra ports) in
 #     both directions, plus loopback;
-#   - optional host-local input/output hooks are explicit opt-in;
+#   - optional host-local input/output hooks are explicit opt-in and honor the
+#     configured interface list;
 #   - optional timed arming (`--arm-timeout SECONDS`) automatically rolls back
 #     unless confirmed from a verified management session.
 #
@@ -289,21 +290,8 @@ build_queue_rules() {
     bypass=" bypass"
   fi
   local match_prefix=""
-  if [[ -n "$INTERFACES" ]]; then
-    if [[ "$direction" == "iif" ]]; then
-      match_prefix="iifname { "
-      match_prefix+="${INTERFACES//,/ , }"
-      match_prefix+=" } "
-    elif [[ "$direction" == "oif" ]]; then
-      match_prefix="oifname { "
-      match_prefix+="${INTERFACES//,/ , }"
-      match_prefix+=" } "
-    else
-      # For input/output chains use the only natural direction.
-      return 0
-    fi
-  elif [[ -n "$direction" ]]; then
-    return 0
+  if [[ -n "$direction" ]]; then
+    match_prefix="${direction}name { ${INTERFACES//,/ , } } "
   fi
   if [[ "$PORTS" == "all" ]]; then
     printf '%smeta l4proto { tcp, udp } %scounter queue num %s%s comment "axion: dpi queue"\n' \
@@ -340,15 +328,17 @@ build_chain() {
   # ports would let any peer choose an ephemeral source port (22/8787) and
   # bypass the queue entirely.
   echo "    tcp dport $mgmt_set accept comment \"axion: management bypass\""
-  if [[ "$hook" == "forward" ]]; then
-    if [[ -n "$INTERFACES" ]]; then
-      build_queue_rules "    " "iif"
-      build_queue_rules "    " "oif"
-    else
-      build_queue_rules "    " ""
-    fi
-  else
+  if [[ -z "$INTERFACES" ]]; then
     build_queue_rules "    " ""
+  else
+    case "$hook" in
+      forward)
+        build_queue_rules "    " "iif"
+        build_queue_rules "    " "oif"
+        ;;
+      input) build_queue_rules "    " "iif" ;;
+      output) build_queue_rules "    " "oif" ;;
+    esac
   fi
   echo "  }"
 }

@@ -667,8 +667,7 @@ impl Runtime {
             .unwrap_or(0o600);
         // Config files may contain api.token or a Pi-hole password. Never
         // widen a secret-bearing config to group/world-readable permissions.
-        let sensitive = text.contains("password") || text.contains("token");
-        let mode = if sensitive { 0o600 } else { preserved_mode };
+        let mode = config_file_mode(text, preserved_mode);
         if let Ok(meta) = fs::symlink_metadata(&self.config_path) {
             if meta.file_type().is_symlink() {
                 bail!("refusing to write configuration through a symlink");
@@ -773,6 +772,17 @@ impl Runtime {
         let total = dir_size(dir);
         let available = fs2_available(dir).unwrap_or(0);
         Some((total, available))
+    }
+}
+
+fn config_file_mode(text: &str, preserved_mode: u32) -> u32 {
+    match toml::from_str::<Config>(text) {
+        Ok(config)
+            if config.api.token.is_none() && config.integrations.pihole.password.is_none() =>
+        {
+            preserved_mode
+        }
+        _ => 0o600,
     }
 }
 
@@ -939,6 +949,23 @@ mod tests {
     use super::*;
     use crate::rules::RuleStore;
     use crate::telemetry::Telemetry;
+
+    #[test]
+    fn config_permissions_follow_parsed_secret_fields() {
+        assert_eq!(config_file_mode("[api]\nenabled = true", 0o640), 0o640);
+        assert_eq!(
+            config_file_mode(r#"api = { "to\u006ben" = "fixture-token" }"#, 0o644),
+            0o600
+        );
+        assert_eq!(
+            config_file_mode(
+                r#"integrations.pihole = { "pass\u0077ord" = "fixture-password" }"#,
+                0o644
+            ),
+            0o600
+        );
+        assert_eq!(config_file_mode("[api", 0o644), 0o600);
+    }
 
     fn runtime_for(config: &Config, path: &Path) -> Arc<Runtime> {
         let config = Arc::new(config.clone());

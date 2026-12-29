@@ -1,7 +1,8 @@
 use md5::{Digest, Md5};
 use serde::Serialize;
+use std::fmt::{Display, Write};
 
-use super::looks_like_tls_record;
+use super::{looks_like_tls_record, MAX_INSPECT_BYTES};
 
 /// Metadata extracted from a TLS ClientHello or ServerHello. No attempt is
 /// made to decrypt application data.
@@ -73,6 +74,7 @@ pub fn tls_record_incomplete(data: &[u8]) -> bool {
 /// limit; truncation is preserved so the flow can re-analyze when more bytes
 /// arrive.
 pub fn parse_tls(data: &[u8]) -> Option<TlsInfo> {
+    let data = &data[..data.len().min(MAX_INSPECT_BYTES)];
     if !looks_like_tls_record(data) || data[0] != 22 {
         return None;
     }
@@ -82,7 +84,7 @@ pub fn parse_tls(data: &[u8]) -> Option<TlsInfo> {
     let mut record_count = 0usize;
     let mut record_truncated = false;
     let mut declared_handshake: Option<usize> = None;
-    while offset + 5 <= data.len() && record_count < 16 && handshake.len() < 65_536 {
+    while offset + 5 <= data.len() && record_count < 16 {
         let content_type = data[offset];
         let version = u16::from_be_bytes([data[offset + 1], data[offset + 2]]);
         let length = u16::from_be_bytes([data[offset + 3], data[offset + 4]]) as usize;
@@ -127,6 +129,7 @@ pub fn parse_tls(data: &[u8]) -> Option<TlsInfo> {
 /// Parse a ClientHello carried directly in QUIC CRYPTO frame data (there is no
 /// TLS record layer).
 pub fn parse_quic_client_hello(data: &[u8]) -> Option<TlsInfo> {
+    let data = &data[..data.len().min(MAX_INSPECT_BYTES)];
     parse_handshake(data, 0, true, false)
 }
 
@@ -422,25 +425,22 @@ fn parse_key_share_groups(value: &[u8]) -> Vec<u16> {
 }
 
 fn ja3_string(info: &TlsInfo) -> String {
-    let join_u16 = |values: &[u16]| {
-        values
-            .iter()
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>()
-            .join("-")
-    };
-    format!(
-        "{},{},{},{},{}",
-        info.legacy_version,
-        join_u16(&info.cipher_suites),
-        join_u16(&info.extensions),
-        join_u16(&info.supported_groups),
-        info.ec_point_formats
-            .iter()
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>()
-            .join("-")
-    )
+    let mut output = info.legacy_version.to_string();
+    append_ja3_field(&mut output, &info.cipher_suites);
+    append_ja3_field(&mut output, &info.extensions);
+    append_ja3_field(&mut output, &info.supported_groups);
+    append_ja3_field(&mut output, &info.ec_point_formats);
+    output
+}
+
+fn append_ja3_field<T: Display>(output: &mut String, values: &[T]) {
+    output.push(',');
+    for (index, value) in values.iter().enumerate() {
+        if index > 0 {
+            output.push('-');
+        }
+        let _ = write!(output, "{value}");
+    }
 }
 
 fn md5_hex(data: &[u8]) -> String {
@@ -525,6 +525,10 @@ mod tests {
         assert_eq!(info.sni.as_deref(), Some("example.com"));
         assert_eq!(info.alpn, vec!["h2", "http/1.1"]);
         assert_eq!(info.supported_versions, vec![0x0304]);
+        assert_eq!(
+            info.ja3.as_deref(),
+            Some("771,4865-4866,0-10-11-16-43,29-23,0")
+        );
         assert!(!info.ja3_hash.unwrap().is_empty());
         assert!(!info.truncated);
     }

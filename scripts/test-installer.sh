@@ -18,6 +18,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 INSTALL="$ROOT/install.sh"
 MANIFEST_TOOL="$ROOT/scripts/release-manifest.sh"
+NFQUEUE_HELPER="$ROOT/scripts/install-nfqueue.sh"
 TEST_SCRIPT="$ROOT/scripts/test-installer.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/axion-installer-test.XXXXXX")"
 chmod 700 "$WORK" 2>/dev/null || true
@@ -64,9 +65,29 @@ copy_standalone() {
 }
 
 echo "# 1. syntax checks"
-for script in "$INSTALL" "$MANIFEST_TOOL" "$TEST_SCRIPT"; do
+for script in "$INSTALL" "$MANIFEST_TOOL" "$NFQUEUE_HELPER" "$TEST_SCRIPT"; do
   check "bash -n $(basename -- "$script")" bash -n "$script"
 done
+
+echo "# 1b. NFQUEUE preview with mock nft"
+NFT_MOCK="$WORK/nft-mock"
+mkdir -p "$NFT_MOCK"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$NFT_MOCK/nft"
+chmod +x "$NFT_MOCK/nft"
+NFT_PREVIEW="$WORK/nfqueue-preview.nft"
+PATH="$NFT_MOCK:$PATH" AXION_NFQUEUE_PORTS=all AXION_MANAGEMENT_PORTS= \
+  bash "$NFQUEUE_HELPER" --preview --hook all --interfaces lan0,wan0 > "$NFT_PREVIEW" 2>/dev/null
+for hook in forward input output; do
+  awk -v hook="$hook" '
+    $1 == "chain" { active = ($2 == hook) }
+    active { print }
+  ' "$NFT_PREVIEW" > "$WORK/nft-$hook"
+  assert_contains "$WORK/nft-$hook" 'tcp dport { 22 , 8787 } accept' "$hook preserves management bypass"
+done
+assert_contains "$WORK/nft-forward" 'iifname { lan0 , wan0 } counter queue' "forward queue matches ingress interfaces"
+assert_contains "$WORK/nft-forward" 'oifname { lan0 , wan0 } counter queue' "forward queue matches egress interfaces"
+assert_contains "$WORK/nft-input" 'iifname { lan0 , wan0 } counter queue' "input queue matches only selected ingress interfaces"
+assert_contains "$WORK/nft-output" 'oifname { lan0 , wan0 } counter queue' "output queue matches only selected egress interfaces"
 
 echo "# 2. standalone help/version and dry-run"
 STANDALONE="$WORK/standalone"

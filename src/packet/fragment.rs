@@ -17,14 +17,21 @@ pub struct FragmentKey {
 
 #[derive(Debug)]
 struct Piece {
-    offset: u32,
+    offset: usize,
     data: Vec<u8>,
+    more_fragments: bool,
+}
+
+impl Piece {
+    fn end(&self) -> usize {
+        self.offset + self.data.len()
+    }
 }
 
 #[derive(Debug)]
 struct FragmentSet {
     pieces: Vec<Piece>,
-    total_len: Option<u32>,
+    total_len: Option<usize>,
     updated: Instant,
     first_timestamp: Option<SystemTime>,
     last_timestamp: Option<SystemTime>,
@@ -101,11 +108,14 @@ impl FragmentCache {
             self.note_dropped();
             return None;
         }
-        let end = view.offset as usize + view.payload.len();
-        if end > MAX_IP_PACKET {
+        let offset = view.offset as usize;
+        let Some(end) = offset
+            .checked_add(view.payload.len())
+            .filter(|&end| end <= MAX_IP_PACKET)
+        else {
             self.note_dropped();
             return None;
-        }
+        };
         let key = FragmentKey {
             src: view.src,
             dst: view.dst,
@@ -114,37 +124,62 @@ impl FragmentCache {
             ipv6: view.ipv6,
         };
 
-        if !self.sets.contains_key(&key) {
-            if self.sets.len() >= self.max_sets {
-                self.evict_oldest();
+        if let Some(set) = self.sets.get(&key) {
+            let inconsistent_end = set.total_len.is_some_and(|total| {
+                if view.more_fragments {
+                    end >= total
+                } else {
+                    end != total
+                }
+            }) || (!view.more_fragments
+                && set.pieces.iter().any(|piece| {
+                    piece.end() > end || (piece.end() == end && piece.more_fragments)
+                }));
+            if inconsistent_end {
+                self.discard(&key);
+                return None;
             }
-            self.sets.insert(
-                key,
-                FragmentSet {
-                    pieces: Vec::new(),
-                    total_len: None,
-                    updated: now,
-                    first_timestamp: view.timestamp,
-                    last_timestamp: view.timestamp,
-                    ipv6: view.ipv6,
-                    protocol: view.protocol,
-                    bytes: 0,
-                },
-            );
+            if set.pieces.len() >= MAX_PIECES_PER_SET {
+                self.note_dropped();
+                return None;
+            }
+            for piece in &set.pieces {
+                if piece.offset == offset
+                    && piece.data == view.payload
+                    && piece.more_fragments == view.more_fragments
+                {
+                    self.note_dropped();
+                    return None;
+                }
+                let start = piece.offset.max(offset);
+                let stop = piece.end().min(end);
+                if start < stop
+                    && (view.ipv6
+                        || piece.data[start - piece.offset..stop - piece.offset]
+                            != view.payload[start - offset..stop - offset])
+                {
+                    self.discard(&key);
+                    return None;
+                }
+            }
         }
 
-        // Reject if the new payload cannot fit under the memory budget after
-        // making room by evicting stale sets.
-        while self.total_bytes + view.payload.len() > self.max_total_bytes && !self.sets.is_empty()
-        {
+        while view.payload.len() > self.max_total_bytes - self.total_bytes {
             self.evict_oldest();
         }
-        if self.total_bytes + view.payload.len() > self.max_total_bytes {
-            self.note_dropped();
-            return None;
+        if !self.sets.contains_key(&key) && self.sets.len() >= self.max_sets {
+            self.evict_oldest();
         }
-
-        let set = self.sets.get_mut(&key)?;
+        let set = self.sets.entry(key).or_insert_with(|| FragmentSet {
+            pieces: Vec::new(),
+            total_len: None,
+            updated: now,
+            first_timestamp: view.timestamp,
+            last_timestamp: view.timestamp,
+            ipv6: view.ipv6,
+            protocol: view.protocol,
+            bytes: 0,
+        });
         set.updated = now;
         if view.timestamp.is_some() {
             if set.first_timestamp.is_none() {
@@ -153,41 +188,15 @@ impl FragmentCache {
             set.last_timestamp = view.timestamp;
         }
         if !view.more_fragments {
-            let total = view.offset + view.payload.len() as u32;
-            set.total_len = Some(match set.total_len {
-                Some(existing) if existing != total => {
-                    // Contradictory final lengths are an attack or corruption.
-                    let bytes = set.bytes;
-                    self.sets.remove(&key);
-                    self.total_bytes = self.total_bytes.saturating_sub(bytes);
-                    self.dropped = self.dropped.saturating_add(1);
-                    return None;
-                }
-                _ => total,
-            });
-        }
-        if let Some(total) = set.total_len {
-            if end > total as usize {
-                self.dropped = self.dropped.saturating_add(1);
-                return None;
-            }
-        }
-        if set.pieces.len() >= MAX_PIECES_PER_SET {
-            self.dropped = self.dropped.saturating_add(1);
-            return None;
-        }
-        for piece in &set.pieces {
-            if piece.offset == view.offset && piece.data.len() >= view.payload.len() {
-                self.dropped = self.dropped.saturating_add(1);
-                return None; // duplicate or fully shadowed
-            }
+            set.total_len = Some(end);
         }
         let data = view.payload.to_vec();
         self.total_bytes += data.len();
         set.bytes += data.len();
         set.pieces.push(Piece {
-            offset: view.offset,
+            offset,
             data,
+            more_fragments: view.more_fragments,
         });
         set.pieces.sort_by_key(|p| p.offset);
 
@@ -200,35 +209,21 @@ impl FragmentCache {
         if set.pieces.first().map(|p| p.offset) != Some(0) {
             return None;
         }
-        let mut covered = 0u32;
+        let mut covered = 0;
         for piece in &set.pieces {
             if piece.offset > covered {
                 return None;
             }
-            covered = covered.max(piece.offset + piece.data.len() as u32);
+            covered = covered.max(piece.end());
         }
         if covered < total {
             return None;
         }
 
-        // Overlap consistency check.
-        let mut out = vec![0u8; total as usize];
-        let mut filled = vec![false; total as usize];
+        // Insertion checked the final length and any overlapping bytes.
+        let mut out = vec![0u8; total];
         for piece in &set.pieces {
-            let start = piece.offset as usize;
-            for (i, byte) in piece.data.iter().enumerate() {
-                let pos = start + i;
-                if pos >= out.len() {
-                    break;
-                }
-                if filled[pos] && out[pos] != *byte {
-                    let set = self.sets.remove(key)?;
-                    self.total_bytes = self.total_bytes.saturating_sub(set.bytes);
-                    return None;
-                }
-                out[pos] = *byte;
-                filled[pos] = true;
-            }
+            out[piece.offset..piece.end()].copy_from_slice(&piece.data);
         }
 
         let set = self.sets.remove(key)?;
@@ -266,7 +261,11 @@ impl FragmentCache {
         else {
             return;
         };
-        if let Some(set) = self.sets.remove(&oldest) {
+        self.discard(&oldest);
+    }
+
+    fn discard(&mut self, key: &FragmentKey) {
+        if let Some(set) = self.sets.remove(key) {
             self.total_bytes = self.total_bytes.saturating_sub(set.bytes);
             self.dropped = self.dropped.saturating_add(1);
         }
@@ -308,10 +307,23 @@ mod tests {
         let mut cache = FragmentCache::new(16, 1 << 20, Duration::from_secs(30));
         let now = Instant::now();
         assert!(cache.insert(&frag(0, b"aaaa", true), now).is_none());
-        // Prefix overlap with conflicting data, plus a final fragment.
+        // The cache releases the incomplete set on conflict.
         assert!(cache.insert(&frag(2, b"XXXX", true), now).is_none());
-        assert!(cache.insert(&frag(4, b"cccc", false), now).is_none());
-        assert_eq!(cache.len(), 0);
+        assert!(cache.is_empty());
+        assert_eq!(cache.memory_bytes(), 0);
+        assert_eq!(cache.dropped(), 1);
+    }
+
+    #[test]
+    fn duplicate_does_not_extend_the_cache() {
+        let mut cache = FragmentCache::new(16, 1 << 20, Duration::from_secs(30));
+        let now = Instant::now();
+        let first = frag(0, b"aaaaaaaa", true);
+        assert!(cache.insert(&first, now).is_none());
+        assert!(cache.insert(&first, now).is_none());
+        assert_eq!(cache.memory_bytes(), first.payload.len());
+        let complete = cache.insert(&frag(8, b"b", false), now).unwrap();
+        assert_eq!(complete.payload, b"aaaaaaaab");
     }
 
     #[test]

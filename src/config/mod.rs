@@ -544,13 +544,26 @@ pub(crate) fn valid_endpoint_host(host: &str) -> bool {
 }
 
 impl Config {
+    fn parse_toml(text: &str) -> Result<Self> {
+        toml::from_str(text).map_err(|err| {
+            // Parser details can expose credentials. A line number also avoids
+            // revealing the width of a credential restored in an inline table.
+            if let Some(prefix) = err.span().and_then(|span| text.get(..span.start)) {
+                let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
+                anyhow::anyhow!("invalid TOML configuration at line {line}")
+            } else {
+                anyhow::anyhow!("invalid TOML configuration")
+            }
+        })
+    }
+
     /// Parse a TOML string and apply environment overrides, validating the
     /// effective configuration. Used for on-disk loading and API candidates.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("read config {}", path.display()))?;
-        let mut cfg: Config =
-            toml::from_str(&text).with_context(|| format!("parse config {}", path.display()))?;
+        let mut cfg =
+            Self::parse_toml(&text).with_context(|| format!("parse config {}", path.display()))?;
         cfg.apply_env()?;
         cfg.validate()?;
         Ok(cfg)
@@ -570,7 +583,7 @@ impl Config {
     /// Parse a candidate TOML document without reading files or applying
     /// process environment overrides.
     pub fn from_toml(text: &str) -> Result<Self> {
-        let cfg: Config = toml::from_str(text).context("parse configuration")?;
+        let cfg = Self::parse_toml(text)?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -578,7 +591,7 @@ impl Config {
     /// Validate an operator-supplied TOML document exactly as it would run,
     /// including process environment overrides, and return every issue.
     pub fn validate_toml(text: &str) -> std::result::Result<Self, Vec<ValidationIssue>> {
-        let mut cfg: Config = match toml::from_str(text) {
+        let mut cfg = match Self::parse_toml(text) {
             Ok(cfg) => cfg,
             Err(err) => {
                 return Err(vec![ValidationIssue {

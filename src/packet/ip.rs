@@ -38,10 +38,8 @@ pub(super) fn parse_v4(
     let payload = &buf[ihl..end];
 
     if more_fragments || frag_offset != 0 {
-        if frag_offset as usize > super::MAX_IP_PACKET {
-            return ParseOutcome::Malformed(ParseError::Malformed(
-                "IPv4 fragment offset out of range",
-            ));
+        if let Err(error) = validate_fragment(truncated, more_fragments, payload) {
+            return ParseOutcome::Malformed(error);
         }
         return ParseOutcome::Fragment(FragmentedView {
             timestamp,
@@ -56,7 +54,7 @@ pub(super) fn parse_v4(
         });
     }
 
-    match transport::parse(protocol, payload, truncated) {
+    match transport::parse(protocol, payload, total_len - ihl) {
         Ok(l4) => {
             let protocol = l4.protocol();
             ParseOutcome::Packet(PacketView {
@@ -146,6 +144,9 @@ pub(super) fn parse_v6(
                 ]);
                 let payload = &buf[offset + 8..end];
                 if frag_offset != 0 || more {
+                    if let Err(error) = validate_fragment(truncated, more, payload) {
+                        return ParseOutcome::Malformed(error);
+                    }
                     return ParseOutcome::Fragment(FragmentedView {
                         timestamp,
                         src,
@@ -161,17 +162,18 @@ pub(super) fn parse_v6(
                 next = frag_next;
                 offset += 8;
             }
-            50 => return ParseOutcome::Unsupported("IPv6 ESP payload"),
-            59 => return ParseOutcome::Unsupported("IPv6 no-next-header"),
             _ => break,
         }
     }
 
-    if offset > end {
-        return ParseOutcome::Malformed(ParseError::Truncated("IPv6 payload"));
+    match next {
+        0 | 43 | 44 | 51 | 60 => return ParseOutcome::Unsupported("IPv6 extension header limit"),
+        50 => return ParseOutcome::Unsupported("IPv6 ESP payload"),
+        59 => return ParseOutcome::Unsupported("IPv6 no-next-header"),
+        _ => {}
     }
     let protocol = IpProtocol(next);
-    match transport::parse(protocol, &buf[offset..end], truncated) {
+    match transport::parse(protocol, &buf[offset..end], declared - offset) {
         Ok(l4) => {
             let protocol = l4.protocol();
             ParseOutcome::Packet(PacketView {
@@ -189,9 +191,21 @@ pub(super) fn parse_v6(
     }
 }
 
+fn validate_fragment(truncated: bool, more: bool, payload: &[u8]) -> Result<(), ParseError> {
+    if truncated {
+        return Err(ParseError::Truncated("IP fragment payload"));
+    }
+    if more && (payload.is_empty() || !payload.len().is_multiple_of(8)) {
+        return Err(ParseError::Malformed(
+            "non-final IP fragment payload length",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::{parse_ethernet, ParseOutcome, L4};
+    use super::super::{parse_ethernet, ParseError, ParseOutcome, L4};
 
     fn ipv4_udp(payload: &[u8]) -> Vec<u8> {
         let mut ip = vec![0u8; 28];
@@ -249,6 +263,20 @@ mod tests {
                 assert_eq!(f.offset, 0);
             }
             other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn incomplete_captures_do_not_enter_fragment_cache() {
+        let mut v4 = ipv4_udp(b"abcdefgh");
+        v4[14 + 6] = 0x20;
+        let v6 = ipv6_fragment_frame(8, false, b"abcd");
+        for frame in [&v4, &v6] {
+            let captured = &frame[..frame.len() - 1];
+            assert!(matches!(
+                parse_ethernet(captured, None),
+                ParseOutcome::Malformed(ParseError::Truncated("IP fragment payload"))
+            ));
         }
     }
 

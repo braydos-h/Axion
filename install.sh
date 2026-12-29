@@ -1698,8 +1698,9 @@ extract_release_archive() {
   # The signed release archive carries the matching installer. Keep it as the
   # protected copy used by the WebUI updater helper after this run commits.
   if [[ -f "$dest/install.sh" && ! -L "$dest/install.sh" ]]; then
-    cp -- "$dest/install.sh" "$TMP_DIR/verified-release-install.sh" \
-      && chmod 700 -- "$TMP_DIR/verified-release-install.sh" 2>/dev/null || true
+    if cp -- "$dest/install.sh" "$TMP_DIR/verified-release-install.sh"; then
+      chmod 700 -- "$TMP_DIR/verified-release-install.sh" 2>/dev/null || true
+    fi
     if [[ -f "$TMP_DIR/verified-release-install.sh" ]]; then
       VERIFIED_RELEASE_INSTALLER="$TMP_DIR/verified-release-install.sh"
     fi

@@ -12,6 +12,7 @@
 </p>
 
 <p align="center">
+  <a href="#quick-install">Quick install</a> ·
   <a href="#overview">Overview</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#install-axion">Installation</a> ·
@@ -28,6 +29,21 @@
 > to work alongside existing Linux networking infrastructure. General-purpose
 > routing, NAT, DHCP, DNS and stateful firewall management remain the
 > responsibility of the host system or an existing network gateway.
+
+## Quick install
+
+Run this on a Linux host or in WSL to install Axion v2.4.0 with the default
+Quick Monitor configuration:
+
+```bash
+(work=$(mktemp -d) && trap 'rm -rf -- "$work"' EXIT && curl -fsSL https://github.com/braydos-h/Axion/releases/download/v2.4.0/install.sh -o "$work/install.sh" && bash "$work/install.sh")
+```
+
+Press **Enter** to accept Quick Monitor. The installer verifies the signed
+release archive, sets up passive monitoring with blocking off, binds the private
+console to `127.0.0.1:8787`, and prints the SSH forwarding command for remote
+hosts. Read the management token with `sudo cat /etc/axion/axion.token`. See
+[Install Axion](#install-axion) for offline, source-build and advanced options.
 
 ## Overview
 
@@ -66,6 +82,7 @@ Encrypted payloads (TLS/QUIC data, VPN tunnels, Shadowsocks, VMess, TLS-wrapped 
 
 ## Table of contents
 
+- [Quick install](#quick-install)
 - [Overview](#overview)
 - [Key features](#key-features)
 - [Detection coverage](#detection-coverage)

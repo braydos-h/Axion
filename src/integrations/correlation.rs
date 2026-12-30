@@ -469,6 +469,9 @@ mod tests {
     fn flow(id: u64, sni: Option<&str>, server_ip: &str) -> FlowSnapshot {
         FlowSnapshot {
             id,
+            traffic_source: "live".to_string(),
+            interface: None,
+            zone: None,
             client: "192.0.2.10:50000".to_string(),
             server: format!("{server_ip}:443"),
             client_ip: "192.0.2.10".to_string(),

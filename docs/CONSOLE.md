@@ -628,3 +628,29 @@ route coverage.
 - Charts are accessible SVG with labels, tooltips and a table data fallback.
 - All API requests are same-origin, credentials included, `no-store`, and go
   through one typed client that attaches the CSRF header when needed.
+
+## Gateway, History and Devices pages
+
+- **Gateway:** status cards (configured/effective/helper/pending/drift),
+  interfaces/zones with unresolved/unassigned reporting, forwarding readiness,
+  management access preview, DPI queue plan, blockers/warnings, Preview/diff
+  (compiled script + management effect), guarded Apply transaction with
+  countdown and one-time confirmation token, Confirm (fresh management
+  connection required), Rollback/Restore last-known-good, per-rule counters and
+  filtered live conntrack table. Read-only visitors see status/preview/counters
+  but mutating buttons require authentication. Emergency local recovery command
+  is shown for out-of-band rescue.
+- **Traffic History:** disabled notice when opt-in is off; writer/availability,
+  SQLite version/mode, backlog/loss/write-failure and disk cards; filters
+  (time, device, address, source/destination, port, protocol, rule, verdict,
+  blocked, traffic source, zone/interface), cursor paging with Load next page,
+  totals, daily totals table, retention controls and two-step purge (all or
+  before cutoff) with authentication required for mutations.
+- **Devices:** opt-in disabled notice; status/zone/group/search filters and
+  counts; device table (name/ID, status, confidence, zone, addresses/MACs,
+  active flows, finalized traffic, policy); detail panel with observation
+  evidence, randomized-MAC flag, suspension reason, hostnames, link to filtered
+  Traffic History (`#/history?device=<id>`), rename/group/scoped-policy editor,
+  undo button, preview rule text and explicit Arm/Disarm button (disabled until
+  the gateway is active/confirmed; arming still requires the next Gateway
+  preview/apply+confirm).

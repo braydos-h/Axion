@@ -595,8 +595,10 @@ fn create_engine(scenario: &DemoScenario) -> Result<Arc<Engine>, DemoError> {
     ));
     let rules = RuleStore::new(PathBuf::from("<embedded-demo>"), &config)
         .map_err(|err| DemoError::Internal(format!("compile demo rules: {err:#}")))?;
-    Engine::new(Arc::clone(&config), rules, telemetry, false, "demo-replay")
-        .map_err(|err| DemoError::Internal(format!("start demo engine: {err:#}")))
+    let engine = Engine::new(Arc::clone(&config), rules, telemetry, false, "demo-replay")
+        .map_err(|err| DemoError::Internal(format!("start demo engine: {err:#}")))?;
+    engine.set_traffic_source("synthetic");
+    Ok(engine)
 }
 
 #[derive(Debug, Clone)]

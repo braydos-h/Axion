@@ -1,0 +1,35 @@
+=== axion remote verification: oraclefinal20261230 ===
+Linux instance-20261227-1948 7.0.0-1021-oracle #25~24.04.1-Ubuntu SMP PREEMPT Fri Dec 11 14:37:13 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+2
+nftables v1.0.9 (Old Doc Yak #3)
+PRETTY_NAME="Ubuntu 24.04.5 LTS"
+VERSION_ID="24.04"
+LAB_RC=0
+[PASS] device scoped policy assignment returns rule preview
+[PASS] device policy can be explicitly armed while gateway active
+[PASS] device policy can be disarmed
+
+SUMMARY: 133 passed, 0 failed, 133 total
+live_capture_RC=0
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.27s
+enforcement_RC=0
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.35s
+lib_tests_RC=0
+running 360 tests
+test result: ok. 360 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.51s
+BENCH_RC=0
+  udp_large_one: pps=3086.7 mbps=29.63 lat_p50_us=None cpu=12.1 rss_peak_kb=16576 correct=True queues=[1500]
+  udp_rtt: pps=None mbps=0 lat_p50_us=153.3 cpu=0.0 rss_peak_kb=16656 correct=True queues=[180]
+  tcp_one: pps=5292405.4 mbps=169.36 lat_p50_us=None cpu=0.0 rss_peak_kb=16928 correct=True queues=[272]
+  tcp_many: pps=5130507.3 mbps=164.18 lat_p50_us=None cpu=11.6 rss_peak_kb=17992 correct=True queues=[1101]
+=== config new-2q-history-on (queues=2, history=True) ===
+  udp_small_one: pps=5429.7 mbps=2.78 lat_p50_us=None cpu=21.3 rss_peak_kb=15948 correct=True queues=[3000, 0]
+  udp_small_many: pps=5478.0 mbps=2.8 lat_p50_us=None cpu=21.5 rss_peak_kb=16488 correct=True queues=[750, 2250]
+  udp_large_one: pps=3097.8 mbps=29.74 lat_p50_us=None cpu=6.1 rss_peak_kb=16964 correct=True queues=[1500, 0]
+  udp_rtt: pps=None mbps=0 lat_p50_us=154.7 cpu=0.0 rss_peak_kb=17044 correct=True queues=[180, 0]
+  tcp_one: pps=6889424.7 mbps=220.46 lat_p50_us=None cpu=0.0 rss_peak_kb=17364 correct=True queues=[0, 273]
+  tcp_many: pps=6954102.9 mbps=222.53 lat_p50_us=None cpu=11.8 rss_peak_kb=18536 correct=True queues=[797, 248]
+wrote /tmp/axion-gw-final-oracle-20261230/results/bench.json and /tmp/axion-gw-final-oracle-20261230/results/bench.md
+HOST_NETNS_NFT_UNCHANGED=1

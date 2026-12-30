@@ -521,3 +521,28 @@ and policy remain centralised.
   local console/API behind your own TLS reverse proxy.
 - No payload-byte retention: flows store metadata, evidence and bounded
   handshake prefixes for classification, not a replayable packet store.
+
+## Gateway, history, devices and multi-queue modules
+
+```text
+src/
+├── config/gateway.rs      typed Gateway/History/Devices config + validation
+├── gateway/
+│   ├── interfaces.rs      live getifaddrs/sysfs interface+zone binding model
+│   ├── compiler.rs        pure deterministic nftables compiler/preview/diff/counters
+│   └── helper.rs          root Unix-socket helper: lock/journal/watchdog/snapshot/confirm/rollback/startup/counters/conntrack
+├── history/               SQLite WAL persistence writer, migrations, allowlist projection, queries/retention/purge
+├── devices/               passive neighbor/flow/Pi-hole inventory, identity/suspension, persisted edits/undo/policy rules
+├── firewall/              multi-queue NfQueue workers, stats/histograms, bind-all/unwind, runtime queue transitions
+├── engine + flow          FlowContext (traffic source/interface/zone) and exactly-once finalization listeners
+└── api/                   gateway.rs, history.rs, devices.rs versioned endpoints + console pages
+```
+
+Managed gateway transactions are coordinated by `Runtime` (helper requests,
+NFQUEUE worker bind/transition/reconciliation and startup recovery before
+data-path enablement), while `axion gateway-helper` alone has kernel mutation
+privilege. Flow finalization emits each record once to nonblocking history and
+device listeners outside table locks. Multi-queue workers share the existing
+Engine flow table; each queue has an ordered socket/verdict worker with bounded
+stats. See [GATEWAY.md](GATEWAY.md), [HISTORY.md](HISTORY.md),
+[DEVICES.md](DEVICES.md), [BENCHMARKS.md](BENCHMARKS.md).

@@ -1,4 +1,4 @@
-.TH AXION 1 "2026-12-29" "Axion 2.3.0" "User Commands"
+.TH AXION 1 "2026-12-30" "Axion 2.4.0" "User Commands"
 .SH NAME
 axion \- Rust-native deep packet inspection and network enforcement
 .SH SYNOPSIS
@@ -86,6 +86,30 @@ Start an isolated, unprivileged Live Demo server on loopback (default). Options:
 .B config example | check
 Print the documented example TOML or validate a config file.
 .TP
+.B gateway status | preview | apply | confirm | rollback | restore-last-good | counters | connections
+Inspect or operate the opt-in managed gateway through the API. Mutations require
+a management token; apply returns a one-time confirmation token which must be
+confirmed over a fresh management connection before the rollback watchdog
+expires. Preview may also run without authentication as a read-only validation
+path.
+.TP
+.B gateway-helper --serve [--state-dir DIR] [--socket PATH]
+Run the narrow-scope root helper for the opt-in managed gateway. It accepts
+only typed validated operations over a Unix socket, owns only \fBinet axion*\fR
+tables, validates batches with \fBnft -c -f\fR, keeps durable snapshots/journal
+and a detached rollback watchdog, and never accepts raw rules or commands.
+\fB--emergency-recover\fR, \fB--restore-last-good\fR and \fB--status\fR provide
+local out-of-band recovery; the default passive \fBaxion.service\fR does not run
+this helper.
+.TP
+.B history stats | query | daily | purge | retention
+Query or manage the opt-in bounded SQLite traffic history through the API.
+Purge and retention changes require authentication.
+.TP
+.B devices list | show | edit | arm | undo
+Inspect the opt-in passive device inventory and manage persisted edits, groups,
+undo history and explicitly armed scoped policies through the API.
+.TP
 .B doctor
 Run environment/capability/interface/queue preflight checks. Option:
 \fB--json\fR. Exits non-zero when any check fails.
@@ -135,6 +159,14 @@ or WireGuard add \fBCAP_NET_ADMIN\fR.
 .I /var/lib/axion
 Runtime service state directory (audit.jsonl, config backups/,
 alerts-state.json, wireguard.json).
+.TP
+.I /var/lib/axion-gateway
+Root-only (0700) state and snapshots for the optional gateway helper
+(durable pending/last-known-good state, journal and lock).
+.TP
+.I /run/axion-gateway/control.sock
+Root-owned (\fBroot:axion\fR, mode 0660) Unix socket for the optional gateway
+helper.
 .TP
 .I /var/lib/axion-install-backups
 Root-only (0700 root:root) installer snapshots, latest-known-good pointer and
@@ -210,6 +242,14 @@ the owner-only state file \fBwireguard.json\fR; generated client configs contain
 private keys and are only served with authenticated management access. See
 the repository docs/SECURITY.md, docs/DEPLOYMENT.md, docs/INTEGRATIONS.md and
 docs/WIREGUARD.md for the threat model, enforcement safety and integrations.
+The opt-in gateway keeps nftables authority in the separate root
+\fBaxion-gateway-helper\fR service; the main service remains passive with only
+\fBCAP_NET_RAW\fR unless inline enforcement is configured. Gateway state is
+root-only, the Unix socket is \fBroot:axion\fR 0660, and the helper never
+accepts arbitrary commands, raw rules or caller-selected root paths. History
+stores only allowlisted metadata (hostnames only when opted in) in an
+owner-only SQLite database; devices persist bounded evidence and edits in an
+owner-only file. See docs/GATEWAY.md, docs/HISTORY.md and docs/DEVICES.md.
 .SH EXIT STATUS
 0 on success, non-zero on configuration, validation, capture, API or readiness
 failure; \fBaxion readiness\fR exits 2 when the instance is not ready.

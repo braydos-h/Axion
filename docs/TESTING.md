@@ -49,7 +49,7 @@ without root or systemd; real systemd/ELF/API readiness checks and auto-rollback
 are exercised on disposable Linux hosts/VPSs.
 
 Current candidate checks (candidate binary at `lab/artifacts/axion`, version
-2.3.0, run inside WSL/Linux because it is a Linux ELF binary) validate every
+2.4.0, run inside WSL/Linux because it is a Linux ELF binary) validate every
 example config without starting a daemon:
 
 ```bash
@@ -622,3 +622,45 @@ When publishing results, include:
 
 Do not compare the synthetic benchmarks above with hardware line-rate claims,
 and do not present a two-host shared-VPS lab as Internet-wide accuracy.
+
+## Gateway, history, devices and multi-queue tests
+
+- Rust unit/integration coverage: `src/gateway` (deterministic compiler,
+  isolation/defaults, management preview, IPv6 ND/PMTU, NAT validation/DNAT/
+  hairpin/filter authorization, counter parsing, normalized hash, diff,
+  helper threshold/state/token/conntrack/parsing), `src/history` (allowlist
+  projection/no hostnames unless opted in, SQLite >=3.51.3 check, migrations/
+  future-schema refusal, WAL/schema, cursor paging/identical timestamps,
+  filters/totals/daily definition, age/disk retention/purge, corrupt/unavailable
+  DB bounded drops, full-disk write error path, slow channel/graceful shutdown,
+  finalization listener exactly-once for tuple reuse/GC/eviction/shutdown),
+  `src/devices` (multi-address MAC grouping, IPv4 reuse suspension and policy
+  non-transfer, IPv6 privacy addresses/randomized MAC detection, routed/no-L2
+  separation, late-MAC suspension, overlapping zones, stale/incomplete
+  neighbors, edits/groups/policies/undo persistence, Pi-hole hint uniqueness,
+  JSON/ARP parsing, disabled/bounds), `src/config` (queue_count bounds/overflow/
+  slot budget/parser policy, gateway zones/bindings/rules/groups/NAT/conflicts,
+  history/devices opt-in validation).
+- Live Linux namespace suite: `scripts/lab-gateway-test.py --binary PATH`
+  creates only disposable namespaces (`gw/src-like lan1/lan2/guest/iot/vpn/
+  mgmt/wan`), veths and bridges, private RFC 5737/3849 addresses and a sentinel
+  unrelated nftables table. It verifies management reachability, WAN/Guest/IoT/
+  VPN isolation, LAN egress, explicit drop vs kernel reject timing, rate limit
+  rule compilation, bounded log chain, IPv6 filtering/ND/PTU pass+counter,
+  masquerade/SNAT source translation at endpoints, DNAT port/range/source scope/
+  hairpin, conntrack view, manual rollback, stale/duplicate confirmation, lock
+  refusal, drift/foreign refusal+repair, watchdog timeout, helper SIGKILL
+  watchdog survival, startup pending recovery, confirmed service restart,
+  simulated reboot reapply, emergency local recovery, DPI monitor/enforce/
+  missing-listener bypass/disarm/off transitions, multi-queue 1/2/4 binding/
+  distribution/NAT/IPv6/fragments/ordering/health, history/devices live API and
+  sentinel preservation. Cleanup removes namespaces/processes/files and fails
+  on leftovers. Run inside root/WSL and both VPS hosts; prebuilt ignored tests
+  `tests/live_capture.rs` and `tests/enforcement.rs` also run inside disposable
+  namespaces with `AXION_REQUIRE_PRIVILEGED_TESTS=1` (skips are failures).
+- Inline benchmark: `scripts/bench-inline.py --axion NEW --baseline OLD
+  --helper TARGET/release/examples/inline_bench --queues 1,2,4 ...` uses
+  isolated namespaces, warmups, >=3 repeats, one/many address pairs, small/
+  large UDP packets, TCP streams, history off/on, RTT latency definition,
+  per-queue distribution, drops/correctness, CPU and peak RSS. See
+  [BENCHMARKS.md](BENCHMARKS.md).

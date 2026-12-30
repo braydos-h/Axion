@@ -28,6 +28,9 @@ use crate::updates::{UpdateOptions, UpdateService};
 
 mod alerts;
 pub mod auth;
+mod devices;
+mod gateway;
+mod history;
 mod integrations;
 mod pcap;
 mod policy;
@@ -198,6 +201,8 @@ async fn serve_internal(
         }
         None => None,
     };
+    let listener = TcpListener::bind(config.bind).await?;
+    let addr = listener.local_addr()?;
     let state = ApiState {
         engine,
         token: ApiToken::new(config.token.as_deref()),
@@ -207,14 +212,12 @@ async fn serve_internal(
         updates,
         auth: Arc::new(SessionStore::new()),
         auth_config: Arc::new(ApiAuthConfig {
-            bind: config.bind,
+            bind: addr,
             allowed_hosts: config.allowed_hosts.clone(),
             cookie_secure: config.cookie_secure,
         }),
     };
     let app = router(state, config.request_body_limit);
-    let listener = TcpListener::bind(config.bind).await?;
-    let addr = listener.local_addr()?;
     tracing::info!(%addr, demo_only, "management API listening");
     let join = tokio::spawn(async move {
         let server = axum::serve(
@@ -246,6 +249,9 @@ fn router(state: ApiState, body_limit: usize) -> Router {
         .merge(policy::router())
         .merge(pcap::router())
         .merge(system::router())
+        .merge(gateway::router())
+        .merge(history::router())
+        .merge(devices::router())
         .merge(updates::router())
         .merge(alerts::router())
         .merge(wireguard::router())
@@ -965,6 +971,7 @@ fn is_read_only_post(path: &str) -> bool {
         "/api/v1/config/validate"
             | "/api/v1/rules/lint"
             | "/api/v1/rules/simulate"
+            | "/api/v1/gateway/preview"
             | "/api/v1/readiness/test"
     )
 }

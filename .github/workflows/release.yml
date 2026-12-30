@@ -29,12 +29,12 @@ jobs:
     needs: verify-tag
     uses: ./.github/workflows/build.yml
   publish:
-    needs: [binaries]
+    # Release publication requires successful tag verification, full checks
+    # and both architecture builds. Missing/failed upstream jobs never publish.
+    needs: [verify-tag, checks, binaries]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    env:
-      RELEASE_SIGNING_KEY: ${{ secrets.AXION_RELEASE_SIGNING_KEY }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -53,8 +53,9 @@ jobs:
           chmod +x install.sh
           test -f "axion-${TAG}-linux-x86_64.tar.gz"
           test -f "axion-${TAG}-linux-aarch64.tar.gz"
+          test -f "install.sh"
           sha256sum "axion-${TAG}-linux-x86_64.tar.gz" "axion-${TAG}-linux-aarch64.tar.gz" install.sh > SHA256SUMS
-          sha256sum --check SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
       - name: Smoke test x86_64 release archive
         env:
           TAG: ${{ github.ref_name }}
@@ -78,6 +79,7 @@ jobs:
           test -f smoke/packaging/axion.1
           test -f smoke/packaging/axion-updater.path
           test -f smoke/packaging/axion-updater.service
+          test -f smoke/packaging/axion-gateway-helper.service
           test -f smoke/packaging/release-key.pub
           test -f smoke/scripts/release-manifest.sh
           grep -q 'ExecStart=/usr/local/bin/axion --config /etc/axion/axion.toml start' smoke/packaging/axion.service
@@ -88,61 +90,30 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          mkdir -p archcheck
-          tar -xzf "dist/axion-${TAG}-linux-aarch64.tar.gz" -C archcheck
-          file archcheck/axion
-      - name: Stage release signing key and check embedded public key
-        if: env.RELEASE_SIGNING_KEY != ''
-        env:
-          RELEASE_SIGNING_KEY: ${{ secrets.AXION_RELEASE_SIGNING_KEY }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${RELEASE_SIGNING_KEY:-}" ]]; then
-            echo '::error::Repository secret AXION_RELEASE_SIGNING_KEY (Ed25519 private key PEM) is required to sign manifest.json; refusing to publish.' >&2
-            exit 1
-          fi
-          mkdir -p "$RUNNER_TEMP/signing"
-          chmod 700 "$RUNNER_TEMP/signing"
-          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/signing/release-key.pem"
-          chmod 600 "$RUNNER_TEMP/signing/release-key.pem"
-          openssl pkey -in "$RUNNER_TEMP/signing/release-key.pem" -pubout -out "$RUNNER_TEMP/signing/derived.pub"
-          if ! diff -u packaging/release-key.pub "$RUNNER_TEMP/signing/derived.pub"; then
-            echo '::error::AXION_RELEASE_SIGNING_KEY does not match packaging/release-key.pub (and the key embedded in install.sh). Update both in the same change as key rotation.' >&2
-            exit 1
-          fi
-          echo "Signing key validated against packaging/release-key.pub"
-      - name: Generate and sign release manifest, then verify artifacts
-        if: env.RELEASE_SIGNING_KEY != ''
+          mkdir -p archcheck-x86 archcheck-arm
+          tar -xzf "dist/axion-${TAG}-linux-x86_64.tar.gz" -C archcheck-x86
+          tar -xzf "dist/axion-${TAG}-linux-aarch64.tar.gz" -C archcheck-arm
+          file archcheck-x86/axion | grep -Eq 'ELF 64-bit LSB.*x86-64'
+          file archcheck-arm/axion | grep -Eq 'ELF 64-bit LSB.*ARM aarch64|ELF 64-bit LSB.*AArch64'
+      - name: Validate signing key and sign verified release manifest
+        # The production signing secret is exposed ONLY to this step. No build,
+        # installer smoke or publisher step receives it. Missing/empty/malformed
+        # or mismatched signing material fails here, before any draft exists.
         env:
           TAG: ${{ github.ref_name }}
-          AXION_RELEASE_SIGNING_KEY: ${{ runner.temp }}/signing/release-key.pem
+          GIT_COMMIT: ${{ github.sha }}
+          AXION_RELEASE_SIGNING_KEY_PEM: ${{ secrets.AXION_RELEASE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          trap 'rm -f "$RUNNER_TEMP/signing/release-key.pem"' EXIT
-          VERSION="${TAG#v}"
-          X86="dist/axion-${TAG}-linux-x86_64.tar.gz"
-          ARM="dist/axion-${TAG}-linux-aarch64.tar.gz"
-          bash scripts/release-manifest.sh create \
-            --version "$VERSION" \
-            --arch x86_64 \
-            --file "$X86" \
-            --extra-file "aarch64=$ARM" \
-            --output dist/manifest.json \
-            --git-commit "$GITHUB_SHA"
-          test -f dist/manifest.json
-          test -f dist/manifest.json.sig
-          bash scripts/release-manifest.sh verify \
-            --manifest dist/manifest.json \
-            --signature dist/manifest.json.sig \
+          bash scripts/release-sign.sh \
+            --dist dist \
+            --tag "$TAG" \
+            --git-commit "$GIT_COMMIT" \
             --public-key packaging/release-key.pub \
-            --archive "$X86" --arch x86_64 --version "$VERSION"
-          bash scripts/release-manifest.sh verify \
-            --manifest dist/manifest.json \
-            --signature dist/manifest.json.sig \
-            --public-key packaging/release-key.pub \
-            --archive "$ARM" --arch aarch64 --version "$VERSION"
-      - name: Release installer smoke test (standalone script, offline archive, temp destdir)
-        if: env.RELEASE_SIGNING_KEY != ''
+            --installer install.sh
+          test -s dist/manifest.json
+          test -s dist/manifest.json.sig
+      - name: Release installer smoke test (signed archive, offline, temp destdir)
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -150,7 +121,7 @@ jobs:
           VERSION="${TAG#v}"
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
-          mkdir -p "$work/standalone" "$work/dest" "$work/verify"
+          mkdir -p "$work/standalone" "$work/dest" "$work/verify" "$work/tamper" "$work/tamper-dest"
           cp dist/install.sh "$work/standalone/install.sh"
           (
             cd "$work/standalone"
@@ -170,7 +141,7 @@ jobs:
           grep -q 'ExecStart=/usr/local/bin/axion --config /etc/axion/axion.toml start' "$work/dest/etc/systemd/system/axion.service"
           test -f "$work/dest/etc/systemd/system/axion-updater.path"
           test -f "$work/dest/etc/systemd/system/axion-updater.service"
-          test -f "$work/dest/usr/local/lib/axion/install.sh"
+          test -x "$work/dest/usr/local/lib/axion/install.sh"
           test -f "$work/dest/var/lib/axion-updater/state/helper.json"
           grep -q '"managed": true' "$work/dest/var/lib/axion-updater/state/helper.json"
           ! grep -q 'CAP_NET_ADMIN' "$work/dest/etc/systemd/system/axion.service"
@@ -180,35 +151,38 @@ jobs:
           ! grep -qF "$token" "$work/install.log"
           tar -xzf "dist/axion-${TAG}-linux-x86_64.tar.gz" -C "$work/verify"
           test "$(sha256sum "$work/dest/usr/local/bin/axion" | awk '{print $1}')" = "$(sha256sum "$work/verify/axion" | awk '{print $1}')"
-          (cd dist && sha256sum --check SHA256SUMS)
+          (cd dist && sha256sum --check --strict SHA256SUMS)
           ! grep -q $'\r' dist/install.sh
-      - name: Create draft, verify all assets, then publish
+          # Cover the installed updater's verification path: the protected
+          # /usr/local/lib/axion/install.sh copy is what axion-updater.service
+          # executes. It must accept the signed archive and reject a tampered
+          # archive before making any changes.
+          "$work/dest/usr/local/lib/axion/install.sh" --offline \
+            --archive "$GITHUB_WORKSPACE/dist/axion-${TAG}-linux-x86_64.tar.gz" \
+            --manifest "$GITHUB_WORKSPACE/dist/manifest.json" \
+            --release-key "$GITHUB_WORKSPACE/packaging/release-key.pub" \
+            --version "$VERSION" --profile monitor --interface eth0 \
+            --destdir "$work/dest" --yes >/dev/null
+          cp "dist/axion-${TAG}-linux-x86_64.tar.gz" "$work/tamper/axion-${TAG}-linux-x86_64.tar.gz"
+          printf 'x' >> "$work/tamper/axion-${TAG}-linux-x86_64.tar.gz"
+          if "$work/dest/usr/local/lib/axion/install.sh" --offline \
+              --archive "$work/tamper/axion-${TAG}-linux-x86_64.tar.gz" \
+              --manifest "$GITHUB_WORKSPACE/dist/manifest.json" \
+              --release-key "$GITHUB_WORKSPACE/packaging/release-key.pub" \
+              --version "$VERSION" --profile monitor --interface eth0 \
+              --destdir "$work/tamper-dest" --yes >/dev/null 2>&1; then
+            echo '::error::installed updater installer accepted a tampered release archive' >&2
+            exit 1
+          fi
+          test ! -e "$work/tamper-dest/usr/local/bin/axion"
+      - name: Verify staged assets with signed manifest and publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          assets=(dist/install.sh dist/*.tar.gz dist/SHA256SUMS)
-          expected=(SHA256SUMS install.sh "axion-${TAG}-linux-aarch64.tar.gz" "axion-${TAG}-linux-x86_64.tar.gz")
-          if [[ -f dist/manifest.json && -f dist/manifest.json.sig ]]; then
-            assets+=(dist/manifest.json dist/manifest.json.sig)
-            expected+=(manifest.json manifest.json.sig)
-          fi
-          notes_args=(--generate-notes)
-          if [[ -f "docs/RELEASE_NOTES_${TAG}.md" ]]; then
-            notes_args=(--notes-file "docs/RELEASE_NOTES_${TAG}.md")
-          fi
-          gh release create "$TAG" --draft --verify-tag "${notes_args[@]}" "${assets[@]}"
-          gh release view "$TAG" --json assets --jq '.assets[].name' | sort > /tmp/axion-assets
-          printf '%s\n' "${expected[@]}" | sort > /tmp/axion-expected
-          diff -u /tmp/axion-expected /tmp/axion-assets
-          if [[ ! -f dist/manifest.json ]]; then
-            notes="$(gh release view "$TAG" --json body --jq '.body')"
-            note="$(printf '%s\n\n> **Note:** Signed manifest assets are not attached because the repository AXION_RELEASE_SIGNING_KEY secret is not configured. Verify downloaded archives with SHA256SUMS.' "$notes")"
-            gh release edit "$TAG" --notes "$note"
-          fi
-          gh release edit "$TAG" --draft=false
-      - name: Remove staged signing material
-        if: always()
-        run: rm -rf "$RUNNER_TEMP/signing"
+          bash scripts/release-publish.sh \
+            --dist dist \
+            --tag "$TAG" \
+            --public-key packaging/release-key.pub

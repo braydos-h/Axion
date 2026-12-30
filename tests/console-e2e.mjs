@@ -191,7 +191,7 @@ async function phaseSetup(browser) {
   await assertContrast(page, ['h2', '.notice.warn'], 'setup step 4 dark');
   await page.getByRole('button', { name: /Apply and start/ }).click();
   await waitText(page, 'Setup applied', 15_000);
-  await waitText(page, 'Axion 2.3.0');
+  await waitText(page, 'Axion 2.4.0');
   await waitText(page, 'API only');
   const appliedToken = await page.locator('input[aria-label="Applied management token"]').inputValue();
   ok(appliedToken === token, 'setup result shows the applied management token only in the copy field');
@@ -200,7 +200,7 @@ async function phaseSetup(browser) {
 
   await page.getByRole('button', { name: /Open dashboard/ }).first().click();
   await waitText(page, 'Overview');
-  await waitText(page, 'Axion v2.3.0');
+  await waitText(page, 'Axion v2.4.0');
   await visible(page.getByText('Visibility check').first(), 'overview exposes the visibility check');
   await navLink(page, 'Flows').click();
   await waitText(page, 'No flows yet');
@@ -301,7 +301,7 @@ async function phaseInspect(browser) {
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
   await waitText(page, 'Overview');
   await waitText(page, 'Visibility check');
-  await waitText(page, 'Axion v2.3.0');
+  await waitText(page, 'Axion v2.4.0');
   await waitText(page, 'Am I seeing traffic?');
   await waitText(page, 'What was detected?');
   await waitText(page, 'What would happen if I enabled blocking?');

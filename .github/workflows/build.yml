@@ -64,8 +64,8 @@ jobs:
           cp config/*.toml package/config/
           cp docs/*.md package/docs/
           cp -r docs/assets package/docs/
-          cp scripts/install-nfqueue.sh scripts/release-manifest.sh package/scripts/
-          cp packaging/axion.service packaging/axion.1 packaging/axion-updater.path packaging/axion-updater.service packaging/release-key.pub package/packaging/
+          cp scripts/install-nfqueue.sh scripts/release-manifest.sh scripts/release-sign.sh scripts/release-publish.sh package/scripts/
+          cp packaging/axion.service packaging/axion.1 packaging/axion-updater.path packaging/axion-updater.service packaging/axion-gateway-helper.service packaging/release-key.pub package/packaging/
           tar -C package -czf "dist/axion-v${version}-linux-${ARCH}.tar.gz" \
             axion README.md LICENSE CHANGELOG.md install.sh config docs scripts packaging
           sha256sum "dist/axion-v${version}-linux-${ARCH}.tar.gz"

@@ -86,15 +86,20 @@ actual_sums="$(awk '{print $2}' "$SUMS" | sort)"
 # manifest. This keeps the published bootstrap installer consistent.
 EMBEDDED_B64="$(sed -n 's/^EMBEDDED_RELEASE_PUBKEY_B64="\([^"]*\)"[[:space:]]*$/\1/p' "$INSTALLER" | awk 'NR == 1 { print; exit }')"
 [[ -n "$EMBEDDED_B64" ]] || die "staged install.sh has no embedded release public key"
-TMP_KEY="$(mktemp "${TMPDIR:-/tmp}/axion-publish-key.XXXXXX")"
-trap 'rm -f -- "${TMP_KEY:-}"' EXIT INT TERM HUP
-printf '%s' "$EMBEDDED_B64" | base64 -d > "$TMP_KEY" 2>/dev/null \
+TMP_KEY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/axion-publish-key.XXXXXX")"
+trap 'rm -rf -- "${TMP_KEY_DIR:-}"' EXIT INT TERM HUP
+printf '%s' "$EMBEDDED_B64" | base64 -d > "$TMP_KEY_DIR/embedded.der" 2>/dev/null \
   || die "staged install.sh embedded release key is not valid base64"
-if ! cmp -s "$TMP_KEY" "$PUBLIC_KEY"; then
+openssl pkey -pubin -inform DER -in "$TMP_KEY_DIR/embedded.der" -outform DER \
+  > "$TMP_KEY_DIR/embedded.norm.der" 2>/dev/null \
+  || die "staged install.sh embedded release key is not a valid public key"
+openssl pkey -pubin -in "$PUBLIC_KEY" -outform DER > "$TMP_KEY_DIR/public.der" 2>/dev/null \
+  || die "could not encode trust anchor $PUBLIC_KEY as DER"
+if ! cmp -s "$TMP_KEY_DIR/embedded.norm.der" "$TMP_KEY_DIR/public.der"; then
   die "staged install.sh embedded trust anchor does not match $PUBLIC_KEY"
 fi
-rm -f -- "$TMP_KEY"
-TMP_KEY=""
+rm -rf -- "$TMP_KEY_DIR"
+TMP_KEY_DIR=""
 
 assets=("$INSTALLER" "$X86" "$ARM" "$SUMS" "$MANIFEST" "$SIGNATURE")
 expected_names="$(printf '%s\n' "install.sh" "$X86_NAME" "$ARM_NAME" "SHA256SUMS" "manifest.json" "manifest.json.sig" | sort)"

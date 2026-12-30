@@ -110,18 +110,10 @@ for (const marker of [
   "Protect the console with a management token",
   "WireGuard ingress",
   "Pi-hole DNS visibility",
-  "/api/v1/gateway",
-  "/api/v1/gateway/preview",
-  "/api/v1/gateway/apply",
-  "/api/v1/gateway/confirm",
-  "/api/v1/gateway/rollback",
   "/api/v1/history",
   "/api/v1/history/stats",
   "/api/v1/history/retention",
-  "/api/v1/devices",
   "Traffic History",
-  "Gateway",
-  "Devices",
 ]) {
   if (!source.includes(marker)) errors.push(`console source is missing expected marker: ${marker}`);
 }
@@ -168,26 +160,28 @@ for (const route of [
   '"/api/v1/wireguard/peers/{id}/config"',
   '"/api/v1/setup"',
   '"/api/v1/setup/apply"',
-  '"/api/v1/gateway"',
-  '"/api/v1/gateway/preview"',
-  '"/api/v1/gateway/apply"',
-  '"/api/v1/gateway/confirm"',
-  '"/api/v1/gateway/rollback"',
-  '"/api/v1/gateway/restore-last-good"',
-  '"/api/v1/gateway/counters"',
-  '"/api/v1/gateway/connections"',
   '"/api/v1/history"',
   '"/api/v1/history/stats"',
   '"/api/v1/history/daily"',
   '"/api/v1/history/purge"',
   '"/api/v1/history/retention"',
-  '"/api/v1/devices"',
-  '"/api/v1/devices/{id}"',
-  '"/api/v1/devices/{id}/undo"',
-  '"/api/v1/devices/{id}/policy/arm"',
 ]) {
   if (!apiSource.includes(route)) errors.push(`API route missing ${route}`);
 }
+for (const removed of [
+  "/api/v1/devices",
+  "Device collection is disabled",
+  "Passive device inventory",
+  "/api/v1/gateway",
+  "gateway-helper",
+  "Opt-in stateful firewall",
+  "Gateway",
+]) {
+  if (source.includes(removed)) errors.push(`console source still contains removed feature: ${removed}`);
+  if (bundle.includes(removed)) errors.push(`console bundle still contains removed feature: ${removed}`);
+}
+if (apiSource.includes("/api/v1/devices")) errors.push("removed devices API route is still present");
+if (apiSource.includes("/api/v1/gateway")) errors.push("removed gateway API route is still present");
 if (!apiSource.includes("demo_only_mutation")) errors.push("API is missing the demo-only management guard");
 if (!apiSource.includes("production management operations are disabled")) {
   errors.push("API does not expose a demo-only safety message");

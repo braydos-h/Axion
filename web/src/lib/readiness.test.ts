@@ -66,7 +66,6 @@ const baseReadiness = (overrides: Partial<Readiness> = {}): Readiness => ({
     interface: 'eth0',
     backend: 'auto',
     capture_source: 'eth0',
-    gateway: false,
     include_outgoing: true,
     promiscuous: true,
     directions: ['client_to_server', 'server_to_client'],
@@ -113,7 +112,6 @@ describe('readiness helpers', () => {
         interface: 'eth0',
         backend: 'auto',
         capture_source: 'eth0',
-        gateway: true,
         include_outgoing: true,
         promiscuous: false,
         directions: ['client_to_server', 'server_to_client'],
@@ -155,7 +153,7 @@ describe('readiness helpers', () => {
     });
     expect(missing?.tone).toBe('warn');
     expect(missing?.recovery.join(' ')).toContain('Generate ordinary traffic on the selected path');
-    expect(missing?.recovery.join(' ')).toContain('IPv4 forwarding');
+    expect(missing?.recovery.join(' ')).toContain('between other hosts');
 
     const error = visibilityResultView({
       traversed: false,

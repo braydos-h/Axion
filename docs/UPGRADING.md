@@ -156,10 +156,9 @@ copy and runtime state.
 ## Upgrading to Axion 2.4
 
 Axion 2.4 keeps existing configurations, CLI/API clients and Quick Monitor
-behavior compatible while adding opt-in managed gateway zones/firewall/NAT,
-SQLite traffic history, passive device inventory and multi-queue NFQUEUE.
-All new features default off; `firewall.queue_count` defaults to `1`, and
-`firewall.parser_fail_open` inherits `firewall.fail_open` when unset.
+behavior compatible while adding SQLite traffic history and multi-queue
+NFQUEUE. All new features default off; `firewall.queue_count` defaults to `1`,
+and `firewall.parser_fail_open` inherits `firewall.fail_open` when unset.
 
 ```bash
 curl -fsSL -o install.sh \
@@ -167,13 +166,11 @@ curl -fsSL -o install.sh \
 sudo bash ./install.sh
 ```
 
-The default `axion.service` remains passive with `CAP_NET_RAW` only. To use
-the managed gateway, install the optional `packaging/axion-gateway-helper.service`
-unit and configure `[gateway]`, `[history]` and/or `[devices]` as documented in
-`docs/GATEWAY.md`, `docs/HISTORY.md` and `docs/DEVICES.md`. v2.4.0 releases
-publish signed `manifest.json`/`manifest.json.sig` assets and both Linux
-archives; verify them with `packaging/release-key.pub` before installing. See
-`docs/RELEASING.md` for the signed-release workflow.
+The default `axion.service` remains passive with `CAP_NET_RAW` only. Configure
+`[history]` as documented in `docs/HISTORY.md` to opt into traffic persistence.
+v2.4.0 releases publish signed `manifest.json`/`manifest.json.sig` assets and
+both Linux archives; verify them with `packaging/release-key.pub` before
+installing. See `docs/RELEASING.md` for the signed-release workflow.
 
 ## Upgrading to Axion 2.3
 
@@ -384,7 +381,7 @@ unit, failed service) choose repair.
 | `--offline` | Never network; use `--binary`/`--archive`/sibling prebuilt artifact |
 | `--binary FILE` | Explicit local binary; ELF/arch/`--version`/SHA-256 checked, hash logged |
 | `--archive FILE`, `--manifest FILE`, `--release-key FILE` | Local signed archive verification with key override |
-| `--version [VERSION]` | No arg: print installer info, no install. With arg: pin target release (default 2.4.0; `AXION_VERSION` env also works) |
+| `--version [VERSION]` | No arg: print installer info, no install. With arg: pin target release (default 2.4.3; `AXION_VERSION` env also works) |
 | `--yes`, `--non-interactive`, `--dry-run` | Noninteractive consent (Quick Monitor defaults), no prompts, plan only |
 | `--destdir DIR`, `--prefix DIR` | Unprivileged staging root and custom install prefix |
 | `--config FILE`, `--force-config` | Supplied config; replace existing config (with backup) |
@@ -655,17 +652,16 @@ remain compatible: new configuration fields have defaults and the legacy
 6. If inline enforcement is used, re-verify nftables queue rules and perform a
    staged allow/drop check before relying on it in production.
 
-## Upgrading to the gateway/history/devices additions
+## Upgrading to the history additions
 
 All new features default off and existing TOML/API/CLI/Quick Monitor behavior
 is preserved; no mandatory migration is required. `firewall.queue_count`
 defaults to `1` and `firewall.parser_fail_open` unset inherits `firewall.fail_open`
-(preserving previous malformed-packet behavior). To adopt opt-in features:
-add `[gateway]`/`[history]`/`[devices]` sections (see
-`config/axion.example.toml`), provision `packaging/axion-gateway-helper.service`
-and the `axion` group, then use Gateway Preview -> Apply -> Confirm with an
-out-of-band rescue path. History is disabled until enabled; device edits mount
-in `devices.json`; no existing state files are rewritten. If using the new
-mandatory signed release workflow, provisioning `AXION_RELEASE_SIGNING_KEY`
-(matching both trust anchors) is a maintainer step before the next tag; see
-[RELEASING.md](RELEASING.md).
+(preserving previous malformed-packet behavior). To adopt traffic history:
+add a `[history]` section (see `config/axion.example.toml`). History is disabled
+until enabled; no existing state files are rewritten. The managed gateway
+section and helper service have been removed; remove any `[gateway]` section
+and `axion-gateway-helper.service` installation from older deployments before
+upgrading. If using the new mandatory signed release workflow, provisioning
+`AXION_RELEASE_SIGNING_KEY` (matching both trust anchors) is a maintainer step
+before the next tag; see [RELEASING.md](RELEASING.md).

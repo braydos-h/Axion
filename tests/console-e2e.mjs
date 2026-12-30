@@ -14,7 +14,6 @@
  *   AXION_E2E_BROWSER   optional path to a Chromium/Chrome executable
  */
 import { createRequire } from 'node:module';
-import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -191,7 +190,7 @@ async function phaseSetup(browser) {
   await assertContrast(page, ['h2', '.notice.warn'], 'setup step 4 dark');
   await page.getByRole('button', { name: /Apply and start/ }).click();
   await waitText(page, 'Setup applied', 15_000);
-  await waitText(page, 'Axion 2.4.0');
+  await waitText(page, 'Axion 2.4.3');
   await waitText(page, 'API only');
   const appliedToken = await page.locator('input[aria-label="Applied management token"]').inputValue();
   ok(appliedToken === token, 'setup result shows the applied management token only in the copy field');
@@ -200,8 +199,8 @@ async function phaseSetup(browser) {
 
   await page.getByRole('button', { name: /Open dashboard/ }).first().click();
   await waitText(page, 'Overview');
-  await waitText(page, 'Axion v2.4.0');
-  await visible(page.getByText('Visibility check').first(), 'overview exposes the visibility check');
+  await waitText(page, 'Axion v2.4.3');
+  await visible(page.getByText('Am I seeing traffic?').first(), 'overview exposes the traffic summary');
   await navLink(page, 'Flows').click();
   await waitText(page, 'No flows yet');
   await waitText(page, 'Flows appear here as packets are processed.');
@@ -266,6 +265,45 @@ async function phaseSetup(browser) {
   await page.getByRole('group', { name: 'PCAP Lab detail sections' }).getByRole('button', { name: 'Collapse all' }).click();
   await fingerprints.getByText('JA3S', { exact: true }).waitFor({ state: 'hidden' });
   await visible(page.getByText('Parse errors', { exact: true }), 'collapsing protocol details preserves capture integrity counters');
+  await page.getByRole('tab', { name: 'Packet Explorer' }).click();
+  const explorer = page.getByRole('region', { name: 'Offline Packet Explorer' });
+  await visible(explorer, 'packet explorer opens for a real offline analysis');
+  ok((await explorer.innerText()).includes('simulated'), 'packet explorer labels offline decisions as simulated');
+  const firstPacket = explorer.getByRole('button', { name: 'Select packet 1' });
+  await firstPacket.click();
+  ok(await firstPacket.getAttribute('aria-pressed') === 'true', 'packet selection exposes the active packet');
+  const next = explorer.getByRole('button', { name: 'Next', exact: true });
+  if (await next.isEnabled()) {
+    await next.click();
+    ok(await explorer.getByRole('button', { name: 'Select packet 2' }).getAttribute('aria-pressed') === 'true', 'packet playback advances to the next observation');
+  }
+  await visible(explorer.getByText('TCP stream reassembly at this packet'), 'packet reassembly counters are shown');
+  await visible(explorer.getByText('Observed flow timeline'), 'packet timeline is visible');
+  await explorer.getByText('TCP', { exact: true }).click();
+  const sourceField = explorer.getByRole('button', { name: /^Source port:/ });
+  await sourceField.click();
+  ok(await sourceField.getAttribute('aria-pressed') === 'true', 'decoded header field can be selected');
+  await explorer.getByText('Redacted byte map', { exact: true }).click();
+  const byte = explorer.getByRole('button', { name: 'Byte offset 34, redacted' });
+  ok(await byte.getAttribute('aria-pressed') === 'true', 'field selection highlights the corresponding redacted byte');
+  await byte.focus();
+  await page.keyboard.press('ArrowRight');
+  ok(await explorer.getByRole('button', { name: 'Byte offset 35, redacted' }).getAttribute('aria-pressed') === 'true', 'masked byte map supports keyboard navigation');
+  ok((await explorer.getByLabel('Redacted packet byte offsets').innerText()).includes('••'), 'packet byte values remain redacted');
+  await explorer.getByText('Redacted byte map', { exact: true }).click();
+  const present = explorer.getByRole('button', { name: /Presentation/ });
+  await present.click();
+  ok(await present.getAttribute('aria-pressed') === 'true', 'presentation mode can be enabled');
+  await present.click();
+  if (process.env.AXION_E2E_SCREENSHOTS === '1') {
+    for (const [width, height] of [[1920, 1080], [1366, 768]]) {
+      await page.setViewportSize({ width, height });
+      await explorer.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(repoRoot, 'docs', 'assets', `packet-explorer-${width}x${height}.png`) });
+      await noHorizontalOverflow(page, `packet explorer ${width}x${height}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+  }
 
   await assertNoPageErrors(pageErrors, 'setup primary context');
   await context.close();
@@ -300,11 +338,13 @@ async function phaseInspect(browser) {
 
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
   await waitText(page, 'Overview');
-  await waitText(page, 'Visibility check');
-  await waitText(page, 'Axion v2.4.0');
+  await waitText(page, 'Axion v2.4.3');
   await waitText(page, 'Am I seeing traffic?');
   await waitText(page, 'What was detected?');
-  await waitText(page, 'What would happen if I enabled blocking?');
+  await visible(page.locator('.status-banner').first(), 'top status banner shows live sensor metrics');
+  ok((await page.getByText('Visibility check').count()) === 0, 'visibility check panel is hidden on overview');
+  ok((await page.getByText('What would happen if I enabled blocking?').count()) === 0, 'blocking impact card is hidden on overview');
+  ok((await page.getByText('Pi-hole DNS integration').count()) === 0, 'pi-hole panel is hidden on overview');
 
   // Contrast in dark mode on the real console shell, including muted/footer/badge text.
   await assertContrast(page, ['h2', '.nav-item.active', '.btn.primary', '.sidebar-footer', '.badge'], 'console dark');
@@ -412,59 +452,15 @@ async function phaseInspect(browser) {
   await waitText(page, 'Matches active policy');
   ok(true, 'Reset restores the active policy after preview');
 
-  // Import a real Axion two-VPS lab summary into Detection Quality.
-  const reportsDir = path.join(repoRoot, 'lab', 'reports');
-  const summaryCandidates = fs.existsSync(reportsDir)
-    ? fs.readdirSync(reportsDir).sort().reverse().map((name) => path.join(reportsDir, name, 'summary.json')).filter((file) => fs.existsSync(file))
-    : [];
-  ok(summaryCandidates.length > 0, 'lab summary fixture is available for Detection Quality import');
+  // Detections page focuses on observed methods and their categories.
   await navLink(page, 'Detections').click();
-  await waitText(page, 'Detection quality');
-  await page.locator('#quality-file-input').setInputFiles(summaryCandidates[0]);
-  await waitText(page, 'Lab data');
-  await waitText(page, 'Axion two-VPS lab summary');
-  await visible(page.getByText('expected finding').first(), 'lab family breakdown renders expected-finding notes');
-
-  const compatibilityInput = page.getByLabel('Sanitized report JSON');
-  const uploadReport = (content) => compatibilityInput.setInputFiles({
-    name: 'compatibility.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(content)),
-  });
-  const sanitized = {
-    schema_version: 1, report_type: 'axion-parser-compatibility', sanitized: true,
-    generated_at: '2026-01-01T00:00:00Z', engines: { tshark: '4.4.0' },
-    corpus: [{
-      id: 'benign-tls', source_repository: 'local', commit: 'working-tree',
-      path: 'tests/fixtures/benign_tls.pcap', sha256: 'a'.repeat(64),
-      license: 'GPL-3.0-only', limitations: ['Handshake metadata only'],
-    }],
-    fields: [{ protocol: 'tls', field: 'ja3', counts: { match: 3, unsupported_field: 1 } }],
-    regressions: [{
-      fixture: 'benign-tls', protocol: 'tls', field: 'ja3', engine: 'tshark',
-      previous: 'match', current: 'unsupported_field', minimum_matches: 4, observed_matches: 3,
-    }],
-    baseline: { label: 'Reviewed TLS fixture baseline', reviewed_at: '2026-01-01T00:00:00Z' },
-  };
-  await uploadReport({ ...sanitized, sanitized: false, rows: [{ flow: '192.0.2.5' }] });
-  await waitText(page, 'Select a sanitized Axion parser compatibility report');
-  await uploadReport(sanitized);
-  await page.getByRole('table', { name: 'Field comparison results' }).waitFor({ state: 'visible' });
-  await waitText(page, 'tshark 4.4.0');
-  await waitText(page, 'Reviewed TLS fixture baseline');
-  await page.getByRole('group', { name: 'Detection page sections' }).getByRole('button', { name: 'Expand all' }).click();
-  await waitText(page, 'Handshake metadata only');
-  await page.getByRole('table', { name: 'Reviewed baseline regressions' }).waitFor({ state: 'visible' });
-  await uploadReport({ ...sanitized, generated_at: '2026-01-02T00:00:00Z', regressions: [] });
-  const importedRuns = page.getByLabel('Imported run history');
-  await importedRuns.waitFor({ state: 'visible' });
-  await waitText(page, 'No regressions reported against the reviewed baseline.');
-  await importedRuns.selectOption({ index: 1 });
-  await page.getByRole('table', { name: 'Reviewed baseline regressions' }).waitFor({ state: 'visible' });
-  ok(await importedRuns.locator('option').count() === 2, 'review the regression history of imported reports');
-  await visible(page.getByText('Axion two-VPS lab summary', { exact: false }).first(), 'parser compatibility and detection quality summaries remain independently visible');
-  await page.getByRole('button', { name: 'Clear compatibility report' }).click();
-  await page.getByRole('table', { name: 'Field comparison results' }).waitFor({ state: 'hidden' });
-  ok(!(await page.evaluate(() => localStorage.getItem('axion.display.v1')?.includes('benign-tls'))), 'the imported report is absent from persistent display preferences');
-
+  await page.getByRole('main').getByRole('heading', { name: 'Detections', exact: true }).waitFor({ state: 'visible' });
+  const detectionRow = page.locator('[role="link"][aria-label^="Open detection"]').first();
+  await detectionRow.waitFor({ state: 'visible' });
+  const detectionText = (await detectionRow.innerText()).toLowerCase();
+  ok(detectionText.includes('socks5') && detectionText.includes('proxy'), 'detection row shows each method with its category');
+  ok((await page.getByText('Detection quality').count()) === 0, 'Detection quality panel is hidden from Detections');
+  ok((await page.getByText('Local false-positive feedback').count()) === 0, 'Local feedback panel is hidden from Detections');
   await navLink(page, 'PCAP Lab').click();
   await waitText(page, 'Recent analyses');
   const pcapControls = page.getByRole('group', { name: 'PCAP Lab detail sections' });
@@ -476,7 +472,7 @@ async function phaseInspect(browser) {
 
   // Keyboard shortcuts: palette + reference shortcut.
   await navLink(page, 'Overview').click();
-  await waitText(page, 'Visibility check');
+  await waitText(page, 'Am I seeing traffic?');
   await page.keyboard.press('Control+k');
   const palette = page.getByRole('dialog', { name: 'Command palette' });
   await palette.waitFor({ state: 'visible' });
@@ -490,7 +486,7 @@ async function phaseInspect(browser) {
 
   // Theme toggle and light-mode contrast.
   await navLink(page, 'Overview').click();
-  await waitText(page, 'Visibility check');
+  await waitText(page, 'Am I seeing traffic?');
   await page.getByRole('button', { name: 'Toggle color theme' }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
   await page.waitForTimeout(300);
@@ -501,7 +497,7 @@ async function phaseInspect(browser) {
 
   // Narrow mobile viewport: navigation, data pages and drawer fit without horizontal scroll.
   await page.setViewportSize({ width: 390, height: 844 });
-  await waitText(page, 'Visibility check');
+  await waitText(page, 'Am I seeing traffic?');
   await noHorizontalOverflow(page, 'mobile overview');
   const menu = page.getByRole('button', { name: 'Open navigation' });
   await visible(menu, 'mobile header exposes the navigation button');

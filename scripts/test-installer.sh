@@ -95,22 +95,28 @@ copy_standalone "$STANDALONE"
 check "--help exits 0 in an empty directory" bash -c "cd '$STANDALONE' && bash ./install.sh --help >/dev/null"
 HELP_OUT="$WORK/help.txt"
 bash "$STANDALONE/install.sh" --help > "$HELP_OUT" 2>&1
-for flag in --offline --binary --archive --bundle --manifest --release-key --version --profile --destdir --prefix --config --force-config --build --no-build --no-systemd --no-enable --start --no-start --update --repair --rollback --status --diagnostics --uninstall --purge --yes --non-interactive --dry-run --interface; do
+for flag in --offline --binary --archive --bundle --manifest --release-key --version --profile --destdir --prefix --config --force-config --build --no-build --no-systemd --no-enable --start --no-start --update --repair --rollback --status --diagnostics --uninstall --purge --yes --non-interactive --dry-run --interface --opentunnel --opentunnel-name; do
   assert_contains "$HELP_OUT" "$flag" "--help documents $flag"
 done
+assert_fails "--opentunnel-name without --opentunnel is rejected" bash "$STANDALONE/install.sh" --dry-run --opentunnel-name api
+assert_fails "--opentunnel cannot be staged with --destdir" bash "$STANDALONE/install.sh" --offline --binary /bin/true --opentunnel --destdir "$WORK/ot-stage"
 VER_OUT="$WORK/version.txt"
 bash "$STANDALONE/install.sh" --version > "$VER_OUT" 2>&1
 assert_contains "$VER_OUT" "Axion installer" "--version prints installer version info"
-assert_contains "$VER_OUT" "2.4.0" "--version prints version"
+assert_contains "$VER_OUT" "2.4.3" "--version prints version"
 check "--version does not install anything" bash -c "[[ ! -e '$WORK/standalone/usr' ]]"
 
-FAKE1="$WORK/fake-axion-2.4.0"
-make_fake_binary "$FAKE1" "2.4.0"
+FAKE1="$WORK/fake-axion-2.4.3"
+make_fake_binary "$FAKE1" "2.4.3"
 DRY_ROOT="$WORK/dry-root"
 DRY_LOG="$WORK/dry.log"
 AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --dry-run --offline --binary "$FAKE1" --destdir "$DRY_ROOT" --interface lo --yes > "$DRY_LOG" 2>&1
 assert_contains "$DRY_LOG" "dry-run" "dry-run reports it made no changes"
 if [[ -e "$DRY_ROOT" ]]; then fail "dry-run created destdir"; else pass "dry-run made no filesystem changes"; fi
+OT_DRY_LOG="$WORK/opentunnel-dry.log"
+AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --dry-run --offline --binary "$FAKE1" --destdir "$DRY_ROOT" --interface lo --opentunnel --yes > "$OT_DRY_LOG" 2>&1
+assert_contains "$OT_DRY_LOG" "OpenTunnel" "--opentunnel dry-run plans remote HTTPS access"
+if [[ -e "$DRY_ROOT" ]]; then fail "--opentunnel dry-run created destdir"; else pass "--opentunnel dry-run made no filesystem changes"; fi
 
 echo "# 3. offline --binary staging (Quick Monitor defaults)"
 ROOT1="$WORK/root1"
@@ -174,7 +180,7 @@ if grep -qF -- "$TOKEN1" "$DIAG_LOG"; then fail "diagnostics must not print toke
 
 echo "# 4b. setuid/setgid/sticky/write bits stripped from installed binary"
 SUID_BIN="$WORK/fake-axion-suid"
-make_fake_binary "$SUID_BIN" "2.4.0"
+make_fake_binary "$SUID_BIN" "2.4.3"
 chmod 4777 "$SUID_BIN"
 SUID_ROOT="$WORK/suid-root"
 AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --offline --binary "$SUID_BIN" --destdir "$SUID_ROOT" --interface lo --profile monitor --yes > "$WORK/suid-install.log" 2>&1
@@ -201,7 +207,7 @@ AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --offline --binary "
 if [[ "$("$ROOT1/usr/local/bin/axion" --version 2>/dev/null)" == "axion 2.3.1" ]]; then pass "upgrade installed local v2.3.1"; else fail "upgrade did not install v2.3.1"; fi
 ROLLBACK_LOG="$WORK/rollback.log"
 AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --rollback --destdir "$ROOT1" > "$ROLLBACK_LOG" 2>&1
-if [[ "$("$ROOT1/usr/local/bin/axion" --version 2>/dev/null)" == "axion 2.4.0" ]]; then pass "rollback restored previous v2.4.0 binary"; else fail "rollback did not restore v2.4.0"; fi
+if [[ "$("$ROOT1/usr/local/bin/axion" --version 2>/dev/null)" == "axion 2.4.3" ]]; then pass "rollback restored previous v2.4.3 binary"; else fail "rollback did not restore v2.4.3"; fi
 if [[ -f "$ROOT1/usr/local/lib/axion/install.sh" && -f "$ROOT1/etc/systemd/system/axion-updater.path" && -f "$ROOT1/var/lib/axion-updater/state/helper.json" ]]; then pass "rollback preserved updater helper files"; else fail "rollback lost updater helper files"; fi
 if [[ "$(awk -F'"' '/^[[:space:]]*token[[:space:]]*=/{print $2; exit}' "$CFG1")" == "$TOKEN1" ]]; then pass "rollback preserved config"; else fail "rollback changed config"; fi
 
@@ -214,7 +220,7 @@ ARCHDIR="$WORK/archive-src"
 mkdir -p "$ARCHDIR"
 cp "$FAKE1" "$ARCHDIR/axion"
 chmod +x "$ARCHDIR/axion"
-ARCHIVE_NAME="axion-v2.4.0-linux-x86_64.tar.gz"
+ARCHIVE_NAME="axion-v2.4.3-linux-x86_64.tar.gz"
 ARCHIVE="$WORK/$ARCHIVE_NAME"
 tar -C "$ARCHDIR" -czf "$ARCHIVE" axion
 # For manifest/verification tests we need a host-architecture archive; on
@@ -223,7 +229,7 @@ tar -C "$ARCHDIR" -czf "$ARCHIVE" axion
 HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in
   aarch64|arm64)
-    ARCHIVE_NAME="axion-v2.4.0-linux-aarch64.tar.gz"
+    ARCHIVE_NAME="axion-v2.4.3-linux-aarch64.tar.gz"
     rm -f "$ARCHIVE"
     ARCHIVE="$WORK/$ARCHIVE_NAME"
     tar -C "$ARCHDIR" -czf "$ARCHIVE" axion
@@ -232,7 +238,7 @@ esac
 if [[ "$HOST_ARCH" == "x86_64" || "$HOST_ARCH" == "amd64" || "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]]; then
   MANIFEST="$WORK/manifest.json"
   AXION_RELEASE_SIGNING_KEY="$KEYS/release-key.pem" bash "$MANIFEST_TOOL" create \
-    --version 2.4.0 --arch "$([[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64)" \
+    --version 2.4.3 --arch "$([[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64)" \
     --file "$ARCHIVE" --output "$MANIFEST" --git-commit 0123456789abcdef >/dev/null
   check "manifest verifies with test public key" bash "$MANIFEST_TOOL" verify --manifest "$MANIFEST" --public-key "$KEYS/release-key.pub" --archive "$ARCHIVE"
   assert_fails "manifest rejected with wrong public key" bash "$MANIFEST_TOOL" verify --manifest "$MANIFEST" --public-key "$OTHER_KEYS/release-key.pub" --archive "$ARCHIVE"
@@ -248,7 +254,7 @@ if [[ "$HOST_ARCH" == "x86_64" || "$HOST_ARCH" == "amd64" || "$HOST_ARCH" == "aa
   MOCKS="$WORK/mock-tools"
   copy_standalone "$CHECKOUT"
   mkdir -p "$CHECKOUT/src" "$DIST" "$MOCKS" "$WORK/portable"
-  printf '[package]\nname = "axion"\nversion = "2.4.0"\n' > "$CHECKOUT/Cargo.toml"
+  printf '[package]\nname = "axion"\nversion = "2.4.3"\n' > "$CHECKOUT/Cargo.toml"
   touch "$CHECKOUT/src/main.rs" "$CHECKOUT/Cargo.lock"
   cp "$ARCHIVE" "$MANIFEST" "$MANIFEST.sig" "$DIST/"
   (cd "$DIST" && sha256sum "$ARCHIVE_NAME" > SHA256SUMS)
@@ -260,7 +266,7 @@ set -eu
 while (( $# )); do
   case "$1" in
     -o) output="$2"; shift ;;
-    https://github.com/braydos-h/Axion/releases/download/v2.4.0/*) asset="${1##*/}" ;;
+    https://github.com/braydos-h/Axion/releases/download/v2.4.3/*) asset="${1##*/}" ;;
   esac
   shift
 done
@@ -318,7 +324,7 @@ EOF
   fi
   if [[ -e "$BAD_SIG_ROOT/etc/axion/axion.toml" || -e "$BAD_SIG_ROOT/usr/local/bin/axion" ]]; then fail "bad signature left system changes"; else pass "bad signature made no system changes"; fi
 
-  TAMPERED="$WORK/tampered/axion-v2.4.0-linux-$( [[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64).tar.gz"
+  TAMPERED="$WORK/tampered/axion-v2.4.3-linux-$( [[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64).tar.gz"
   mkdir -p "$WORK/tampered"
   cp "$ARCHIVE" "$TAMPERED"
   printf 'x' >> "$TAMPERED"
@@ -336,12 +342,12 @@ EOF
   EVIL_SRC="$WORK/evil-src"
   mkdir -p "$EVIL_SRC"
   cp "$FAKE1" "$EVIL_SRC/axion"
-  EVIL_ARCHIVE="$WORK/axion-v2.4.0-linux-$( [[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64).tar.gz"
+  EVIL_ARCHIVE="$WORK/axion-v2.4.3-linux-$( [[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64).tar.gz"
   mkdir -p "$WORK/evil-tar"
   cp "$FAKE1" "$WORK/evil-tar/axion"
   if tar -C "$WORK/evil-tar" --transform='s|^|../|' -czf "$EVIL_ARCHIVE" axion 2>/dev/null; then
     EVIL_MANIFEST="$WORK/evil-manifest.json"
-    AXION_RELEASE_SIGNING_KEY="$KEYS/release-key.pem" bash "$MANIFEST_TOOL" create --version 2.4.0 \
+    AXION_RELEASE_SIGNING_KEY="$KEYS/release-key.pem" bash "$MANIFEST_TOOL" create --version 2.4.3 \
       --arch "$([[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64)" \
       --file "$EVIL_ARCHIVE" --output "$EVIL_MANIFEST" --git-commit 0123456789abcdef >/dev/null
     EVIL_ROOT="$WORK/evil-root"
@@ -390,9 +396,15 @@ assert_contains "$ENF_ROOT/etc/systemd/system/axion.service" 'ExecStart=/usr/loc
 echo "# 8. uninstall keeps config by default; --purge removes it"
 UN_ROOT="$WORK/uninstall-root"
 AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --offline --binary "$FAKE1" --destdir "$UN_ROOT" --interface lo --yes > "$WORK/un-install.log" 2>&1
+mkdir -p "$UN_ROOT/var/lib/axion-opentunnel"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$UN_ROOT/usr/local/lib/axion/opentunnel"
+chmod +x "$UN_ROOT/usr/local/lib/axion/opentunnel"
+printf '[Unit]\n' > "$UN_ROOT/etc/systemd/system/axion-opentunnel.service"
 bash "$STANDALONE/install.sh" --uninstall --destdir "$UN_ROOT" --yes > "$WORK/un.log" 2>&1
 if [[ -e "$UN_ROOT/usr/local/bin/axion" || -e "$UN_ROOT/etc/systemd/system/axion.service" ]]; then fail "uninstall left binary/unit"; else pass "uninstall removed binary and unit"; fi
 if [[ -e "$UN_ROOT/etc/systemd/system/axion-updater.path" || -e "$UN_ROOT/etc/systemd/system/axion-updater.service" || -e "$UN_ROOT/usr/local/lib/axion/install.sh" || -e "$UN_ROOT/var/lib/axion-updater" ]]; then fail "uninstall left updater helper support"; else pass "uninstall removed updater helper support"; fi
+if [[ -e "$UN_ROOT/etc/systemd/system/axion-opentunnel.service" || -e "$UN_ROOT/usr/local/lib/axion/opentunnel" ]]; then fail "uninstall left OpenTunnel service or binary"; else pass "uninstall removed OpenTunnel service and binary"; fi
+check "uninstall keeps OpenTunnel identity state until purge" test -d "$UN_ROOT/var/lib/axion-opentunnel"
 assert_file "$UN_ROOT/etc/axion/axion.toml" "uninstall keeps config by default"
 assert_file "$UN_ROOT/var/lib/axion/install-state.env" "uninstall keeps state by default"
 if bash "$STANDALONE/install.sh" --uninstall --purge --non-interactive --destdir "$UN_ROOT" >/dev/null 2>&1; then
@@ -401,7 +413,7 @@ else
   pass "--purge refuses noninteractive run without --yes"
 fi
 bash "$STANDALONE/install.sh" --uninstall --purge --yes --destdir "$UN_ROOT" > "$WORK/un-purge.log" 2>&1
-if [[ -e "$UN_ROOT/etc/axion" || -e "$UN_ROOT/var/lib/axion" ]]; then fail "purge left config/state"; else pass "purge removed config and state"; fi
+if [[ -e "$UN_ROOT/etc/axion" || -e "$UN_ROOT/var/lib/axion" || -e "$UN_ROOT/var/lib/axion-opentunnel" ]]; then fail "purge left config/state"; else pass "purge removed config and state"; fi
 
 echo
 echo "installer tests: ${PASS} passed, ${FAIL} failed"

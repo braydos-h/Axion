@@ -1,21 +1,16 @@
 <script lang="ts">
   import Disclosure from '../lib/Disclosure.svelte';
-  import CompatibilityReport from '../lib/CompatibilityReport.svelte';
   import DisclosureControls from '../lib/DisclosureControls.svelte';
   import TableColumns from '../lib/TableColumns.svelte';
   import { display } from '../lib/display.svelte';
   import { onMount } from 'svelte';
   import {
     ArrowUpRight,
-    Check,
     Download,
     Filter,
     Flag,
     RefreshCw,
     Search,
-    Trash2,
-    TriangleAlert,
-    Upload,
   } from '@lucide/svelte';
   import { apiFetch, session } from '../lib/session.svelte';
   import { status } from '../lib/status.svelte';
@@ -40,22 +35,11 @@
     titleCase,
   } from '../lib/format';
   import { decisionQuestion, decisionSourceLabel } from '../lib/findings';
-  import {
-    formatQualityCount,
-    formatQualityRatio,
-    parseQualitySummary,
-    type QualitySummary,
-  } from '../lib/quality';
+  import { detectionMethodCategories } from '../lib/detectionMethods';
   import {
     addFeedback,
-    feedbackCounts,
-    feedbackStatusLabel,
-    feedbackStatusTone,
     loadFeedback,
-    removeFeedback,
-    updateFeedbackStatus,
     type FalsePositiveFeedback,
-    type FeedbackStatus,
   } from '../lib/feedback';
 
   function msToLocalInput(ms: string | undefined): string {
@@ -100,11 +84,6 @@
   let detailNonce = $state(0);
   let catalog = $state<Catalog | null>(null);
   let feedbackItems = $state<FalsePositiveFeedback[]>([]);
-
-  let qualitySummary = $state<QualitySummary | null>(null);
-  let qualityErrors = $state<string[]>([]);
-  let qualityFile = $state<string | null>(null);
-  let qualityReading = $state(false);
 
   function paramsFrom(query: Record<string, string>): URLSearchParams {
     const params = new URLSearchParams();
@@ -236,40 +215,6 @@
     }
   }
 
-  async function importQualityFile(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    qualityReading = true;
-    qualityErrors = [];
-    try {
-      const text = await file.text();
-      const parsed = parseQualitySummary(text);
-      if (parsed.errors.length > 0 || !parsed.summary) {
-        qualityErrors = parsed.errors.length > 0 ? parsed.errors : ['Summary could not be parsed.'];
-        qualitySummary = null;
-        qualityFile = file.name;
-      } else {
-        qualitySummary = parsed.summary;
-        qualityErrors = [];
-        qualityFile = file.name;
-      }
-    } catch (err) {
-      qualitySummary = null;
-      qualityFile = file.name;
-      qualityErrors = [err instanceof Error ? err.message : 'Could not read the selected file'];
-    } finally {
-      qualityReading = false;
-      input.value = '';
-    }
-  }
-
-  function clearQuality() {
-    qualitySummary = null;
-    qualityErrors = [];
-    qualityFile = null;
-  }
-
   function eventKey(id: number): string {
     return `event:${id}`;
   }
@@ -294,32 +239,6 @@
     }
   }
 
-  function reviewFeedback(id: string, nextStatus: FeedbackStatus) {
-    feedbackItems = updateFeedbackStatus(id, nextStatus);
-    toasts.ok(nextStatus === 'confirmed_false_positive' ? 'Marked reviewed: false positive (local only)' : 'Feedback dismissed (local only)');
-  }
-
-  function deleteFeedbackItem(id: string) {
-    feedbackItems = removeFeedback(id);
-  }
-
-  function exportFeedback(countsOnly = false) {
-    const data = countsOnly
-      ? feedbackCounts(feedbackItems)
-      : { exported_at_ms: Date.now(), local_only: true, items: feedbackItems };
-    const blob = new Blob([JSON.stringify(data, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `axion-local-feedback${countsOnly ? '-counts' : ''}-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
-  }
-
   function stop(event: Event) {
     event.stopPropagation();
   }
@@ -339,7 +258,6 @@
   const ruleFacet = $derived(
     Object.keys(response?.facets.rule ?? {}).sort(),
   );
-  const pendingFeedback = $derived(feedbackItems.filter((item) => item.status === 'pending_review').length);
 
   function page(delta: number) {
     const query = { ...router.route.query };
@@ -375,261 +293,6 @@
 {#if error}
   <div class="notice danger" style="margin-bottom: 14px"><span class="grow">{error}</span><button class="btn small" onclick={() => void load()}>Retry</button></div>
 {/if}
-
-<section class="panel" style="margin-bottom: 16px" aria-labelledby="detection-quality-title">
-  <div class="panel-head wrap-head">
-    <div>
-      <h3 id="detection-quality-title">Detection quality</h3>
-      <div class="sub">Import a sanitized evaluation summary JSON (baseline vs candidate, confusion matrices, misses, false alarms). Read locally in your browser — never uploaded.</div>
-    </div>
-    <div class="row wrap">
-      <label class="small muted" for="quality-file-input">Summary JSON</label>
-      <input
-        id="quality-file-input"
-        class="input small quality-file"
-        type="file"
-        accept="application/json,.json"
-        onchange={importQualityFile}
-        aria-label="Import sanitized evaluation summary JSON file"
-      />
-      {#if qualitySummary || qualityErrors.length > 0 || qualityFile}
-        <button class="btn small ghost" type="button" onclick={clearQuality}>Clear</button>
-      {/if}
-    </div>
-  </div>
-  <div class="panel-body stack">
-    <p class="hint">
-      The file is read with the browser File API and never sent to the server. Only import sanitized aggregate summaries — never raw captures, credentials or unredacted payloads.
-      {#if qualityFile} <span class="mono">Selected: {qualityFile}</span>{/if}
-    </p>
-    {#if qualityReading}
-      <div class="row muted"><span class="spinner"></span> Reading summary…</div>
-    {/if}
-    {#if qualityErrors.length > 0}
-      <div class="notice danger" role="alert">
-        <TriangleAlert size={15} />
-        <div><strong>Could not import summary:</strong> {qualityErrors.join(' · ')}</div>
-      </div>
-    {/if}
-    {#if qualitySummary}
-      <div class="row wrap between">
-        <div class="row wrap">
-          <span class="badge {qualitySummary.sourceBadge}">Data source: {qualitySummary.sourceLabel}</span>
-          {#if !qualitySummary.sourceRecognized}<span class="badge warn">unlabeled / unrecognised source</span>{/if}
-          {#if qualitySummary.sourceRaw}
-            <span class="small muted">raw label: <span class="mono">{qualitySummary.sourceRaw}</span></span>
-          {/if}
-        </div>
-        <span class="small muted">Imported locally · baseline vs candidate</span>
-      </div>
-      {#if qualitySummary.warnings.length > 0}
-        <div class="stack tight">
-          {#each qualitySummary.warnings as warning}
-            <div class="notice warn small"><TriangleAlert size={14} /><span>{warning}</span></div>
-          {/each}
-        </div>
-      {/if}
-
-      <div class="table-wrap quality-table-wrap">
-        <table class="data">
-          <thead>
-            <tr><th>Metric</th><th class="right">Baseline</th><th class="right">Candidate</th></tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>TP / FP / TN / FN</td>
-              <td class="num mono">
-                {formatQualityCount(qualitySummary.baseline.counts.tp)} / {formatQualityCount(qualitySummary.baseline.counts.fp)} / {formatQualityCount(qualitySummary.baseline.counts.tn)} / {formatQualityCount(qualitySummary.baseline.counts.fn)}
-              </td>
-              <td class="num mono">
-                {formatQualityCount(qualitySummary.candidate.counts.tp)} / {formatQualityCount(qualitySummary.candidate.counts.fp)} / {formatQualityCount(qualitySummary.candidate.counts.tn)} / {formatQualityCount(qualitySummary.candidate.counts.fn)}
-              </td>
-            </tr>
-            <tr>
-              <td>Precision</td>
-              <td class="num mono">{formatQualityRatio(qualitySummary.baseline.precision)}{#if qualitySummary.baseline.precisionComputed}<span class="muted small"> (computed)</span>{/if}</td>
-              <td class="num mono">{formatQualityRatio(qualitySummary.candidate.precision)}{#if qualitySummary.candidate.precisionComputed}<span class="muted small"> (computed)</span>{/if}</td>
-            </tr>
-            <tr>
-              <td>Recall</td>
-              <td class="num mono">{formatQualityRatio(qualitySummary.baseline.recall)}{#if qualitySummary.baseline.recallComputed}<span class="muted small"> (computed)</span>{/if}</td>
-              <td class="num mono">{formatQualityRatio(qualitySummary.candidate.recall)}{#if qualitySummary.candidate.recallComputed}<span class="muted small"> (computed)</span>{/if}</td>
-            </tr>
-            <tr>
-              <td>F1</td>
-              <td class="num mono">{formatQualityRatio(qualitySummary.baseline.f1)}{#if qualitySummary.baseline.f1Computed}<span class="muted small"> (computed)</span>{/if}</td>
-              <td class="num mono">{formatQualityRatio(qualitySummary.candidate.f1)}{#if qualitySummary.candidate.f1Computed}<span class="muted small"> (computed)</span>{/if}</td>
-            </tr>
-            <tr>
-              <td>Sessions / flows</td>
-              <td class="num mono">
-                {qualitySummary.baseline.sessions !== null ? `${formatQualityCount(qualitySummary.baseline.sessions)} sessions` : ''}
-                {qualitySummary.baseline.flows !== null ? `${formatQualityCount(qualitySummary.baseline.flows)} flows` : ''}
-                {#if qualitySummary.baseline.sessions === null && qualitySummary.baseline.flows === null}—{/if}
-              </td>
-              <td class="num mono">
-                {qualitySummary.candidate.sessions !== null ? `${formatQualityCount(qualitySummary.candidate.sessions)} sessions` : ''}
-                {qualitySummary.candidate.flows !== null ? `${formatQualityCount(qualitySummary.candidate.flows)} flows` : ''}
-                {#if qualitySummary.candidate.sessions === null && qualitySummary.candidate.flows === null}—{/if}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      {#if qualitySummary.baselineFamilies.length > 0 || qualitySummary.candidateFamilies.length > 0}
-        <div class="grid two">
-          <div class="card">
-            <div class="kpi-label">Baseline confusion matrices by family</div>
-            {#if qualitySummary.baselineFamilies.length === 0}
-              <p class="small muted mt-8">No baseline family breakdown present.</p>
-            {:else}
-              <div class="table-wrap mt-8">
-                <table class="data compact">
-                  <thead><tr><th>Family</th><th class="right">TP</th><th class="right">FP</th><th class="right">TN</th><th class="right">FN</th><th class="right">P</th><th class="right">R</th></tr></thead>
-                  <tbody>
-                    {#each qualitySummary.baselineFamilies as row (row.family)}
-                      <tr>
-                        <td class="mono small">{row.family}</td>
-                        <td class="num">{formatQualityCount(row.counts.tp)}</td>
-                        <td class="num">{formatQualityCount(row.counts.fp)}</td>
-                        <td class="num">{formatQualityCount(row.counts.tn)}</td>
-                        <td class="num">{formatQualityCount(row.counts.fn)}</td>
-                        <td class="num">{formatQualityRatio(row.precision)}</td>
-                        <td class="num">{formatQualityRatio(row.recall)}</td>
-                      </tr>
-                      {#if row.note}
-                        <tr><td colspan="7" class="small muted">{row.note}</td></tr>
-                      {/if}
-                    {/each}
-                  </tbody>
-                </table>
-              </div>
-            {/if}
-          </div>
-          <div class="card">
-            <div class="kpi-label">Candidate confusion matrices by family</div>
-            {#if qualitySummary.candidateFamilies.length === 0}
-              <p class="small muted mt-8">No candidate family breakdown present.</p>
-            {:else}
-              <div class="table-wrap mt-8">
-                <table class="data compact">
-                  <thead><tr><th>Family</th><th class="right">TP</th><th class="right">FP</th><th class="right">TN</th><th class="right">FN</th><th class="right">P</th><th class="right">R</th></tr></thead>
-                  <tbody>
-                    {#each qualitySummary.candidateFamilies as row (row.family)}
-                      <tr>
-                        <td class="mono small">{row.family}</td>
-                        <td class="num">{formatQualityCount(row.counts.tp)}</td>
-                        <td class="num">{formatQualityCount(row.counts.fp)}</td>
-                        <td class="num">{formatQualityCount(row.counts.tn)}</td>
-                        <td class="num">{formatQualityCount(row.counts.fn)}</td>
-                        <td class="num">{formatQualityRatio(row.precision)}</td>
-                        <td class="num">{formatQualityRatio(row.recall)}</td>
-                      </tr>
-                      {#if row.note}
-                        <tr><td colspan="7" class="small muted">{row.note}</td></tr>
-                      {/if}
-                    {/each}
-                  </tbody>
-                </table>
-              </div>
-            {/if}
-          </div>
-        </div>
-      {/if}
-
-      <div class="grid two">
-        <div class="card">
-          <div class="kpi-label">Misses ({qualitySummary.misses.length})</div>
-          {#if qualitySummary.misses.length === 0}
-            <p class="small muted mt-8">No misses reported in this summary.</p>
-          {:else}
-            <ul class="stack tight small mt-8 quality-list">
-              {#each qualitySummary.misses.slice(0, 25) as item, index (`miss-${index}`)}
-                <li><span class="strong">{item.label}</span>{#if item.detail}<div class="muted">{item.detail}</div>{/if}</li>
-              {/each}
-            </ul>
-            {#if qualitySummary.misses.length > 25}
-              <div class="small muted mt-8">Showing first 25 of {qualitySummary.misses.length}.</div>
-            {/if}
-          {/if}
-        </div>
-        <div class="card">
-          <div class="kpi-label">False alarms ({qualitySummary.falseAlarms.length})</div>
-          {#if qualitySummary.falseAlarms.length === 0}
-            <p class="small muted mt-8">No false alarms reported in this summary.</p>
-          {:else}
-            <ul class="stack tight small mt-8 quality-list">
-              {#each qualitySummary.falseAlarms.slice(0, 25) as item, index (`fa-${index}`)}
-                <li><span class="strong">{item.label}</span>{#if item.detail}<div class="muted">{item.detail}</div>{/if}</li>
-              {/each}
-            </ul>
-            {#if qualitySummary.falseAlarms.length > 25}
-              <div class="small muted mt-8">Showing first 25 of {qualitySummary.falseAlarms.length}.</div>
-            {/if}
-          {/if}
-        </div>
-      </div>
-      <p class="hint">
-        Ratios show “insufficient data” when denominators are empty. Demo, synthetic and small lab summaries are regression evidence — not Internet-wide accuracy. Use local false-positive feedback below to nominate cases for review.
-      </p>
-    {/if}
-    <CompatibilityReport />
-  </div>
-</section>
-
-<section class="panel" style="margin-bottom: 16px" aria-labelledby="local-feedback-title">
-  <div class="panel-head wrap-head">
-    <div>
-      <h3 id="local-feedback-title">Local false-positive feedback</h3>
-      <div class="sub">Stored only in this browser's localStorage — never uploaded or sent to the server. Feedback is not ground truth unless you review and confirm it.</div>
-    </div>
-    <div class="row wrap">
-      <span class="badge {pendingFeedback > 0 ? 'warn' : 'plain'}">{pendingFeedback} pending review · {feedbackItems.length} total</span>
-      <button class="btn small" type="button" onclick={() => exportFeedback()} disabled={feedbackItems.length === 0}><Download size={12} /> Export JSON</button>
-      <button class="btn small" type="button" onclick={() => exportFeedback(true)}><Download size={12} /> Export feedback counts</button>
-    </div>
-  </div>
-  <div class="panel-body">
-    <Disclosure scope="detections" section="feedback" title="Review feedback items">
-      <div class="stack">
-        {#if feedbackItems.length === 0}
-          <p class="small muted">
-            No local feedback yet. Use “Flag FP” on an event row, in the detection detail, or “Flag false positive (local)” in a flow Decision Trace. Entries start as <span class="badge warn">pending review</span> and stay local.
-          </p>
-        {:else}
-          {#each feedbackItems as item (item.id)}
-            <div class="feedback-row">
-              <div class="grow">
-                <div class="row wrap">
-                  <span class="badge {feedbackStatusTone(item.status)}">{feedbackStatusLabel(item.status)}</span>
-                  <span class="pill">{item.kind}</span>
-                  {#each item.protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}
-                </div>
-                <div class="small mt-4">{item.summary}</div>
-                <div class="small muted">
-                  flow #{item.flowId}{#if item.eventId !== null} · event #{item.eventId}{/if} · flagged {formatDateTime(item.createdAt)}{#if item.reviewedAt} · reviewed {formatDateTime(item.reviewedAt)}{/if}
-                </div>
-              </div>
-              <div class="row wrap">
-                {#if item.status === 'pending_review'}
-                  <button class="btn small" type="button" onclick={() => reviewFeedback(item.id, 'confirmed_false_positive')}>
-                    <Check size={12} /> Confirm false positive
-                  </button>
-                  <button class="btn small ghost" type="button" onclick={() => reviewFeedback(item.id, 'dismissed')}>Dismiss</button>
-                {/if}
-                <button class="btn small ghost" type="button" onclick={() => deleteFeedbackItem(item.id)} aria-label={`Remove local feedback for flow ${item.flowId}`} title="Remove local feedback">
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            </div>
-          {/each}
-        {/if}
-        <p class="hint">Review here before exporting or acting on feedback. Confirming an item only marks the local note; it never changes server policy or training data.</p>
-      </div>
-    </Disclosure>
-  </div>
-</section>
 
 <section class="panel">
   <form class="toolbar" onsubmit={(event) => { event.preventDefault(); apply(); }}>
@@ -678,7 +341,7 @@
   <div class="table-wrap">
     <table class="data">
       <thead>
-        <tr>{#if display.column('detections', 'time')}<th>Time</th>{/if}<th>Flow</th><th>Findings</th>{#if display.column('detections', 'dns')}<th>DNS correlation</th>{/if}{#if display.column('detections', 'evidence')}<th>Evidence</th>{/if}<th>Confidence</th><th>Action</th>{#if display.column('detections', 'rule')}<th>Rule</th>{/if}{#if display.column('detections', 'feedback')}<th>Local feedback</th>{/if}</tr>
+        <tr>{#if display.column('detections', 'time')}<th>Time</th>{/if}<th>Flow</th><th>Method / category</th>{#if display.column('detections', 'dns')}<th>DNS correlation</th>{/if}{#if display.column('detections', 'evidence')}<th>Evidence</th>{/if}<th>Confidence</th><th>Action</th>{#if display.column('detections', 'rule')}<th>Rule</th>{/if}{#if display.column('detections', 'feedback')}<th>Local feedback</th>{/if}</tr>
       </thead>
       <tbody>
         {#if loading && !response}
@@ -692,6 +355,7 @@
           </td></tr>
         {:else}
           {#each items as event (event.id)}
+            {@const methods = detectionMethodCategories(event, registry)}
             <tr
               class="clickable {selectedId === event.id ? 'selected' : ''}"
               tabindex="0"
@@ -706,10 +370,27 @@
                 <div class="muted small">flow #{event.flow_id} · {event.transport}</div>
               </td>
               <td>
-                {#each event.protocols.slice(0, 3) as protocol}<span class="pill">{protocol}</span>{/each}
-                {#each event.categories.slice(0, 2) as category}<span class="pill heuristic">{category}</span>{/each}
+                {#if methods.length > 0}
+                  <div class="method-list">
+                    {#each methods as method (`${method.protocol}-${method.category}`)}
+                      <div class="method-item">
+                        <span class="pill">{method.protocol}</span>
+                        {#if method.category}
+                          <span class="badge plain" title={`Category for ${method.protocol}`}>{titleCase(method.category)}</span>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+                {:else}
+                  <span class="muted small">—</span>
+                {/if}
+                {#if !methods.some((method) => method.category) && event.categories.length > 0}
+                  <div class="row wrap mt-4">
+                    {#each event.categories.slice(0, 2) as category}<span class="pill heuristic">{titleCase(category)}</span>{/each}
+                  </div>
+                {/if}
                 {#if (event.findings ?? []).length > 0}
-                  <div class="muted small">{event.findings?.length} structured finding{event.findings?.length === 1 ? '' : 's'}</div>
+                  <div class="muted small mt-4">{event.findings?.length} structured finding{event.findings?.length === 1 ? '' : 's'}</div>
                 {/if}
               </td>
               {#if display.column('detections', 'dns')}<td style="max-width: 170px">
@@ -776,9 +457,13 @@
           <dt>Action</dt><dd><span class="pill {selected.action}">{selected.action}</span></dd>
           <dt>Matched rule / source</dt><dd class="mono">{eventRuleText(selected)}</dd>
           {#if selected.matched_protocol}
+            {@const matchedMethod = detectionMethodCategories(selected, registry).find((method) => method.protocol === selected.matched_protocol)}
             <dt>Matched finding</dt>
             <dd>
               <span class="pill">{selected.matched_protocol}</span>
+              {#if matchedMethod?.category}
+                <span class="badge plain">{titleCase(matchedMethod.category)}</span>
+              {/if}
               {#if selected.matched_confidence !== null && selected.matched_confidence !== undefined}
                 <span class="mono small">{percent(selected.matched_confidence, 1)} ({Number(selected.matched_confidence).toFixed(2)})</span>
               {/if}
@@ -791,8 +476,19 @@
           <dt>Flow confidence (aggregate)</dt><dd class="mono">{percent(selected.confidence, 1)}</dd>
           <dt>Flow proxy heuristic</dt><dd class="mono">{selected.proxy_score.toFixed(2)} <span class="muted small">(ranking aid only)</span></dd>
           <dt>Flow</dt><dd class="mono">{selected.src}:{selected.src_port} → {selected.dst}:{selected.dst_port}</dd>
-          <dt>Protocols</dt><dd>{#each selected.protocols as p}<span class="pill">{p}</span>{:else}<span class="muted">none</span>{/each}</dd>
-          <dt>Categories</dt><dd>{#each selected.categories as c}<span class="pill heuristic">{c}</span>{:else}<span class="muted">none</span>{/each}</dd>
+          <dt>Methods &amp; categories</dt>
+          <dd>
+            <div class="row wrap">
+              {#each detectionMethodCategories(selected, registry) as method (`${method.protocol}-${method.category}`)}
+                <span class="method-item">
+                  <span class="pill">{method.protocol}</span>
+                  {#if method.category}<span class="badge plain">{titleCase(method.category)}</span>{/if}
+                </span>
+              {:else}
+                <span class="muted">none</span>
+              {/each}
+            </div>
+          </dd>
           {#if selected.sni}<dt>SNI</dt><dd class="mono">{selected.sni}</dd>{/if}
           {#if selected.dns_names.length}<dt>DNS</dt><dd class="mono">{selected.dns_names.join(', ')}</dd>{/if}
         </dl>
@@ -868,47 +564,19 @@
 {/if}
 
 <style>
-  .wrap-head {
-    flex-wrap: wrap;
-  }
-  .quality-file {
-    max-width: 260px;
-  }
-  .quality-table-wrap {
-    border: 1px solid var(--line);
-    border-radius: 8px;
-  }
-  table.data.compact th,
-  table.data.compact td {
-    padding: 6px 8px;
-    font-size: 11.5px;
-  }
-  .quality-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .quality-list li {
-    padding: 6px 0;
-    border-bottom: 1px solid var(--line);
-    overflow-wrap: anywhere;
-  }
-  .quality-list li:last-child {
-    border-bottom: 0;
-  }
-  .feedback-row {
+  .method-list {
     display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .method-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     flex-wrap: wrap;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 9px;
-    background: var(--bg-2);
+  }
+  .method-item .pill {
+    margin: 0;
   }
   .mt-4 { margin-top: 4px; }
-  @media (max-width: 720px) {
-    .quality-file { max-width: 100%; width: 100%; }
-  }
 </style>

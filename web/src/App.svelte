@@ -1,9 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import {
+    Activity,
+    Clock,
     Command,
+    Cpu,
     Lock,
     LogOut,
+    MemoryStick,
     Menu,
     Moon,
     Pause,
@@ -17,7 +21,8 @@
   import { router } from './lib/router.svelte';
   import { session, theme } from './lib/session.svelte';
   import { status } from './lib/status.svelte';
-  import { timeAgo } from './lib/format';
+  import { formatBytes, formatDuration, formatNumber, formatTime, timeAgo } from './lib/format';
+  import { configuredEffectiveLabel } from './lib/readiness';
   import { displayModes, type DisplayMode } from './lib/display';
   import { display } from './lib/display.svelte';
   import Login from './lib/Login.svelte';
@@ -26,6 +31,7 @@
   import Overview from './routes/Overview.svelte';
   import Flows from './routes/Flows.svelte';
   import Detections from './routes/Detections.svelte';
+  import Visibility from './routes/Visibility.svelte';
   import Policies from './routes/Policies.svelte';
   import Capture from './routes/Capture.svelte';
   import Integrations from './routes/Integrations.svelte';
@@ -37,17 +43,14 @@
   import DemoLab from './routes/DemoLab.svelte';
   import Reference from './routes/Reference.svelte';
   import Setup from './routes/Setup.svelte';
-  import Gateway from './routes/Gateway.svelte';
   import History from './routes/History.svelte';
-  import Devices from './routes/Devices.svelte';
 
   const routes: Record<string, any> = {
     overview: Overview,
     flows: Flows,
     detections: Detections,
-    devices: Devices,
+    visibility: Visibility,
     history: History,
-    gateway: Gateway,
     policies: Policies,
     capture: Capture,
     integrations: Integrations,
@@ -156,6 +159,48 @@
     if (status.connected) return `Live · ${timeAgo(status.lastUpdate)}`;
     if (status.lastUpdate) return `Polling · ${timeAgo(status.lastUpdate)}`;
     return 'Reconnecting…';
+  });
+
+  const telemetry = $derived(statusData?.metrics ?? null);
+  const trafficState = $derived.by(() => {
+    if (session.demoOnly) return { label: 'Demo', cls: 'demo' };
+    if (!statusData) return { label: 'Connecting', cls: '' };
+    if (statusData.capture?.last_error) return { label: 'Capture error', cls: 'danger' };
+    if (statusData.enforcement_active) return { label: 'Enforcing', cls: 'danger' };
+    if ((statusData.mode_effective ?? statusData.mode) === 'enforce') {
+      return (statusData.dry_run_effective ?? statusData.dry_run)
+        ? { label: 'Inline dry run', cls: 'info' }
+        : { label: 'Enforce ready', cls: 'warn' };
+    }
+    if ((telemetry?.packets_total ?? 0) === 0) return { label: 'Waiting for traffic', cls: 'warn' };
+    const loss =
+      (telemetry?.capture_drops ?? 0) +
+      (telemetry?.queue_drops ?? 0) +
+      (telemetry?.enforcement_errors ?? 0) +
+      (telemetry?.budget_exhaustions ?? 0) +
+      (telemetry?.parser_truncations ?? 0) +
+      (telemetry?.reassembly_truncations ?? 0);
+    if (loss > 0) return { label: 'Degraded', cls: 'warn' };
+    return { label: 'Monitoring', cls: 'ok' };
+  });
+  const modeComparison = $derived(
+    statusData
+      ? configuredEffectiveLabel(
+          statusData.mode_configured ?? statusData.mode,
+          statusData.mode_effective ?? statusData.mode,
+          statusData.dry_run_configured ?? statusData.dry_run ?? false,
+          statusData.dry_run_effective ?? statusData.dry_run ?? false,
+        )
+      : '—',
+  );
+  const trafficTitle = $derived.by(() => {
+    if (status.paused) return 'Live updates paused';
+    if (!statusData) return 'Waiting for sensor status';
+    const source = statusData.capture?.source || statusData.capture_source || statusData.backend;
+    if (telemetry?.last_packet_ms) {
+      return `Last packet ${formatTime(telemetry.last_packet_ms)} on ${source || 'unknown source'}.`;
+    }
+    return 'No packet has reached the engine yet.';
   });
 
   async function signOut() {
@@ -294,6 +339,24 @@
           {/if}
         </div>
       </header>
+
+      {#if statusData}
+        <div class="status-banner" aria-label="Sensor status">
+          <div class="banner-traffic" title={trafficTitle}>
+            <span class="kpi-label"><Activity size={13} /> Am I seeing traffic?</span>
+            <span class="badge {trafficState.cls}">{trafficState.label}</span>
+            <strong class="mono banner-packets">{formatNumber(telemetry?.packets_total ?? 0)} packets</strong>
+          </div>
+          <div class="banner-metrics">
+            <span class="status-line"><Cpu size={13} /> CPU {Number(telemetry?.cpu_percent ?? 0).toFixed(1)}%</span>
+            <span class="status-line"><MemoryStick size={13} /> RSS {formatBytes(telemetry?.memory_bytes)}</span>
+            <span class="status-line"><Clock size={13} /> Uptime {formatDuration(statusData.uptime_seconds)}</span>
+            <span class="status-line"><Wifi size={13} /> {statusData.capture_workers} workers · {statusData.capture_source || '—'}</span>
+            <span class="status-line">Mode {modeComparison}</span>
+            <span class="status-line">thresholds {statusData.auto_block_confidence.toFixed(2)} auto-block / {statusData.monitor_confidence.toFixed(2)} monitor</span>
+          </div>
+        </div>
+      {/if}
 
       <main class="page" class:compact-display={display.mode === 'compact'} id="main-content">
         {#if session.readOnly && !session.demoOnly}

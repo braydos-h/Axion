@@ -69,8 +69,7 @@ passive device inventory, multi-queue NFQUEUE and mandatory signed releases.
   x86_64 hosts, installer/release-workflow tests, console browser E2E and a
   reproducible live inline NFQUEUE benchmark matrix with zero queue drops or
   enforcement errors and all correctness checks passing. See
-  [docs/GATEWAY.md](docs/GATEWAY.md), [docs/HISTORY.md](docs/HISTORY.md),
-  [docs/DEVICES.md](docs/DEVICES.md), [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
+  [docs/HISTORY.md](docs/HISTORY.md) and [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
   and `lab/reports/gateway-verification.md`.
 
 ## Install and verify

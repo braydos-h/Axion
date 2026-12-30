@@ -8,13 +8,15 @@
 # The default Quick Monitor setup is private on 127.0.0.1:8787, blocking off.
 #
 # This script never installs OS packages, never installs nftables/NFQUEUE
-# rules, never exposes the dashboard publicly and never prints management
-# tokens. See docs/DEPLOYMENT.md, docs/RELEASING.md and docs/UPGRADING.md.
+# rules, keeps the dashboard loopback-only by default, and never prints
+# management tokens. Pass --opentunnel to explicitly expose the authenticated
+# dashboard through an OpenTunnel HTTPS URL (opt-in only). See
+# docs/DEPLOYMENT.md, docs/RELEASING.md and docs/UPGRADING.md.
 set -euo pipefail
 umask 077
 
-INSTALLER_VERSION="2.4.0"
-DEFAULT_RELEASE_VERSION="2.4.0"
+INSTALLER_VERSION="2.4.3"
+DEFAULT_RELEASE_VERSION="2.4.3"
 DEFAULT_PREFIX="/usr/local"
 REPO_URL="https://github.com/braydos-h/Axion"
 RELEASES_BASE="${REPO_URL}/releases/download"
@@ -49,6 +51,11 @@ PROFILE_EXPLICIT=0
 INTERFACE_OPT=""
 ACTION=""
 PURGE=0
+OPENTUNNEL_ENABLE=0
+OPENTUNNEL_NAME=""
+OPENTUNNEL_URL=""
+OPENTUNNEL_VERSION="${OPENTUNNEL_VERSION:-}"
+OPENTUNNEL_PROFILE="axion"
 TARGET_VERSION="${AXION_VERSION:-${BUNDLE_VERSION:-$DEFAULT_RELEASE_VERSION}}"
 TARGET_VERSION="${TARGET_VERSION#v}"
 VERSION_PINNED=0
@@ -124,6 +131,7 @@ INSTALLED_UPDATER_STATE_DIR=""
 UPDATER_PATH_UNIT=""
 UPDATER_SERVICE_UNIT=""
 INSTALLED_UPDATER_THIS_RUN=0
+OPENTUNNEL_INSTALLED_CLI_THIS_RUN=0
 
 # Install / verification state
 DO_START=0
@@ -157,6 +165,7 @@ CARD_READY=""
 CARD_LAST_PACKET=""
 CARD_SCOPE=""
 CARD_CONSOLE_URL=""
+CARD_REMOTE_URL=""
 CARD_NEXT_ACTION=""
 CARD_TEST=""
 CARD_BLOCKING=""
@@ -332,9 +341,22 @@ capture.backend="auto", promiscuous=true, include_outgoing=true and a private
 loopback API on 127.0.0.1:8787 with a generated management token, installs a
 minimal-capability systemd unit (CAP_NET_RAW only for monitor) and starts the
 service after consent. Blocking is OFF: this script never installs nftables or
-NFQUEUE rules and never opens the dashboard publicly. The token is written only
-to /etc/axion/axion.toml (0640 root:axion) and a root-only operator copy at
-/etc/axion/axion.token (0600); it is never printed or placed in URLs.
+NFQUEUE rules and never opens the dashboard publicly unless --opentunnel is
+explicitly passed. The token is written only to /etc/axion/axion.toml (0640
+root:axion) and a root-only operator copy at /etc/axion/axion.token (0600); it
+is never printed or placed in URLs.
+
+Optional remote dashboard access (--opentunnel): installs the OpenTunnel CLI
+(https://github.com/anomalyco/opentunnel) verified against its published
+SHA256SUMS, runs it as the unprivileged axion user under
+axion-opentunnel.service, adds the HTTPS tunnel hostname to
+api.allowed_hosts and enables api.cookie_secure, then prints the https URL.
+The dashboard still requires the management token. OpenTunnel route names are
+random secrets by default; anyone with the URL can reach the login page, so
+treat the URL as private and use --opentunnel-name only for a deliberately
+readable (guessable) name. Requires systemd on the target host and a config
+with api.token; not available with --destdir staging or --offline downloads
+when no OpenTunnel binary is already installed/present locally.
 
 Options:
   --profile monitor|api-only
@@ -343,6 +365,18 @@ Options:
                        setup_wizard=true and capture.backend="none" so setup
                        can finish in the browser on 127.0.0.1:8787.
   --interface IFACE    Capture interface (validate against the host).
+  --opentunnel         Enable remote HTTPS dashboard access through OpenTunnel
+                       (https://github.com/anomalyco/opentunnel). Installs the
+                       OpenTunnel CLI under /usr/local/lib/axion, provisions a
+                       route to the loopback dashboard as the axion user,
+                       updates api.allowed_hosts/api.cookie_secure, and runs
+                       axion-opentunnel.service. Requires a live systemd host
+                       and api.token; default remains loopback-only.
+  --opentunnel-name NAME
+                       Optional OpenTunnel route label (lowercase DNS label or
+                       @ for the bare tunnel hostname). Passwords/guessing
+                       resistance are weaker than the default random 16-char
+                       route name. Requires --opentunnel.
   --bundle FILE        Create one portable installer, without installing.
                        Uses local signed releases or builds this checkout for
                        the current CPU with Rust 1.95+ and a C linker.
@@ -361,8 +395,8 @@ Options:
   --release-key FILE   Ed25519 public key PEM overriding the embedded key.
   --version [VERSION]  With no argument, print installer version information and
                        exit without installing. With VERSION (for example
-                       2.4.0), pin the target release version instead of the
-                       default v2.4.0 (same as AXION_VERSION=VERSION).
+                       2.4.3), pin the target release version instead of the
+                       default v2.4.3 (same as AXION_VERSION=VERSION).
   --destdir DIR        Stage files under DIR instead of /; skips root checks
                        (when DIR is used as staging), service user creation,
                        systemctl and runtime verification.
@@ -403,10 +437,14 @@ Options:
   -h, --help           Show this help and exit.
 
 Environment:
-  AXION_VERSION        Pin target release version (default: 2.4.0).
+  AXION_VERSION        Pin target release version (default: 2.4.3).
   DESTDIR              Same as --destdir.
   PREFIX               Same as --prefix.
   NO_COLOR             Disable ANSI colors.
+  OPENTUNNEL_VERSION   Pin the OpenTunnel CLI release downloaded with --opentunnel
+                       (default: latest GitHub release).
+  OPENTUNNEL_BIN       Optional local OpenTunnel CLI binary to use instead of
+                       downloading (checked and installed under /usr/local/lib/axion).
 
 Repeat runs detect existing or partial installs, show status and offer
 update/repair/rollback/diagnostics/uninstall interactively; with --yes or a
@@ -426,7 +464,7 @@ Offline candidate test:
   sudo bash ./install.sh --offline --binary ./axion
 
 Offline release archive with signed manifest:
-  sudo bash ./install.sh --offline --archive ./axion-v2.4.0-linux-x86_64.tar.gz \
+  sudo bash ./install.sh --offline --archive ./axion-v2.4.3-linux-x86_64.tar.gz \
     --manifest ./manifest.json --release-key ./release-key.pub
 AXION_USAGE_EOF
 }
@@ -446,7 +484,7 @@ parse_args() {
   local args=() arg
   for arg in "$@"; do
     case "$arg" in
-      --prefix=*|--binary=*|--archive=*|--manifest=*|--release-key=*|--interface=*|--profile=*|--destdir=*|--config=*|--bundle=*)
+      --prefix=*|--binary=*|--archive=*|--manifest=*|--release-key=*|--interface=*|--profile=*|--destdir=*|--config=*|--bundle=*|--opentunnel-name=*)
         args+=("${arg%%=*}" "${arg#*=}")
         ;;
       --version=*)
@@ -504,6 +542,10 @@ parse_args() {
           *) die "unknown --profile value: $2 (expected monitor or api-only)" ;;
         esac
         shift 2 ;;
+      --opentunnel) OPENTUNNEL_ENABLE=1; shift ;;
+      --opentunnel-name)
+        [[ $# -ge 2 && -n "$2" ]] || die "--opentunnel-name requires a route label"
+        OPENTUNNEL_NAME="$2"; shift 2 ;;
       --version)
         if [[ $# -ge 2 && -z "$2" ]]; then
           die "--version requires a version value or no argument for version info"
@@ -541,6 +583,20 @@ parse_args() {
   if [[ "$PURGE" == 1 && "$ACTION" != "uninstall" ]]; then
     die "--purge requires --uninstall"
   fi
+  if [[ -n "$OPENTUNNEL_NAME" && "$OPENTUNNEL_ENABLE" != 1 ]]; then
+    die "--opentunnel-name requires --opentunnel"
+  fi
+  if [[ -n "$OPENTUNNEL_NAME" && "$OPENTUNNEL_NAME" != "@" && ! "$OPENTUNNEL_NAME" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+    die "invalid --opentunnel-name: $OPENTUNNEL_NAME (use @ or a lowercase DNS label)"
+  fi
+  if [[ "$OPENTUNNEL_ENABLE" == 1 ]]; then
+    if [[ "$USE_SYSTEMD" != 1 ]]; then
+      die "--opentunnel requires the systemd unit; do not combine it with --no-systemd"
+    fi
+    if [[ -n "$DESTDIR" && "$DRY_RUN" != 1 ]]; then
+      die "--opentunnel must run on the target host; it cannot be staged with --destdir"
+    fi
+  fi
   if [[ -n "$BINARY_FILE" && -n "$ARCHIVE_FILE" ]]; then
     die "--binary and --archive cannot be combined"
   fi
@@ -553,7 +609,7 @@ parse_args() {
   if [[ "$ACTION" == bundle && -n "$BINARY_FILE$ARCHIVE_FILE$MANIFEST_FILE$CONFIG_SRC$DESTDIR" ]]; then
     die "--bundle uses signed archives beside install.sh or in dist/, or builds this source checkout. Run it separately from install options."
   fi
-  if [[ "$ACTION" == bundle && ( -n "$PROFILE$INTERFACE_OPT" || "$START_MODE" != auto || "$USE_SYSTEMD" != 1 || "$ENABLE_SERVICE" != 1 || "$FORCE_CONFIG" != 0 || "$PREFIX" != "$DEFAULT_PREFIX" ) ]]; then
+  if [[ "$ACTION" == bundle && ( -n "$PROFILE$INTERFACE_OPT$OPENTUNNEL_NAME" || "$OPENTUNNEL_ENABLE" == 1 || "$START_MODE" != auto || "$USE_SYSTEMD" != 1 || "$ENABLE_SERVICE" != 1 || "$FORCE_CONFIG" != 0 || "$PREFIX" != "$DEFAULT_PREFIX" ) ]]; then
     die "Pass setup choices such as --profile or --no-start when running the portable installer. --bundle packages Axion only."
   fi
   valid_version "$TARGET_VERSION" || die "invalid target version: $TARGET_VERSION (expected X.Y.Z)"
@@ -597,6 +653,13 @@ finalize_paths() {
   # swap snapshots that root later restores and executes.
   BACKUP_ROOT="${DESTDIR}/var/lib/axion-install-backups"
   LATEST_GOOD_FILE="${BACKUP_ROOT}/latest-known-good"
+  # OpenTunnel remote dashboard state and service (opt-in via --opentunnel).
+  OPENTUNNEL_BIN_PATH="${DESTDIR}${PREFIX}/lib/axion/opentunnel"
+  INSTALLED_OPENTUNNEL_BIN="${PREFIX}/lib/axion/opentunnel"
+  OPENTUNNEL_STATE_ROOT="${DESTDIR}/var/lib/axion-opentunnel"
+  INSTALLED_OPENTUNNEL_STATE_ROOT="/var/lib/axion-opentunnel"
+  OPENTUNNEL_UNIT_FILE="${SYSTEMD_DIR}/axion-opentunnel.service"
+  INSTALLED_OPENTUNNEL_UNIT="/etc/systemd/system/axion-opentunnel.service"
 
   if [[ "$YES" == 0 && "$NONINTERACTIVE" == 0 && -t 0 && -t 1 ]]; then
     INTERACTIVE=1
@@ -702,6 +765,16 @@ read_installed_token() {
     tok="$(toml_get "$CONFIG_FILE" api token)"
   fi
   printf '%s' "$tok"
+}
+
+read_installed_opentunnel_url() {
+  local url=""
+  if [[ -r "$INSTALL_STATE" ]]; then
+    url="$(awk -F= '$1 == "OPENTUNNEL_URL" {sub(/^[^=]*=/, ""); print; exit}' "$INSTALL_STATE" 2>/dev/null || true)"
+  fi
+  if [[ "$url" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
+    printf '%s' "$url"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -1272,7 +1345,7 @@ AXION_UPDATER_SERVICE_EOF
 
 emit_embedded_man() {
   cat <<'AXION_EMBEDDED_MAN_EOF'
-.TH AXION 1 "2026-12-30" "Axion 2.4.0" "User Commands"
+.TH AXION 1 "2026-12-30" "Axion 2.4.3" "User Commands"
 .SH NAME
 axion \- Rust-native deep packet inspection and network enforcement
 .SH SYNOPSIS
@@ -2439,7 +2512,11 @@ print_plan_summary() {
       echo "  Browser setup leaves capture off until you finish the wizard."
     fi
     echo
-    echo "  Dashboard   $url (private to this host)"
+    if [[ "$OPENTUNNEL_ENABLE" == 1 ]]; then
+      echo "  Dashboard   $url (loopback bind; exposed via OpenTunnel HTTPS, token required)"
+    else
+      echo "  Dashboard   $url (private to this host)"
+    fi
     echo "  Disk space  $footprint"
     if [[ "$USE_SYSTEMD" == 1 ]] && systemd_live; then
       local start="start now" boot="enable at boot"
@@ -2475,7 +2552,16 @@ print_plan_summary() {
   fi
   echo "  mode:        $PLAN_MODE (configured); dry_run=$PLAN_DRY_RUN; setup_wizard=$PLAN_SETUP_WIZARD"
   echo "  blocking:    $(blocking_description "$PLAN_MODE" "$PLAN_PROFILE")"
-  echo "  dashboard:   $url (loopback only; never exposed publicly)"
+  if [[ "$OPENTUNNEL_ENABLE" == 1 ]]; then
+    echo "  dashboard:   $url (loopback bind; remote HTTPS via OpenTunnel, token required)"
+    if [[ -n "$OPENTUNNEL_NAME" ]]; then
+      echo "  remote:      OpenTunnel route '$OPENTUNNEL_NAME' (explicit/readable name; use default random name if unsure)"
+    else
+      echo "  remote:      OpenTunnel random-secret route over HTTPS (URL printed after setup; treat it as private)"
+    fi
+  else
+    echo "  dashboard:   $url (loopback only; never exposed publicly)"
+  fi
   echo "  access:      $token_hint"
   if [[ -n "$DESTDIR" ]]; then
     echo "  staging:     $DESTDIR (no service will be started)"
@@ -2578,6 +2664,27 @@ advanced_menu() {
     PLAN_API_BIND="$reply"
     break
   done
+
+  if [[ "$OPENTUNNEL_ENABLE" == 0 ]]; then
+    if confirm_default_no "  Enable remote HTTPS dashboard via OpenTunnel? [y/N]: "; then
+      OPENTUNNEL_ENABLE=1
+    fi
+  fi
+  if [[ "$OPENTUNNEL_ENABLE" == 1 ]]; then
+    while true; do
+      prompt_read reply "OpenTunnel route name (blank for random secret, @ for bare host): " || reply=""
+      reply="${reply:-$OPENTUNNEL_NAME}"
+      if [[ -z "$reply" ]]; then
+        OPENTUNNEL_NAME=""
+        break
+      fi
+      if [[ "$reply" == "@" || "$reply" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+        OPENTUNNEL_NAME="$reply"
+        break
+      fi
+      echo "  Use a lowercase DNS label (a-z, 0-9, -) or @, or leave blank for a random secret name."
+    done
+  fi
 }
 
 validate_plan_config() {
@@ -3139,8 +3246,16 @@ sync_token_copy() {
 }
 
 write_install_state() {
-  local now
+  local now prev_url="" saved_url=""
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [[ -z "${OPENTUNNEL_URL:-}" && -r "$INSTALL_STATE" ]]; then
+    prev_url="$(awk -F= '$1 == "OPENTUNNEL_URL" {sub(/^[^=]*=/, ""); print; exit}' "$INSTALL_STATE" 2>/dev/null || true)"
+  fi
+  if [[ -n "${OPENTUNNEL_URL:-}" ]]; then
+    saved_url="$OPENTUNNEL_URL"
+  elif [[ "$prev_url" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
+    saved_url="$prev_url"
+  fi
   ensure_dir "$STATE_DIR" 0700 "axion:axion"
   local tmp="$TMP_DIR/install-state.env"
   {
@@ -3150,6 +3265,7 @@ write_install_state() {
     printf 'CONFIG_MODE=%s\n' "$PLAN_MODE"
     printf 'BINARY_SHA256=%s\n' "${RESOLVED_BINARY_SHA256:-}"
     printf 'ARTIFACT_SHA256=%s\n' "${RESOLVED_ARTIFACT_SHA256:-}"
+    [[ -z "$saved_url" ]] || printf 'OPENTUNNEL_URL=%s\n' "$saved_url"
   } > "$tmp"
   chmod 640 -- "$tmp" 2>/dev/null || true
   if is_real_install; then
@@ -3500,6 +3616,7 @@ populate_card_from_files() {
   CARD_LAST_PACKET="never"
   CARD_SCOPE=""
   CARD_CONSOLE_URL="$(console_url_for_bind "$PLAN_API_BIND")"
+  CARD_REMOTE_URL="$(read_installed_opentunnel_url)"
   CARD_NEXT_ACTION=""
   CARD_TEST=""
   CARD_BLOCKING="$(blocking_description "$PLAN_MODE" "$PLAN_PROFILE")"
@@ -3574,6 +3691,9 @@ print_status_card() {
   if [[ -z "$DESTDIR" ]]; then
     echo
     echo "  Console URL:  $CARD_CONSOLE_URL"
+    if [[ -n "$CARD_REMOTE_URL" ]]; then
+      echo "  Remote URL:   $CARD_REMOTE_URL (OpenTunnel HTTPS; management token required)"
+    fi
     echo "  Access:       $CARD_TOKEN_HINT"
     if [[ -n "$CARD_SSH_FORWARD" ]]; then
       echo "  SSH forward:  $CARD_SSH_FORWARD"
@@ -3756,6 +3876,420 @@ install_updater_support() {
     "${RESOLVED_VERSION:-$TARGET_VERSION}" > "$marker"
   chmod 0644 -- "$marker" 2>/dev/null || true
   install_atomic "$marker" "$UPDATER_STATE_DIR/helper.json" 0644 "root:root"
+}
+
+# ---------------------------------------------------------------------------
+# Optional OpenTunnel remote dashboard access (https://github.com/anomalyco/opentunnel)
+# ---------------------------------------------------------------------------
+toml_patch_api_for_opentunnel() {
+  local in="$1" out="$2" host="$3"
+  awk -v host="$host" '
+    function trim(s) {
+      sub(/^[[:space:]]+/, "", s)
+      sub(/[[:space:]]+$/, "", s)
+      return s
+    }
+    function collect_strings(s,   n, i, c, val) {
+      n = length(s); i = 1
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (c != "\"") { i++; continue }
+        i++
+        val = ""
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (c == "\\" && i < n) { val = val substr(s, i, 2); i += 2; continue }
+          if (c == "\"") { i++; break }
+          val = val c; i++
+        }
+        hosts[++host_n] = val
+      }
+    }
+    function flush_hosts(   i, line, found) {
+      if (hosts_done) return
+      found = 0
+      for (i = 1; i <= host_n; i++) {
+        if (tolower(hosts[i]) == tolower(host)) found = 1
+      }
+      if (!found) hosts[++host_n] = host
+      line = "allowed_hosts = ["
+      for (i = 1; i <= host_n; i++) {
+        if (i > 1) line = line ", "
+        line = line "\"" hosts[i] "\""
+      }
+      line = line "]"
+      print line
+      hosts_done = 1
+    }
+    function close_api_section() {
+      if (!hosts_done) flush_hosts()
+      if (!cookie_done) { print "cookie_secure = true"; cookie_done = 1 }
+      in_api = 0
+    }
+    BEGIN { in_api = 0; api_seen = 0; in_hosts = 0; host_n = 0; hosts_done = 0; cookie_done = 0 }
+    {
+      raw = $0
+      line = trim($0)
+      if (line ~ /^\[/) {
+        if (in_api) close_api_section()
+        if (line == "[api]") { in_api = 1; api_seen = 1 }
+        print raw
+        next
+      }
+      if (!in_api) { print raw; next }
+      if (in_hosts) {
+        collect_strings(line)
+        if (index(line, "]") > 0) { in_hosts = 0; flush_hosts() }
+        next
+      }
+      if (line ~ /^allowed_hosts[[:space:]]*=/) {
+        val = line
+        sub(/^allowed_hosts[[:space:]]*=[[:space:]]*/, "", val)
+        collect_strings(val)
+        if (index(val, "]") > 0) { flush_hosts() } else { in_hosts = 1 }
+        next
+      }
+      if (line ~ /^cookie_secure[[:space:]]*=/) {
+        next
+      }
+      print raw
+    }
+    END {
+      if (in_api) {
+        close_api_section()
+      } else if (!api_seen) {
+        if (NR > 0) print ""
+        print "[api]"
+        print "allowed_hosts = [\"" host "\"]"
+        print "cookie_secure = true"
+      }
+    }
+  ' "$in" > "$out"
+}
+
+render_opentunnel_unit() {
+  local out="$1"
+  cat > "$out" <<AXION_OPENTUNNEL_UNIT_EOF
+[Unit]
+Description=Axion dashboard OpenTunnel HTTPS tunnel
+Documentation=https://github.com/anomalyco/opentunnel
+After=network-online.target axion.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=axion
+Group=axion
+UMask=0077
+Environment=HOME=$INSTALLED_OPENTUNNEL_STATE_ROOT
+Environment=XDG_CONFIG_HOME=$INSTALLED_OPENTUNNEL_STATE_ROOT/config
+Environment=XDG_DATA_HOME=$INSTALLED_OPENTUNNEL_STATE_ROOT/data
+Environment=XDG_STATE_HOME=$INSTALLED_OPENTUNNEL_STATE_ROOT/state
+Environment=XDG_RUNTIME_DIR=/run/axion-opentunnel
+ExecStart=$INSTALLED_OPENTUNNEL_BIN --profile $OPENTUNNEL_PROFILE serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+StateDirectory=axion-opentunnel
+StateDirectoryMode=0700
+RuntimeDirectory=axion-opentunnel
+RuntimeDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target
+AXION_OPENTUNNEL_UNIT_EOF
+}
+
+install_opentunnel_cli() {
+  local arch file base version dl expected actual
+  if [[ -n "${OPENTUNNEL_BIN:-}" ]]; then
+    [[ -f "$OPENTUNNEL_BIN" && -x "$OPENTUNNEL_BIN" ]] \
+      || die "OPENTUNNEL_BIN is not an executable file: $OPENTUNNEL_BIN"
+    "$OPENTUNNEL_BIN" --version >/dev/null 2>&1 \
+      || die "OPENTUNNEL_BIN failed to run --version: $OPENTUNNEL_BIN"
+    ensure_dir "${DESTDIR}${PREFIX}/lib/axion" 0755 "root:root"
+    install_atomic "$OPENTUNNEL_BIN" "$OPENTUNNEL_BIN_PATH" 0755 "root:root"
+    OPENTUNNEL_INSTALLED_CLI_THIS_RUN=1
+    log "installed local OpenTunnel CLI: $OPENTUNNEL_BIN_PATH"
+    return 0
+  fi
+  if [[ -x "$OPENTUNNEL_BIN_PATH" ]]; then
+    "$OPENTUNNEL_BIN_PATH" --version >/dev/null 2>&1 \
+      || die "existing OpenTunnel CLI at $OPENTUNNEL_BIN_PATH failed to run; remove it or set OPENTUNNEL_BIN"
+    log "using installed OpenTunnel CLI: $OPENTUNNEL_BIN_PATH"
+    return 0
+  fi
+  [[ "$OFFLINE" != 1 ]] \
+    || die "--offline: OpenTunnel CLI is not installed at $OPENTUNNEL_BIN_PATH; pass OPENTUNNEL_BIN=/path/to/opentunnel or run without --offline"
+  require_cmd curl
+  require_cmd tar
+  case "$ARCH" in
+    x86_64) arch="x64" ;;
+    aarch64) arch="arm64" ;;
+    *) die "OpenTunnel CLI does not support architecture: $ARCH" ;;
+  esac
+  file="opentunnel-linux-$arch.tar.gz"
+  if [[ -n "$OPENTUNNEL_VERSION" ]]; then
+    version="${OPENTUNNEL_VERSION#v}"
+    [[ "$version" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid OPENTUNNEL_VERSION: $OPENTUNNEL_VERSION"
+    base="https://github.com/anomalyco/opentunnel/releases/download/v${version}"
+  else
+    base="https://github.com/anomalyco/opentunnel/releases/latest/download"
+  fi
+  dl="$TMP_DIR/opentunnel"
+  rm -rf -- "$dl"
+  mkdir -p -- "$dl"
+  chmod 700 -- "$dl"
+  log "downloading OpenTunnel CLI from $base"
+  curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 \
+    -o "$dl/$file" "$base/$file" \
+    || die "failed to download OpenTunnel CLI: $base/$file"
+  curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
+    -o "$dl/SHA256SUMS" "$base/SHA256SUMS" \
+    || die "failed to download OpenTunnel checksums: $base/SHA256SUMS"
+  expected="$(awk -v f="$file" '{name=$2; sub(/^\*/, "", name); if (name == f) {print tolower($1); exit}}' "$dl/SHA256SUMS")"
+  actual="$(sha256_file "$dl/$file")"
+  [[ -n "$expected" ]] || die "OpenTunnel $file is not listed in SHA256SUMS; refusing to install"
+  [[ "$actual" == "$expected" ]] \
+    || die "OpenTunnel CLI SHA-256 mismatch: expected $expected, got $actual; refusing to install"
+  tar -tzf "$dl/$file" > "$dl/members" 2>/dev/null \
+    || die "OpenTunnel CLI archive is not a readable tar.gz: $file"
+  if awk 'substr($0, 1, 1) == "/" || $0 ~ /(^|\/)\.\.(\/|$)/ { bad = 1 } END { exit bad ? 0 : 1 }' "$dl/members"; then
+    die "OpenTunnel CLI archive contains an unsafe member path"
+  fi
+  tar --no-same-owner -xzf "$dl/$file" -C "$dl" opentunnel 2>/dev/null \
+    || die "failed to extract opentunnel from $file"
+  [[ -f "$dl/opentunnel" && ! -L "$dl/opentunnel" ]] \
+    || die "OpenTunnel CLI archive did not contain a regular opentunnel binary"
+  "$dl/opentunnel" --version >/dev/null 2>&1 \
+    || die "downloaded OpenTunnel CLI failed to run on this host"
+  ensure_dir "${DESTDIR}${PREFIX}/lib/axion" 0755 "root:root"
+  install_atomic "$dl/opentunnel" "$OPENTUNNEL_BIN_PATH" 0755 "root:root"
+  OPENTUNNEL_INSTALLED_CLI_THIS_RUN=1
+  log "installed OpenTunnel CLI: $OPENTUNNEL_BIN_PATH (SHA-256 verified against SHA256SUMS)"
+}
+
+opentunnel_run_as_axion() {
+  local runtime_dir="$1"
+  shift
+  command -v runuser >/dev/null 2>&1 \
+    || die "runuser is required to run the OpenTunnel service as the axion user"
+  runuser -u axion -- env \
+    HOME="$INSTALLED_OPENTUNNEL_STATE_ROOT" \
+    XDG_CONFIG_HOME="$INSTALLED_OPENTUNNEL_STATE_ROOT/config" \
+    XDG_DATA_HOME="$INSTALLED_OPENTUNNEL_STATE_ROOT/data" \
+    XDG_STATE_HOME="$INSTALLED_OPENTUNNEL_STATE_ROOT/state" \
+    XDG_RUNTIME_DIR="$runtime_dir" \
+    "$OPENTUNNEL_BIN_PATH" "$@"
+}
+
+opentunnel_provision_route() {
+  local bind="$1" bind_host port target runtime args=() out rc url
+  bind_host="$(bind_host_part "$bind")"
+  port="$(bind_port_part "$bind")"
+  case "$bind_host" in
+    localhost|0.0.0.0) bind_host="127.0.0.1" ;;
+    ::) bind_host="::1" ;;
+  esac
+  target="${bind_host}:${port}"
+
+  ensure_dir "$OPENTUNNEL_STATE_ROOT" 0700 "axion:axion"
+  chmod 0700 -- "$OPENTUNNEL_STATE_ROOT" 2>/dev/null || true
+  chown -R axion:axion -- "$OPENTUNNEL_STATE_ROOT" || die "failed to set ownership on $OPENTUNNEL_STATE_ROOT"
+  runtime="$OPENTUNNEL_STATE_ROOT/provision-runtime"
+  rm -rf -- "$runtime"
+  mkdir -p -- "$runtime"
+  chmod 700 -- "$runtime"
+  chown axion:axion -- "$runtime"
+
+  args=(--profile "$OPENTUNNEL_PROFILE" route add "$target")
+  if [[ -n "$OPENTUNNEL_NAME" ]]; then
+    args+=(--name "$OPENTUNNEL_NAME")
+  fi
+  log "provisioning OpenTunnel route for $target (certificate setup can take a few minutes)..."
+  set +e
+  out="$(opentunnel_run_as_axion "$runtime" "${args[@]}" 2>&1)"
+  rc=$?
+  set -e
+  if [[ "$rc" -ne 0 ]]; then
+    opentunnel_run_as_axion "$runtime" --profile "$OPENTUNNEL_PROFILE" down >/dev/null 2>&1 || true
+    rm -rf -- "$runtime"
+    warn "OpenTunnel route setup failed: $out"
+    return 1
+  fi
+  url="$(printf '%s\n' "$out" | grep -Eo 'https://[A-Za-z0-9.-]+' | tail -n 1 || true)"
+  opentunnel_run_as_axion "$runtime" --profile "$OPENTUNNEL_PROFILE" down >/dev/null 2>&1 || true
+  rm -rf -- "$runtime"
+  if [[ ! "$url" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
+    warn "OpenTunnel did not report an https:// route URL; got: $out"
+    return 1
+  fi
+  OPENTUNNEL_URL="$url"
+  OPENTUNNEL_HOST="${url#https://}"
+  OPENTUNNEL_HOST="${OPENTUNNEL_HOST%%/*}"
+  if [[ ! "$OPENTUNNEL_HOST" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]]; then
+    warn "OpenTunnel returned an unexpected hostname: $OPENTUNNEL_HOST"
+    return 1
+  fi
+  log "OpenTunnel route ready: $OPENTUNNEL_URL -> $target (profile $OPENTUNNEL_PROFILE)"
+}
+
+restore_opentunnel_config() {
+  local backup="$1" was_active="$2"
+  [[ -n "$backup" && -f "$backup" ]] || return 0
+  install_atomic "$backup" "$CONFIG_FILE" 0640 "root:axion" || return 1
+  log "restored previous Axion config after OpenTunnel setup failure"
+  if [[ "$was_active" == 1 ]] && systemd_live; then
+    systemctl restart axion.service >/dev/null 2>&1 || true
+    wait_service_active 20 || true
+  fi
+  return 0
+}
+
+restore_opentunnel_unit() {
+  local backup="$1" existed="$2" was_active="${3:-0}"
+  if [[ "$existed" == 1 && -f "$backup" ]]; then
+    install_atomic "$backup" "$OPENTUNNEL_UNIT_FILE" 0644 "root:root" || true
+    if systemd_live; then
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      if [[ "$was_active" == 1 ]]; then
+        systemctl restart axion-opentunnel.service >/dev/null 2>&1 || true
+      fi
+    fi
+  else
+    rm -f -- "$OPENTUNNEL_UNIT_FILE"
+    if systemd_live; then
+      systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+  fi
+}
+
+setup_opentunnel() {
+  local bind="$PLAN_API_BIND" backup="$TMP_DIR/axion.toml.pre-opentunnel"
+  local patched="$TMP_DIR/axion.toml.opentunnel" was_active=0 unit_installed=0
+  local unit_backup="$TMP_DIR/axion-opentunnel.service.pre" unit_existed=0 unit_was_active=0
+  local base token host code rc check_out
+  if ! systemd_live; then
+    warn "--opentunnel requires a live systemd host to run axion-opentunnel.service"
+    return 1
+  fi
+  if [[ ! -f "$CONFIG_FILE" ]]; then
+    warn "OpenTunnel setup requires an installed config: $CONFIG_FILE"
+    return 1
+  fi
+  if ! config_has_token "$CONFIG_FILE"; then
+    warn "OpenTunnel remote access requires api.token in $CONFIG_FILE; finish local setup/Quick Monitor first"
+    return 1
+  fi
+  if ! id -u axion >/dev/null 2>&1; then
+    warn "OpenTunnel setup requires the axion service user"
+    return 1
+  fi
+  install_opentunnel_cli || return 1
+  opentunnel_provision_route "$bind" || return 1
+  host="$OPENTUNNEL_HOST"
+
+  cp -- "$CONFIG_FILE" "$backup" || { warn "could not back up config before OpenTunnel patch"; return 1; }
+  toml_patch_api_for_opentunnel "$CONFIG_FILE" "$patched" "$host" \
+    || { warn "failed to prepare OpenTunnel config update"; return 1; }
+  chmod 600 -- "$patched" 2>/dev/null || true
+  if [[ -x "$BIN_FILE" ]]; then
+    set +e
+    check_out="$("$BIN_FILE" --config "$patched" config check 2>&1)"
+    rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]]; then
+      warn "generated OpenTunnel config failed validation: $check_out"
+      return 1
+    fi
+  fi
+  if systemctl is-active --quiet axion.service 2>/dev/null; then was_active=1; fi
+  install_atomic "$patched" "$CONFIG_FILE" 0640 "root:axion" \
+    || { warn "failed to install OpenTunnel config update"; return 1; }
+
+  if [[ "$was_active" == 1 || "$DO_START" == 1 ]]; then
+    if systemctl restart axion.service >/dev/null 2>&1 && wait_service_active 20; then
+      log "restarted axion.service to apply api.allowed_hosts and api.cookie_secure"
+    else
+      warn "axion.service did not restart cleanly after OpenTunnel config update"
+      restore_opentunnel_config "$backup" "$was_active"
+      return 1
+    fi
+    base="$(api_base_url "$bind")"
+    if command -v curl >/dev/null 2>&1; then
+      if ! wait_http_health "$base" 20; then
+        warn "Axion API health check failed after applying OpenTunnel config"
+        restore_opentunnel_config "$backup" "$was_active"
+        return 1
+      fi
+      token="$(read_installed_token)"
+      check_out="$TMP_DIR/opentunnel-host-check.json"
+      set +e
+      code="$(printf 'header = "Host: %s"\nheader = "X-Axion-Token: %s"\n' "$host" "$token" \
+        | curl -sS --max-time 15 -o "$check_out" -w '%{http_code}' -K - "$base/api/v1/readiness" 2>/dev/null)"
+      set -e
+      unset token
+      if [[ "$code" != "200" ]]; then
+        warn "Axion rejected the tunnel hostname $host against api.allowed_hosts (HTTP ${code:-000})"
+        restore_opentunnel_config "$backup" "$was_active"
+        return 1
+      fi
+      log "Axion accepts tunnel Host header $host (HTTP 200 from loopback)"
+    fi
+  else
+    log "axion.service is not running; OpenTunnel config will apply on the next Axion start"
+  fi
+
+  render_opentunnel_unit "$TMP_DIR/axion-opentunnel.service"
+  grep -qF "ExecStart=$INSTALLED_OPENTUNNEL_BIN --profile $OPENTUNNEL_PROFILE serve" "$TMP_DIR/axion-opentunnel.service" \
+    || { warn "generated OpenTunnel unit is missing ExecStart"; restore_opentunnel_config "$backup" "$was_active"; return 1; }
+  if [[ -f "$OPENTUNNEL_UNIT_FILE" ]]; then
+    if cp -- "$OPENTUNNEL_UNIT_FILE" "$unit_backup"; then unit_existed=1; fi
+    if systemctl is-active --quiet axion-opentunnel.service 2>/dev/null; then unit_was_active=1; fi
+  fi
+  ensure_dir "$SYSTEMD_DIR" 0755 "root:root"
+  install_atomic "$TMP_DIR/axion-opentunnel.service" "$OPENTUNNEL_UNIT_FILE" 0644 "root:root" \
+    || { warn "failed to install $OPENTUNNEL_UNIT_FILE"; restore_opentunnel_config "$backup" "$was_active"; return 1; }
+  unit_installed=1
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [[ "$ENABLE_SERVICE" == 1 ]]; then
+    if ! systemctl enable axion-opentunnel.service >/dev/null 2>&1; then
+      warn "could not enable axion-opentunnel.service at boot"
+      restore_opentunnel_unit "$unit_backup" "$unit_existed" "$unit_was_active"
+      restore_opentunnel_config "$backup" "$was_active"
+      return 1
+    fi
+  fi
+  if [[ "$DO_START" == 1 ]]; then
+    if ! systemctl restart axion-opentunnel.service >/dev/null 2>&1; then
+      warn "could not start axion-opentunnel.service"
+      systemctl disable --now axion-opentunnel.service >/dev/null 2>&1 || true
+      restore_opentunnel_unit "$unit_backup" "$unit_existed" "$unit_was_active"
+      restore_opentunnel_config "$backup" "$was_active"
+      return 1
+    fi
+    log "started axion-opentunnel.service"
+  else
+    log "installed axion-opentunnel.service (not started by request)"
+  fi
+  [[ "$unit_installed" == 1 ]] || true
+
+  write_install_state
+  log "OpenTunnel remote dashboard ready: $OPENTUNNEL_URL (management token still required)"
+  echo
+  echo "  ${GREEN}Remote dashboard:${RESET} $OPENTUNNEL_URL"
+  echo "  Access token:     sudo cat $TOKEN_FILE  (keep both private; do not paste the token in the URL)"
+  if [[ "$DO_START" != 1 ]]; then
+    echo "  OpenTunnel starts with: sudo systemctl start axion-opentunnel"
+  fi
+  echo
+  return 0
 }
 
 prepare_service_sources() {
@@ -4104,6 +4638,15 @@ run_install_flow() {
     validate_plan_config
   fi
 
+  if [[ "$OPENTUNNEL_ENABLE" == 1 ]]; then
+    if [[ "$PLAN_CONFIG_HAS_TOKEN" != 1 ]]; then
+      die "--opentunnel requires a management token in the Axion config; --profile api-only has no token until browser setup is finished. Configure Quick Monitor or a token first."
+    fi
+    if [[ "$DRY_RUN" != 1 ]] && ! systemd_live; then
+      die "--opentunnel requires a live systemd host to run the axion-opentunnel service"
+    fi
+  fi
+
   if [[ "$DRY_RUN" == 1 ]]; then
     # Set planned start summary only.
     decide_start_policy >/dev/null 2>&1 || true
@@ -4132,6 +4675,14 @@ run_install_flow() {
   fi
 
   execute_install
+
+  if [[ "$OPENTUNNEL_ENABLE" == 1 && "$DRY_RUN" != 1 ]]; then
+    if ! setup_opentunnel; then
+      warn "OpenTunnel remote dashboard setup failed; Axion is installed and remains available on loopback only."
+      warn "Fix the issue above and re-run: sudo bash ./install.sh --update --opentunnel"
+      exit 1
+    fi
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -4279,7 +4830,7 @@ do_diagnostics() {
   echo "  Installation files:"
   echo "    state: $(classify_installation >/dev/null 2>&1; echo "${STATE_KIND:-unknown}")"
   local f
-  for f in "$BIN_FILE" "$CONFIG_FILE" "$TOKEN_FILE" "$SERVICE_FILE" "$MAN_FILE" "$INSTALL_STATE" "$UPDATER_INSTALLER_FILE" "$UPDATER_PATH_UNIT" "$UPDATER_SERVICE_UNIT" "$UPDATER_STATE_DIR/helper.json"; do
+  for f in "$BIN_FILE" "$CONFIG_FILE" "$TOKEN_FILE" "$SERVICE_FILE" "$MAN_FILE" "$INSTALL_STATE" "$UPDATER_INSTALLER_FILE" "$UPDATER_PATH_UNIT" "$UPDATER_SERVICE_UNIT" "$UPDATER_STATE_DIR/helper.json" "$OPENTUNNEL_UNIT_FILE" "$OPENTUNNEL_BIN_PATH"; do
     if [[ -e "$f" ]]; then
       echo "    $(stat -c '%a %U:%G %s bytes' "$f" 2>/dev/null || echo '?') $f"
     else
@@ -4288,7 +4839,10 @@ do_diagnostics() {
   done
   if [[ -f "$CONFIG_FILE" ]]; then
     parse_plan_from_config "$CONFIG_FILE"
-    echo "    config summary: mode=$PLAN_MODE interface=${PLAN_INTERFACE:-none} backend=$PLAN_BACKEND bind=$PLAN_API_BIND setup_wizard=$PLAN_SETUP_WIZARD wireguard_enabled=$PLAN_WG_ENABLED token_configured=$PLAN_CONFIG_HAS_TOKEN"
+    local diag_remote diag_opentunnel="disabled"
+    diag_remote="$(read_installed_opentunnel_url)"
+    [[ -n "$diag_remote" ]] && diag_opentunnel="enabled"
+    echo "    config summary: mode=$PLAN_MODE interface=${PLAN_INTERFACE:-none} backend=$PLAN_BACKEND bind=$PLAN_API_BIND setup_wizard=$PLAN_SETUP_WIZARD wireguard_enabled=$PLAN_WG_ENABLED token_configured=$PLAN_CONFIG_HAS_TOKEN opentunnel=$diag_opentunnel"
     if [[ -x "$BIN_FILE" ]]; then
       local out rc
       set +e
@@ -4536,6 +5090,10 @@ do_uninstall() {
       systemctl disable --now axion-updater.path >/dev/null 2>&1 || true
       log "stopped and disabled axion-updater.path"
     fi
+    if systemctl is-active --quiet axion-opentunnel.service 2>/dev/null || systemctl is-enabled --quiet axion-opentunnel.service 2>/dev/null; then
+      systemctl disable --now axion-opentunnel.service >/dev/null 2>&1 || true
+      log "stopped and disabled axion-opentunnel.service"
+    fi
     if systemctl is-active --quiet axion.service 2>/dev/null || systemctl is-enabled --quiet axion.service 2>/dev/null; then
       systemctl disable --now axion.service >/dev/null 2>&1 || true
       log "stopped and disabled axion.service"
@@ -4552,9 +5110,11 @@ do_uninstall() {
     [[ -d /var/lib/axion ]] && paths+=("var/lib/axion")
     [[ -d /var/lib/axion-install-backups ]] && paths+=("var/lib/axion-install-backups")
     [[ -d /var/lib/axion-updater ]] && paths+=("var/lib/axion-updater")
+    [[ -d /var/lib/axion-opentunnel ]] && paths+=("var/lib/axion-opentunnel")
     [[ -f /etc/systemd/system/axion.service ]] && paths+=("etc/systemd/system/axion.service")
     [[ -f /etc/systemd/system/axion-updater.path ]] && paths+=("etc/systemd/system/axion-updater.path")
     [[ -f /etc/systemd/system/axion-updater.service ]] && paths+=("etc/systemd/system/axion-updater.service")
+    [[ -f /etc/systemd/system/axion-opentunnel.service ]] && paths+=("etc/systemd/system/axion-opentunnel.service")
     if [[ "${#paths[@]}" -gt 0 ]]; then
       if ! (umask 077 && tar -czf "$purge_backup" -C / "${paths[@]}") 2>/dev/null; then
         die "could not create purge backup archive $purge_backup; refusing to purge without a backup (free space or set a writable /root, then retry)"
@@ -4566,14 +5126,14 @@ do_uninstall() {
     fi
   fi
 
-  rm -f -- "$BIN_FILE" "$MAN_FILE" "$SERVICE_FILE" "$UPDATER_PATH_UNIT" "$UPDATER_SERVICE_UNIT" "$UPDATER_INSTALLER_FILE"
+  rm -f -- "$BIN_FILE" "$MAN_FILE" "$SERVICE_FILE" "$UPDATER_PATH_UNIT" "$UPDATER_SERVICE_UNIT" "$UPDATER_INSTALLER_FILE" "$OPENTUNNEL_UNIT_FILE" "$OPENTUNNEL_BIN_PATH"
   rm -rf -- "${DESTDIR}/var/lib/axion-updater" 2>/dev/null || true
   rmdir -- "$UPDATER_LIB_DIR" 2>/dev/null || true
-  log "removed (if present): $BIN_FILE, $MAN_FILE, $SERVICE_FILE and updater helper support"
+  log "removed (if present): $BIN_FILE, $MAN_FILE, $SERVICE_FILE, updater helper support and OpenTunnel service/binary"
 
   if [[ "$PURGE" == 1 ]]; then
-    rm -rf -- "$CONFIG_DIR" "$STATE_DIR" "$BACKUP_ROOT" "${DESTDIR}/var/lib/axion-updater"
-    log "removed config/state/installer backups: $CONFIG_DIR, $STATE_DIR, $BACKUP_ROOT"
+    rm -rf -- "$CONFIG_DIR" "$STATE_DIR" "$BACKUP_ROOT" "${DESTDIR}/var/lib/axion-updater" "$OPENTUNNEL_STATE_ROOT"
+    log "removed config/state/installer backups: $CONFIG_DIR, $STATE_DIR, $BACKUP_ROOT, $OPENTUNNEL_STATE_ROOT"
     if [[ -z "$DESTDIR" ]]; then
       if id -u axion >/dev/null 2>&1; then
         userdel axion >/dev/null 2>&1 || warn "could not remove user axion (remove manually if desired)"

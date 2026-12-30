@@ -9,9 +9,6 @@
     ArrowUpRight,
     CheckCircle2,
     CirclePlay,
-    Clock,
-    Cpu,
-    MemoryStick,
     RefreshCw,
     Shield,
     SlidersHorizontal,
@@ -24,26 +21,16 @@
   import TrafficChart from '../lib/TrafficChart.svelte';
   import BarList from '../lib/BarList.svelte';
   import EmptyState from '../lib/EmptyState.svelte';
-  import type { Readiness, ReadinessTestResult, StatusData } from '../lib/types';
+  import type { Readiness, StatusData } from '../lib/types';
   import {
-    formatBlockedPercent,
-    piholeStateLabel,
-    piholeStateTone,
-  } from '../lib/integrations';
-  import {
-    checkTone,
-    configuredEffectiveLabel,
     formatLastPacket,
-    formatScopeDirections,
     modeLabel,
     readinessStateMeta,
     restartPendingReasons,
-    visibilityResultView,
   } from '../lib/readiness';
   import {
     actionTone,
     formatBytes,
-    formatDuration,
     formatNumber,
     formatRate,
     formatTime,
@@ -53,37 +40,18 @@
 
   let data = $state<StatusData | null>(null);
   let readiness = $state<Readiness | null>(null);
-  let readinessError = $state<string | null>(null);
   let loading = $state(true);
   let error = $state<string | null>(null);
   let metric = $state<'bps' | 'pps'>('bps');
   let refreshedAt = $state(0);
-  let visibilityChecking = $state(false);
-  let visibilityResult = $state<ReadinessTestResult | null>(null);
-  let visibilityError = $state<string | null>(null);
-  let impact = $state<{
-    window_ms: number;
-    sampled_flows: number;
-    would_drop: number;
-    heuristic_generation: number;
-    caveat: string;
-  } | null>(null);
-  let impactError = $state<string | null>(null);
 
   async function load(silent = false, manual = false) {
     if (status.paused && !manual) return;
     if (!silent) loading = true;
     try {
-      const [overviewResult, readinessResult, impactResult] = await Promise.allSettled([
+      const [overviewResult, readinessResult] = await Promise.allSettled([
         apiFetch<StatusData>('/api/v1/overview'),
         apiFetch<Readiness>('/api/v1/readiness'),
-        apiFetch<{
-          window_ms: number;
-          sampled_flows: number;
-          would_drop: number;
-          heuristic_generation: number;
-          caveat: string;
-        }>('/api/v1/enforcement/impact'),
       ]);
       if (overviewResult.status === 'fulfilled') {
         data = overviewResult.value;
@@ -95,50 +63,9 @@
       }
       if (readinessResult.status === 'fulfilled') {
         readiness = readinessResult.value;
-        readinessError = null;
-      } else {
-        const err = readinessResult.reason;
-        readinessError = err instanceof Error ? err.message : 'Unable to load readiness';
-      }
-      if (impactResult.status === 'fulfilled') {
-        impact = impactResult.value;
-        impactError = null;
-      } else {
-        impactError = impactResult.reason instanceof Error ? impactResult.reason.message : 'blocking impact preview unavailable';
       }
     } finally {
       loading = false;
-    }
-  }
-
-  async function loadReadinessOnly() {
-    try {
-      readiness = await apiFetch<Readiness>('/api/v1/readiness');
-      readinessError = null;
-    } catch (err) {
-      readinessError = err instanceof Error ? err.message : 'Unable to load readiness';
-    }
-  }
-
-  async function runVisibilityCheck() {
-    if (visibilityChecking) return;
-    visibilityChecking = true;
-    visibilityError = null;
-    try {
-      visibilityResult = await apiFetch<ReadinessTestResult>('/api/v1/readiness/test', {
-        method: 'POST',
-      });
-    } catch (err) {
-      visibilityError = err instanceof Error ? err.message : 'Visibility check could not run';
-    } finally {
-      visibilityChecking = false;
-    }
-    await loadReadinessOnly();
-    const target = document.getElementById('visibility-result');
-    if (target) {
-      const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
-      target.focus({ preventScroll: true });
     }
   }
 
@@ -182,9 +109,6 @@
     return { dropPath, total, share: total > 0 ? dropPath / total : 0 };
   });
   const pihole = $derived(data?.integrations?.pihole ?? null);
-  const piholeTopDomains = $derived(
-    (pihole?.top_domains ?? []).map((item) => ({ label: item.name, value: item.count })),
-  );
   const recentDetections = $derived(
     (data?.recent_events ?? []).slice(0, 4).map((event) => ({
       id: event.id,
@@ -200,8 +124,6 @@
   const topProtocols = $derived(protocols.slice(0, 5));
 
   const stateMeta = $derived(readiness ? readinessStateMeta(readiness.state) : null);
-  const observedScope = $derived(readiness?.observed_scope ?? null);
-  const visibilityView = $derived(visibilityResultView(visibilityResult));
   const configuredModeText = $derived(
     modeLabel(
       readiness?.mode_configured ?? data?.mode_configured ?? data?.mode,
@@ -211,14 +133,6 @@
   const effectiveModeText = $derived(
     modeLabel(
       readiness?.mode_effective ?? data?.mode_effective ?? data?.mode,
-      readiness?.dry_run_effective ?? data?.dry_run ?? false,
-    ),
-  );
-  const modeComparison = $derived(
-    configuredEffectiveLabel(
-      readiness?.mode_configured ?? data?.mode_configured ?? data?.mode,
-      readiness?.mode_effective ?? data?.mode_effective ?? data?.mode,
-      readiness?.dry_run_configured ?? data?.dry_run_configured ?? data?.dry_run ?? false,
       readiness?.dry_run_effective ?? data?.dry_run ?? false,
     ),
   );
@@ -249,14 +163,6 @@
     finalizedFlows: readiness?.finalized_flows ?? metrics?.finalized_flows ?? 0,
     flowReuses: metrics?.flow_reuses ?? 0,
   }));
-  const pressureCount = $derived(
-    counters.captureDrops +
-      counters.queueDrops +
-      counters.enforcementErrors +
-      counters.budgetExhaustions +
-      counters.parserTruncations +
-      counters.reassemblyTruncations,
-  );
 
   const attention = $derived.by(() => {
     const items: { tone: 'warn' | 'danger' | 'info'; title: string; detail: string; link?: string }[] = [];
@@ -324,13 +230,13 @@
     if (state === 'stopped') {
       return {
         title: 'Capture is stopped',
-        sub: 'No observation path is active. Start capture or attach inline enforcement, then run the visibility check.',
+        sub: 'No observation path is active. Start capture or attach inline enforcement in Capture & Enforcement.',
       };
     }
     if (state === 'waiting_for_traffic') {
       return {
         title: 'Waiting for traffic',
-        sub: 'Capture is running, but no packets have reached the engine yet. Run the visibility check or send ordinary traffic through the selected interface.',
+        sub: 'Capture is running, but no packets have reached the engine yet. Send ordinary traffic through the selected interface.',
       };
     }
     if (state === 'setup_pending') {
@@ -355,7 +261,7 @@
   });
   const emptyEventsText = $derived.by(() => {
     const state = readiness?.state;
-    if (data?.capture?.last_error || state === 'error') return 'Capture error — see the visibility check above.';
+    if (data?.capture?.last_error || state === 'error') return 'Capture error — check System diagnostics.';
     if (state === 'api_only') return 'API-only mode: no traffic is inspected.';
     if (state === 'stopped') return 'Capture is stopped. Start it in Capture & Enforcement.';
     if (state === 'waiting_for_traffic') return 'Waiting for traffic — no packets have reached the engine yet.';
@@ -366,7 +272,7 @@
   });
   const emptyFlowsText = $derived.by(() => {
     const state = readiness?.state;
-    if (data?.capture?.last_error || state === 'error') return 'Capture error — check the visibility check above and System diagnostics.';
+    if (data?.capture?.last_error || state === 'error') return 'Capture error — check System diagnostics.';
     if (state === 'api_only') return 'API-only mode: configure a capture interface to inspect traffic.';
     if (state === 'stopped') return 'Capture is stopped. Start it in Capture & Enforcement.';
     if (state === 'waiting_for_traffic') return 'Capture is running; waiting for the first packet to reach the engine.';
@@ -390,7 +296,7 @@
 <div class="page-header">
   <div>
     <h2>Overview</h2>
-    <p>Am I seeing traffic? What was detected? What would happen if I enabled blocking? Live sensor state, observed scope and recent evidence.</p>
+    <p>Am I seeing traffic? What was detected? Live sensor state and recent evidence.</p>
   </div>
   <div class="page-actions">
     <DisclosureControls scope="overview" label="Overview detail sections" />
@@ -444,8 +350,8 @@
     </div>
   {/if}
 
-  <section class="first-answers" aria-label="Three questions this console answers">
-    <article class="card answer-card">
+  <section class="first-answers" aria-label="Traffic and detection summary">
+    <article class="card answer-card traffic-card">
       <div class="kpi-label"><Activity size={13} /> Am I seeing traffic?</div>
       <div class="answer-headline">
         {#if stateMeta}<span class="badge {stateMeta.tone}">{stateMeta.label}</span>{/if}
@@ -457,14 +363,11 @@
         {:else if readiness?.state === 'api_only'}
           API-only mode: no capture interface is configured, so no traffic is inspected.
         {:else}
-          No packet has reached the engine yet. Run the visibility check below or confirm traffic passes this host.
+          No packet has reached the engine yet. Confirm traffic passes this host.
         {/if}
       </p>
       <div class="row wrap">
         <a class="btn small ghost" href="#/capture">Capture scope <ArrowUpRight size={13} /></a>
-        {#if observedScope && !observedScope.gateway && readiness?.state !== 'api_only'}
-          <span class="badge warn">host not forwarding</span>
-        {/if}
       </div>
     </article>
 
@@ -497,213 +400,6 @@
         <a class="btn small ghost" href="#/flows">Flows <ArrowUpRight size={13} /></a>
       </div>
     </article>
-
-    <article class="card answer-card">
-      <div class="kpi-label"><Shield size={13} /> What would happen if I enabled blocking?</div>
-      {#if impact}
-        <div class="answer-headline">
-          <strong>{formatNumber(impact.would_drop)} of {formatNumber(impact.sampled_flows)}</strong>
-          <span class="small muted">retained flows evaluate to drop/reject</span>
-        </div>
-        <p class="small muted">
-          {impact.caveat}
-          {#if impact.heuristic_generation > 0} · {impact.heuristic_generation} heuristic-only flow{impact.heuristic_generation === 1 ? '' : 's'} never auto-block without an explicit rule.{/if}
-        </p>
-      {:else}
-        <strong class="answer-headline">Impact preview unavailable</strong>
-        <p class="small muted">{impactError ?? 'Open Policies to simulate a draft against observed flows.'}</p>
-      {/if}
-      <p class="small muted">
-        Current effective mode: <strong>{effectiveModeText}</strong>
-        {#if (data.mode_effective ?? data.mode) === 'monitor'} — blocking is off.{/if}
-      </p>
-      <div class="row wrap">
-        <a class="btn small primary" href="#/policies">Preview policies <ArrowUpRight size={13} /></a>
-        <a class="btn small ghost" href="#/capture">Enforcement controls</a>
-      </div>
-    </article>
-  </section>
-
-  <section class="panel" style="margin-bottom: 16px" aria-labelledby="visibility-check-title">
-    <div class="panel-head wrap-head">
-      <div>
-        <h3 id="visibility-check-title">Visibility check</h3>
-        <div class="sub">What Axion can actually observe on this host — and whether packets are reaching the engine.</div>
-      </div>
-      <div class="row wrap">
-        {#if stateMeta}
-          <span class="badge {stateMeta.tone}">{stateMeta.label}</span>
-        {/if}
-        {#if readiness}
-          <button class="btn small primary" type="button" onclick={() => void runVisibilityCheck()} disabled={visibilityChecking || !readiness.traffic_check_available} title={!readiness.traffic_check_available ? 'No active capture or inline path to test' : 'Send a harmless UDP probe and check whether packets reach the engine'}>
-            {#if visibilityChecking}<span class="spinner"></span>{:else}<Activity size={14} />{/if}
-            {visibilityChecking ? 'Running check…' : 'Run visibility check'}
-          </button>
-        {/if}
-      </div>
-    </div>
-    <div class="panel-body stack">
-      {#if readinessError}
-        <div class="notice warn small">
-          <TriangleAlert size={14} />
-          <div class="grow">Readiness unavailable: {readinessError} <button class="btn small" type="button" onclick={() => void loadReadinessOnly()}>Retry</button></div>
-        </div>
-      {/if}
-      <div id="visibility-result" tabindex="-1" aria-live="polite">
-        {#if visibilityError}
-          <div class="notice danger small" role="alert"><TriangleAlert size={14} /><span>{visibilityError}</span></div>
-        {/if}
-        {#if visibilityView}
-          <div class="notice {visibilityView.tone}" role="status">
-            <div class="grow">
-              <strong>{visibilityView.title}</strong>
-              <div class="mt-4">{visibilityView.detail}</div>
-              {#if visibilityResult}
-                <div class="mono small mt-4">
-                  traversed={String(visibilityResult.traversed ?? false)}
-                  · packets_delta={visibilityResult.packets_delta ?? '—'}
-                  · bytes_delta={visibilityResult.bytes_delta ?? '—'}
-                  · datagrams_sent={visibilityResult.datagrams_sent ?? '—'}
-                  {#if visibilityResult.destination} · destination={visibilityResult.destination}{/if}
-                </div>
-              {/if}
-              {#if visibilityView.guidedCheck && visibilityView.recovery.length > 0}
-                <div class="small mt-4"><strong>Guided check:</strong> {visibilityView.guidedCheck}</div>
-              {/if}
-              {#if visibilityView.recovery.length > 0}
-                <ul class="stack tight small mt-8">
-                  {#each visibilityView.recovery as tip}<li>› {tip}</li>{/each}
-                </ul>
-              {/if}
-            </div>
-          </div>
-        {/if}
-      </div>
-      {#if readiness}
-        <div class="vis-grid">
-          <div class="card">
-            <div class="kpi-label">Capture path</div>
-            {#if stateMeta}
-              <p class="small mt-8"><strong>{stateMeta.label}</strong> — {stateMeta.description}</p>
-            {/if}
-            <dl class="kv mt-8">
-              <dt>Interface</dt><dd class="mono">{readiness.interface}</dd>
-              <dt>Observed scope</dt>
-              <dd>
-                {formatScopeDirections(readiness.observed_scope)} ·
-                {readiness.observed_scope.promiscuous ? 'promiscuous' : 'host-addressed'}
-                {#if readiness.observed_scope.include_outgoing}· outgoing included{/if}
-              </dd>
-              <dt>Gateway</dt>
-              <dd>{readiness.observed_scope.gateway ? 'IPv4 forwarding enabled' : 'IPv4 forwarding disabled'}</dd>
-              <dt>Backend / source</dt>
-              <dd class="mono wrap-any">{readiness.backend} · {readiness.capture_source || 'none'}</dd>
-              <dt>Mode</dt>
-              <dd>{effectiveModeText} effective · {configuredModeText} configured</dd>
-              {#if readiness.observed_scope.wireguard_tunnel}
-                <dt>WireGuard tunnel</dt><dd class="mono">{readiness.observed_scope.wireguard_tunnel}</dd>
-              {/if}
-            </dl>
-          </div>
-
-          <div class="card">
-            <div class="kpi-label">Traffic &amp; pressure counters</div>
-            <dl class="kv mt-8">
-              <dt>Packets / bytes</dt>
-              <dd class="mono">{formatNumber(counters.packets)} / {formatBytes(counters.bytes)}</dd>
-              <dt>Last packet</dt>
-              <dd>
-                {#if counters.lastPacketMs}
-                  <span class="mono">{formatLastPacket({ last_packet_ms: counters.lastPacketMs, last_packet_age_ms: counters.lastPacketAgeMs })}</span>
-                {:else if readiness.state === 'waiting_for_traffic'}
-                  <span class="muted">Waiting for first packet</span>
-                {:else}
-                  <span class="muted">No packet observed yet</span>
-                {/if}
-              </dd>
-              <dt>Drops / errors</dt>
-              <dd class="mono">
-                capture {counters.captureDrops} · queue {counters.queueDrops} · enforcement {counters.enforcementErrors}
-              </dd>
-              <dt>Saturation</dt>
-              <dd class="mono">
-                budget {counters.budgetExhaustions} · parser trunc {counters.parserTruncations} · reassembly trunc {counters.reassemblyTruncations}
-              </dd>
-              <dt>Lifecycle</dt>
-              <dd class="mono">
-                expirations {counters.flowExpirations} · ambiguities {counters.ambiguities} · finalized {counters.finalizedFlows} · tuple reuse {counters.flowReuses}
-              </dd>
-            </dl>
-            {#if pressureCount > 0}
-              <div class="notice warn small mt-8">
-                <TriangleAlert size={14} />
-                <span>Visibility pressure: dropped/truncated samples can hide traffic and reduce classification coverage. Check <a href="#/capture">Capture &amp; Enforcement</a> and the small-VPS profile in <a href="#/system?tab=diagnostics">System</a>.</span>
-              </div>
-            {/if}
-          </div>
-
-          <div class="card">
-            <div class="kpi-label">Readiness checks</div>
-            <div class="stack tight mt-8">
-              {#each readiness.checks as check (check.id)}
-                <div class="check-row">
-                  <span class="badge {checkTone(check.status)}">{check.status}</span>
-                  <div class="small">
-                    <span class="mono">{check.id}</span>
-                    <div class="muted">{check.detail}</div>
-                  </div>
-                </div>
-              {/each}
-            </div>
-          </div>
-        </div>
-
-        {#if observedScope && !observedScope.gateway && readiness.state !== 'api_only'}
-          <div class="notice warn">
-            <TriangleAlert size={15} />
-            <span><strong>Gateway warning:</strong> this host is not forwarding IPv4 packets. Traffic between other hosts that never traverses this host cannot be observed; a VPS only sees traffic that passes through it.</span>
-          </div>
-        {/if}
-        {#if readiness.warnings.length > 0}
-          <div class="stack tight">
-            {#each readiness.warnings as warning}
-              <div class="notice warn small"><TriangleAlert size={14} /><span>{warning}</span></div>
-            {/each}
-          </div>
-        {/if}
-
-        <div class="notice info">
-          <div class="grow"><strong>Next action:</strong> {readiness.next_action}</div>
-          <a class="btn small ghost" href="#/policies">Preview blocking <ArrowUpRight size={13} /></a>
-        </div>
-        <div class="notice small">
-          <Shield size={15} />
-          <div class="grow">
-            <strong>What would happen if I enabled blocking?</strong>
-            {#if impact}
-              {formatNumber(impact.would_drop)} of {formatNumber(impact.sampled_flows)} retained flows currently evaluate to a blocking action over the last {Math.round(impact.window_ms / 1000)}s window.
-            {:else}
-              Impact preview unavailable; run a policy simulation in Policies over retained flows or a fixture — it writes nothing.
-            {/if}
-            Current effective mode is {effectiveModeText}
-            {#if (data.mode_effective ?? data.mode) === 'monitor'} (blocking is off){/if}.
-          </div>
-          <a class="btn small ghost" href="#/policies">Open Policies <ArrowUpRight size={13} /></a>
-        </div>
-
-        {#if readiness.limitations.length > 0}
-          <details>
-            <summary class="small muted" style="cursor: pointer">Readiness limitations</summary>
-            <ul class="stack tight small muted mt-8">
-              {#each readiness.limitations as item}<li>{item}</li>{/each}
-            </ul>
-          </details>
-        {/if}
-      {:else}
-        <div class="row muted"><span class="spinner"></span> Loading readiness…</div>
-      {/if}
-
-    </div>
   </section>
 
   <div class="kpi-row">
@@ -732,78 +428,6 @@
       </div>
     </article>
   </div>
-
-  <div class="row wrap mt-12" style="gap: 16px; font-size: 12px">
-    <span class="status-line"><Cpu size={13} /> CPU {Number(metrics?.cpu_percent ?? 0).toFixed(1)}%</span>
-    <span class="status-line"><MemoryStick size={13} /> RSS {formatBytes(metrics?.memory_bytes)}</span>
-    <span class="status-line"><Clock size={13} /> Uptime {formatDuration(data.uptime_seconds)}</span>
-    <span class="status-line"><Wifi size={13} /> {data.capture_workers} workers · {data.capture_source}</span>
-    <span class="status-line">Mode {modeComparison}</span>
-    <span class="status-line">thresholds {data.auto_block_confidence.toFixed(2)} auto-block / {data.monitor_confidence.toFixed(2)} monitor</span>
-  </div>
-
-  {#if pihole}
-    <section class="panel mt-16">
-      <div class="panel-head">
-        <div>
-          <h3>Pi-hole DNS integration</h3>
-          <div class="sub">
-            {#if pihole.simulated}DEMO DATA — simulated integration{:else if pihole.enabled}Optional read-only external visibility correlated with Axion flows{:else}Optional integration · disabled{/if}
-          </div>
-        </div>
-        <div class="row wrap">
-          {#if pihole.simulated}<span class="badge demo">DEMO DATA</span>{/if}
-          {#if pihole.stale}<span class="badge warn">stale</span>{/if}
-          <span class="badge {piholeStateTone(pihole.state)}"><span class="dot {pihole.connected ? 'on' : pihole.state === 'error' ? 'off' : pihole.state === 'degraded' ? 'warn' : ''}"></span>{piholeStateLabel(pihole.state)}</span>
-          <a class="btn small ghost" href="#/integrations">Open Integrations <ArrowUpRight size={13} /></a>
-        </div>
-      </div>
-      <div class="panel-body">
-        {#if pihole.enabled && pihole.stats}
-          <Disclosure scope="overview" section="pihole" title="Pi-hole DNS statistics">
-            <div class="grid main-side">
-              <div class="stack">
-                <div class="grid three">
-                  <div class="card">
-                    <div class="kpi-label">Total DNS queries</div>
-                    <div class="kpi-value" style="font-size: 20px">{formatNumber(pihole.stats.total_queries)}</div>
-                    <div class="kpi-sub">{formatNumber(pihole.stats.allowed_queries)} allowed</div>
-                  </div>
-                  <div class="card">
-                    <div class="kpi-label">Blocked</div>
-                    <div class="kpi-value" style="font-size: 20px">{formatBlockedPercent(pihole.stats.percent_blocked)}</div>
-                    <div class="kpi-sub">{formatNumber(pihole.stats.blocked_queries)} queries blocked by Pi-hole</div>
-                  </div>
-                  <div class="card">
-                    <div class="kpi-label">Active clients</div>
-                    <div class="kpi-value" style="font-size: 20px">{formatNumber(pihole.stats.active_clients)}</div>
-                    <div class="kpi-sub">{formatNumber(pihole.stats.unique_domains)} unique domains</div>
-                  </div>
-                </div>
-                <div class="small muted">
-                  Last successful synchronization: <span class="mono">{formatTime(pihole.last_success_ms)}</span>
-                  {#if pihole.version?.core} · Pi-hole <span class="mono">{pihole.version.core}</span>{/if}
-                  {#if pihole.last_recovery_ms} · last recovery <span class="mono">{formatTime(pihole.last_recovery_ms)}</span>{/if}
-                </div>
-                <div class="small muted">{data?.integrations?.dns_correlation_note ?? 'DNS correlation is supporting evidence only and never triggers automatic traffic blocking.'}</div>
-              </div>
-              <div>
-                <div class="section-title" style="margin-top: 0">Top queried domains</div>
-                <BarList items={piholeTopDomains} empty="No Pi-hole domain statistics yet." />
-              </div>
-            </div>
-          </Disclosure>
-        {:else if pihole.enabled}
-          <p class="small muted">{pihole.last_error ?? 'Waiting for the first Pi-hole poll to complete.'} Packet processing and enforcement are unaffected.</p>
-        {:else}
-          <div class="row wrap between">
-            <p class="small muted" style="max-width: 680px">Pi-hole integration is disabled. Axion operates normally without it; enable it in Integrations to view read-only DNS statistics and DNS-to-flow correlation evidence.</p>
-            <a class="btn small" href="#/integrations">Configure Pi-hole</a>
-          </div>
-        {/if}
-      </div>
-    </section>
-  {/if}
 
   {#if onboarding}
     <section class="panel mt-16">
@@ -981,7 +605,7 @@
 <style>
   .first-answers {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
     gap: 12px;
     margin-bottom: 16px;
   }
@@ -990,6 +614,32 @@
     flex-direction: column;
     gap: 8px;
     min-width: 0;
+  }
+  .answer-card.traffic-card {
+    padding: 10px 12px;
+    gap: 5px;
+  }
+  .traffic-card .kpi-label {
+    font-size: 10.5px;
+  }
+  .traffic-card .answer-headline {
+    gap: 6px;
+  }
+  .traffic-card .answer-headline strong {
+    font-size: 14px;
+  }
+  .traffic-card p {
+    font-size: 11.5px;
+    line-height: 1.35;
+  }
+  .traffic-card .btn.small {
+    min-height: 24px;
+    padding: 2px 6px;
+    font-size: 11.5px;
+  }
+  .traffic-card .badge {
+    font-size: 10px;
+    padding: 1px 6px;
   }
   .answer-headline {
     display: flex;
@@ -1018,26 +668,7 @@
     cursor: pointer;
   }
   .link-button:hover { text-decoration: underline; }
-  .vis-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-  }
-  .check-row {
-    display: flex;
-    align-items: flex-start;
-    gap: 7px;
-  }
-  .check-row .badge {
-    min-width: 44px;
-    justify-content: center;
-  }
-  .wrap-head {
-    flex-wrap: wrap;
-  }
-  .mt-4 { margin-top: 4px; }
   @media (max-width: 1180px) {
-    .vis-grid { grid-template-columns: minmax(0, 1fr); }
     .first-answers { grid-template-columns: minmax(0, 1fr); }
   }
 </style>

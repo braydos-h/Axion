@@ -32,11 +32,11 @@
 
 ## Quick install
 
-Run this on a Linux host or in WSL to install Axion v2.4.0 with the default
+Run this on a Linux host or in WSL to install Axion v2.4.3 with the default
 Quick Monitor configuration:
 
 ```bash
-(work=$(mktemp -d) && trap 'rm -rf -- "$work"' EXIT && curl -fsSL https://github.com/braydos-h/Axion/releases/download/v2.4.0/install.sh -o "$work/install.sh" && bash "$work/install.sh")
+(work=$(mktemp -d) && trap 'rm -rf -- "$work"' EXIT && curl -fsSL https://github.com/braydos-h/Axion/releases/download/v2.4.3/install.sh -o "$work/install.sh" && bash "$work/install.sh")
 ```
 
 Press **Enter** to accept Quick Monitor. The installer verifies the signed
@@ -113,10 +113,9 @@ Encrypted payloads (TLS/QUIC data, VPN tunnels, Shadowsocks, VMess, TLS-wrapped 
 | **Observability and readiness** | Strict readiness states, a harmless bounded UDP visibility probe, configured/effective/restart-pending mode reporting, bounded telemetry counters, rate history, event ring, finalized-flow totals, audit trail, redacted diagnostics and SSE status streaming. |
 | **Optional integrations** | Read-only Pi-hole v6 DNS visibility with bounded polling, backoff and DNS-to-flow correlation; built-in kernel WireGuard ingress with client config generation, peer management, optional nftables NAT and capture of decrypted client traffic. Both are disabled by default. |
 | **Offline investigation** | `axion demo` replays embedded deterministic captures through the real engine with no privileges or network; `axion inspect --pcap FILE --serve` opens a loopback read-only workbench for any capture; JSON, JSONL and packet-header JSONL reports are available. |
-| **Optional gateway** | Opt-in typed zones/interfaces (WAN, LAN, Guest, IoT, VPN, custom), stateful nftables/conntrack firewall with ordered allow/drop/reject rules, groups, counters, rate limits and bounded logs; IPv4 masquerade/SNAT/DNAT/port-range/hairpin NAT (IPv6 filtering/routing independent, no IPv6 NAT); deterministic compiler; privileged narrow-scope `axion-gateway-helper` with preview/diff, locked apply, `nft -c` validation, durable snapshot/journal, detached rollback watchdog, fresh-connection confirmation, drift/foreign-table refusal, startup recovery, manual/local emergency recovery and last-known-good restore; live conntrack view and rule counters |
-| **History and devices** | Opt-in SQLite traffic history (bundled SQLite 3.55.0 with WAL-reset fix verified, nonblocking bounded handoff, allowlist metadata, hostname opt-in, indexes, deterministic cursor paging, retention/purge, bounded loss/failure metrics); opt-in passive device inventory from flows, zone context, neighbor table and Pi-hole hints with stable IDs, suspension on ambiguous reuse/late L2, persisted edits/groups, undo and gateway-armed scoped policies |
+| **Traffic history** | Opt-in SQLite traffic history (bundled SQLite 3.55.0 with WAL-reset fix verified, nonblocking bounded handoff, allowlist metadata, hostname opt-in, indexes, deterministic cursor paging, retention/purge, bounded loss/failure metrics) |
 | **Multi-queue NFQUEUE** | Contiguous validated `firewall.queue_count` (1–64) with one socket and ordered worker per queue, bind-all-before-activate with partial-failure unwind, per-queue health/drops/errors/latency histogram, queue-count transitions/rollback, and reproducible inline benchmark harness |
-| **Packaging and lifecycle** | Standalone `install.sh` with Quick Monitor defaults, generated token and loopback console, systemd unit with minimal capabilities, signed-release verification workflow, known-good snapshots and automatic rollback, update/repair/diagnostics/uninstall, x86_64/aarch64 release archives, an in-console update checker plus signed updater (Updates page) backed by a narrow root systemd helper, and an optional separate gateway helper unit |
+| **Packaging and lifecycle** | Standalone `install.sh` with Quick Monitor defaults, generated token and loopback console, systemd unit with minimal capabilities, signed-release verification workflow, known-good snapshots and automatic rollback, update/repair/diagnostics/uninstall, x86_64/aarch64 release archives, and an in-console update checker plus signed updater (Updates page) backed by a narrow root systemd helper |
 
 ## Detection coverage
 
@@ -203,7 +202,7 @@ Download an archive matching your architecture, verify its checksum, extract it
 and try the binary:
 
 ```bash
-VERSION=2.4.0
+VERSION=2.4.3
 ARCH=x86_64   # or aarch64
 
 curl -fLO "https://github.com/braydos-h/Axion/releases/download/v${VERSION}/axion-v${VERSION}-linux-${ARCH}.tar.gz"
@@ -349,11 +348,7 @@ axion demo [--bind ADDR] [--max-sessions N]       # isolated embedded fixture re
 axion doctor [--json]                             # environment/deployment preflight checks
 axion config example                              # print the documented sample config
 axion config check                                # validate config and rules
-axion gateway status|preview|apply|confirm|rollback|restore-last-good|counters|connections
 axion history stats|query|daily|purge|retention   # persisted traffic history operations
-axion devices list|show|edit|arm|undo             # passive inventory and scoped policy edits
-axion gateway-helper --serve [--state-dir DIR] [--socket PATH]
-axion gateway-helper --emergency-recover|--restore-last-good|--status
 ```
 
 Global options are `--config FILE` and `--verbose`/`-v` (repeat for debug/trace);
@@ -438,13 +433,12 @@ sudo axion --config config/axion.inline.example.toml start
 `firewall.fail_open = true` sets the kernel NFQUEUE fail-open flag; `false`
 (fail-closed) is independent of the separate Axion parser-error policy
 (`firewall.parser_fail_open`, which inherits `fail_open` when unset). Both are
-also independent of the nftables `bypass` flag (no-listener accept) used by
-the gateway DPI queue chain. `firewall.queue_count` preserves single-queue
+also independent of the nftables `bypass` flag (no-listener accept) that can be
+added to queue rules. `firewall.queue_count` preserves single-queue
 defaults at `1` and binds a contiguous range (`queue_num .. queue_num +
 queue_count - 1`) with ordered per-queue workers; zero, >64, overflow beyond
 65535 and queue-slot overcommit are rejected. REJECT rules are enforced as
-DROP in standalone NFQUEUE (the managed gateway compiles real kernel reject
-rules instead). Never enable enforcement on a host you need to keep reachable
+DROP in NFQUEUE. Never enable enforcement on a host you need to keep reachable
 without an out-of-band console and a tested rescue path. Read
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) before enforcing.
 
@@ -463,9 +457,7 @@ Axion uses TOML with strict validation: unknown keys are rejected. Copy
 | `[api]` | Bind address, token, `allowed_hosts`, `cookie_secure`, request body limit, insecure-remote guard |
 | `[telemetry]` | Sampling interval, rate-history duration, detection logging |
 | `[firewall]` | NFQUEUE number/count (`queue_count`), max length, batch size, kernel fail-open and parser-error policy, management bypasses, reject emulation |
-| `[gateway]` | Opt-in zones/interface bindings, host and zone policies, groups, rules, IPv4 NAT, DPI queue integration, confirmation timeout/forwarding opt-in |
 | `[history]` | Opt-in SQLite traffic history path/retention/disk/channel/batch and hostname-retention settings |
-| `[devices]` | Opt-in passive device inventory and bounded observation settings |
 | `[detection]` | Master toggle, QUIC Initial, TLS fingerprints and heuristic toggles |
 | `[policy]` | Default action, allow overrides, global allow/block CIDRs |
 | `[integrations.pihole]` | Optional read-only Pi-hole v6 connector (disabled by default) |
@@ -587,13 +579,11 @@ Node.js runtime, CDN, telemetry service or external asset. The full guide is in
 | **Detections and quality review** | **Demo Lab** |
 | ![Detections](docs/assets/console-detections.png) | ![Demo Lab](docs/assets/console-demo-lab.png) |
 
-- **Operator console**: first-screen answer cards for "Am I seeing traffic?", "What was
-  detected?" and "What would happen if I enabled blocking?", followed by
-  visibility checks, warnings, counters and configured/effective/restart-pending
-  mode. Gateway (zones, preview/diff, apply/confirm/rollback, counters, live
-  connections), Traffic History (filters, cursor paging, daily totals,
-  retention, purge) and Devices (evidence, groups, scoped policy preview/undo)
-  are included; all read-only views work without a token.
+- **Operator console**: persistent top status banner combining compact traffic state
+  with CPU/RSS/uptime/worker/mode/threshold metrics, followed by first-screen answer
+  cards for "Am I seeing traffic?" and "What was detected?" plus configured/effective/
+  restart-pending mode. Traffic History (filters, cursor paging, daily totals,
+  retention, purge) is included; all read-only views work without a token.
 - **Flows and Decision Trace**: structured finding cards, handshake-stage
   timeline, action transitions, complete rule/precedence trace, enforcement
   provenance, endpoint-policy attribution and explicit "what this does not
@@ -738,9 +728,7 @@ flowchart TD
 | Logs / audit | 2,000-entry log ring; audit trail rotates at 10 MiB |
 | PCAP jobs | 20 retained, 2 running, ≤64 MiB per upload, 1 h expiry, 2,000-flow report cap |
 | NFQUEUE queues | `firewall.queue_count` 1-64 contiguous from `queue_num` (default 1); total `queue_count * queue_max_len` <= 1,048,576 slots; per-queue stats/histograms bounded |
-| Gateway helper | bounded 2 MiB request / 8 MiB response frames, 32 concurrent socket clients, token stored only as SHA-256 hash, 1 MiB rotating journal, 10-900 s confirmation window |
 | Traffic history | bounded channel `history.channel_capacity` (default 8192), batch <=4096, age <=3650 days, disk cap `history.max_bytes_mb` (default 256 MiB), WAL auto-checkpoint 1000 pages and 4 MiB journal limit; SQLite 3.55.0 bundled (>=3.51.3 enforced) |
-| Devices | `devices.max_devices` (default 4096), observations/device <=1024, hostnames <=32/device, bounded neighbor cache, 16-entry undo history, owner-only persisted `devices.json` |
 
 ### Technology stack
 
@@ -1092,20 +1080,16 @@ Contributions are licensed under GPL-3.0-only.
 | [docs/DEMOS.md](docs/DEMOS.md) | Live Demo architecture, API, security boundaries and hosting |
 | [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) | Optional Pi-hole v6 integration, configuration, correlation and security |
 | [docs/WIREGUARD.md](docs/WIREGUARD.md) | Optional WireGuard ingress, prerequisites, peer management, capture and NAT |
-| [docs/GATEWAY.md](docs/GATEWAY.md) | Managed gateway zones, firewall compiler/hook order, IPv4 NAT, DPI queue integration, privileged helper, confirmation and recovery |
 | [docs/HISTORY.md](docs/HISTORY.md) | Opt-in SQLite traffic history schema, retention, durability/loss window and queries |
-| [docs/DEVICES.md](docs/DEVICES.md) | Opt-in passive device inventory, identity/suspension rules, edits and armed scoped policies |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Reproducible inline NFQUEUE benchmark harness, methodology and measured results |
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | Measured parser field comparisons and specification licensing |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 
-## Managed gateway, history, devices and multi-queue
+## Traffic history and multi-queue
 
-- **Gateway (`[gateway]`, disabled by default):** typed zones (WAN/LAN/Guest/IoT/VPN/custom), explicit interface bindings with link state/addresses and unresolved/unassigned reporting, separate host input/output policy, validated zone-to-zone policies, deterministic nftables compiler with stable IDs, ordered allow/drop/reject rules, groups, chains/states, counters, rate limits, bounded logs, management-access preview, required IPv6 ND/PMTU rules. Hook order is DNAT (-100) -> filter (0) -> DPI queue (10) -> SNAT (100); filtering never follows a queue in one chain and DPI allows cannot override firewall denials. IPv4-only NAT: masquerade, SNAT, DNAT/port ranges, source scope, generated forward authorization and hairpin. Privileged work runs only in the narrow opt-in `axion gateway-helper` service (typed operations over a root:axion Unix socket, never raw rules/commands/root paths) with preview/diff -> lock/revision -> `nft -c -f` validation -> durable snapshot/journal -> detached watchdog -> single nftables batch (+ opt-in managed sysctls) -> verify -> fresh-connection single-use token confirmation or automatic/manual rollback, drift/foreign-table refusal, startup pending recovery, simulated-reboot last-known-good reapply and local emergency recovery. Unrelated tables are preserved and the global ruleset is never flushed. See [docs/GATEWAY.md](docs/GATEWAY.md).
 - **Traffic history (`[history]`, disabled by default):** SQLite on local Linux storage using bundled SQLite 3.55.0 (runtime check requires >= 3.51.3 WAL-reset fix), WAL bounded/checkpointed, single batching writer, nonblocking bounded finalization handoff, explicit metadata allowlist (hostnames opt-in), indexed filters, deterministic cursor paging, daily totals from finalized records only, age/disk retention and purge, bounded backlog/loss/write-failure metrics. See [docs/HISTORY.md](docs/HISTORY.md).
-- **Devices (`[devices]`, disabled by default):** passive flows, interface/zone context, local Linux neighbor entries (no active scanning) and Pi-hole cached hints; stable IDs, MAC grouping across IPv4/IPv6 privacy addresses, suspension of ambiguous reuse/late-MAC bindings with visible reasons, persisted edits/groups, undo and explicitly armed scoped policies merged into the next gateway apply+confirm. See [docs/DEVICES.md](docs/DEVICES.md).
 - **Multi-queue NFQUEUE:** validated `firewall.queue_count` (default 1, 1-64 contiguous starting at `queue_num`, bounded total slots), one socket + ordered worker per queue, bind-all-before-activate with partial-failure unwind, coordinated stop/drain/restart/queue-count changes, per-queue health/stats/drops/errors/latency, independent nftables `bypass`, kernel fail-open and parser-error policies. Reproducible benchmark harness/results: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
-- **Packaging/release:** release publication now requires signed manifests and successful checks/binaries; provisioning the production signing secret and issuing a new signed release is a documented maintainer step (see [docs/RELEASING.md](docs/RELEASING.md)). The optional `packaging/axion-gateway-helper.service` unit is separate from the passive `axion.service` and is not installed automatically by Quick Monitor.
+- **Packaging/release:** release publication now requires signed manifests and successful checks/binaries; provisioning the production signing secret and issuing a new signed release is a documented maintainer step (see [docs/RELEASING.md](docs/RELEASING.md)).
 
 ## License
 
@@ -1114,3 +1098,7 @@ REALITY source trees are not part of this project. Axion implements JA3/JA3S
 (Salesforce, BSD-3-Clause) and JA4 (FoxIO, BSD-3-Clause) from published format
 descriptions; see [docs/DETECTION.md](docs/DETECTION.md#tls) and
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#specification-licensing).
+
+### In-progress v2.5 research tooling
+
+The working tree adds a controlled [browser lab](docs/BROWSER-LAB.md), an aggregate [Detection Accuracy](docs/DETECTION-ACCURACY.md) view, a bounded metadata-only [Packet Explorer](docs/PACKET-EXPLORER.md), and a live-snapshot [Visibility](docs/VISIBILITY.md) view. These are partial research features; consult their limitations and the [work checklist](docs/V2.5-CHECKLIST.md) before drawing conclusions. The browser workload is not yet correlated with Axion observations.

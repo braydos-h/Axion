@@ -39,8 +39,7 @@ Only an explicit projection is stored (`HistoryRecord`):
   packets;
 - policy result: verdict/action, blocked flag, matched rule, primary
   protocol and detected protocol IDs;
-- context: interface, zone, `traffic_source` (`live`, `replay`, `synthetic`),
-  optional resolved `device_id`;
+- context: interface, zone and `traffic_source` (`live`, `replay`, `synthetic`);
 - optional hostname: only when `history.retain_hostnames = true` (SNI first,
   else first DNS name). Disabled by default; no raw payloads, credentials,
   tokens, evidence arrays, finding objects or full URLs are ever persisted.
@@ -52,11 +51,12 @@ replay data are not mixed with live data.
 ## Schema, migrations and indexes
 
 Schema version is tracked with `PRAGMA user_version` and a `schema_migrations`
-table (migration 1 creates `flows` and indexes). Migrations run in a
-transaction; a database with a newer schema version is refused instead of
-being modified. Indexes cover time ordering `(ended_ms DESC, run_id,
-flow_instance_id)`, start time, source/destination addresses, ports, protocol,
-matched rule, verdict/blocked, device and traffic source. `auto_vacuum =
+table (migration 1 creates `flows` and indexes; migration 2 removes the retired
+`device_id` column and its index). Migrations run in a transaction; a database
+with a newer schema version is refused instead of being modified. Indexes cover
+time ordering `(ended_ms DESC, run_id, flow_instance_id)`, start time,
+source/destination addresses, ports, protocol, matched rule, verdict/blocked
+and traffic source. `auto_vacuum =
 INCREMENTAL` is selected before schema creation so retention/purge can shrink
 the database file; `VACUUM` is used when incremental vacuum leaves disk over
 the configured cap.
@@ -106,7 +106,7 @@ availability rather than pretending writes succeeded when storage fails.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/v1/history` | filters `from_ms`, `to_ms`, `device`, `address`, `src`, `dst`, `port`, `protocol`, `rule`, `verdict`, `blocked`, `traffic_source`, `zone`, `interface`, `limit`, `cursor`; deterministic keyset cursor order `ended_ms DESC, run_id ASC, flow_instance_id ASC`; returns page, totals and definitions |
+| `GET /api/v1/history` | filters `from_ms`, `to_ms`, `address`, `src`, `dst`, `port`, `protocol`, `rule`, `verdict`, `blocked`, `traffic_source`, `zone`, `interface`, `limit`, `cursor`; deterministic keyset cursor order `ended_ms DESC, run_id ASC, flow_instance_id ASC`; returns page, totals and definitions |
 | `GET /api/v1/history/stats` | availability, SQLite version/mode, backlog, drops/loss, write failures, flush/checkpoint times, disk/db/wal bytes, record counts, retention |
 | `GET /api/v1/history/daily` | daily upload/download/flows totals and definition |
 | `POST /api/v1/history/purge` | `{all: true}` or `{before_ms}`; audited |

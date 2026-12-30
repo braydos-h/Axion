@@ -260,7 +260,7 @@ export function visibilityResultView(result: ReadinessTestResult | null | undefi
     guidedCheck: guided,
     recovery: [
       guided ?? 'Generate ordinary traffic through the selected path (for example browse or run curl), then check Packets total and Last packet.',
-      'A VPS or remote server only sees traffic that traverses it. Traffic between other hosts needs IPv4 forwarding (gateway) and must cross the captured interface.',
+      'A host only sees traffic that reaches it. Traffic between other hosts that never traverses this host cannot be observed.',
       'Locally terminated traffic is invisible to a non-loopback interface unless outgoing frames are included; a WireGuard tunnel requires the tunnel interface or WireGuard capture.',
       'Check CAP_NET_RAW / service capabilities and any capture error in Capture & Enforcement or System.',
     ],

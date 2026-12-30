@@ -1,6 +1,5 @@
 //! Inline enforcement backend. NFQUEUE supports ACCEPT and DROP directly;
-//! REJECT is deliberately enforced as DROP (kernel-side gateway rules provide
-//! ICMP/TCP-reset reject semantics). Supports one or more contiguous queues,
+//! REJECT is deliberately enforced as DROP. Supports one or more contiguous queues,
 //! each with its own socket and ordered verdict worker sharing the engine's
 //! flow table.
 

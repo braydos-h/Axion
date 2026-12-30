@@ -22,9 +22,7 @@ separately configured).
 - [Alerts](#alerts)
 - [Integrations](#integrations)
 - [WireGuard](#wireguard)
-- [Gateway](#gateway)
 - [Traffic history](#traffic-history)
-- [Devices](#devices)
 - [Updates](#updates)
 - [System and diagnostics](#system-and-diagnostics)
 - [Legacy endpoints](#legacy-endpoints)
@@ -218,10 +216,9 @@ Readiness is authenticated like other `/api/*` routes when a token is configured
   `configured_worst_case_reassembly_bytes`
   (`max_flows × max_reassembly_bytes × 2`), `memory_budget_exceeded` and
   `notes`. Recommendations reserve at least half of available memory.
-- `observed_scope`: `interface`, `backend`, `capture_source`, `gateway`
-  (`net.ipv4.ip_forward`), `include_outgoing`, `promiscuous`, `directions`,
-  `wireguard_tunnel`
-- `warnings` (non-gateway host, non-loopback interface scope, WireGuard capture
+- `observed_scope`: `interface`, `backend`, `capture_source`,
+  `include_outgoing`, `promiscuous`, `directions`, `wireguard_tunnel`
+- `warnings` (non-loopback interface scope, WireGuard capture
   mismatch, per-packet inline caveat, configured worst-case reassembly budget
   above available host memory)
 - `checks`: `[{id, status: "pass"|"warn"|"fail"|"info", detail}]` for `setup`,
@@ -396,7 +393,7 @@ cache entries/payloads; `flow_reuses` counts atomic tuple-reuse resets.
 
 ```text
 event: status
-data: {"version":"2.4.0","mode":"monitor", ... }
+data: {"version":"2.4.3","mode":"monitor", ... }
 ```
 
 `curl -N http://127.0.0.1:8787/api/v1/stream` is useful for debugging. At most
@@ -754,31 +751,6 @@ printf 'header = "X-Axion-Token: %s"\n' "$(sudo cat /etc/axion/axion.token)" \
   | curl -sS -K - http://127.0.0.1:8787/api/v1/readiness
 ```
 
-## Gateway
-
-Opt-in `[gateway]` management. The API process itself has no nftables privilege;
-all mutations go through the narrow root-owned `axion gateway-helper` Unix
-socket. Preview is a read-only POST (allowed without a token like other
-validation/simulation endpoints); all other mutations require authentication and
-are audited (confirmation tokens are never included in audit logs).
-
-| Endpoint | Body / query | Result |
-|---|---|---|
-| `GET /api/v1/gateway` (`/status`) | - | configured spec/preview, helper status, configured-vs-effective, pending, zones, management preview, queue plan, warnings/blockers, enforcement state |
-| `POST /api/v1/gateway/preview` | optional `{spec}` or `{config_toml}` (default current config) | preview/diff, blockers, warnings, management effect, compiled script, `nft -c` validation (if helper present; read-only fallback otherwise) |
-| `POST /api/v1/gateway/apply` | `{base_revision, timeout_seconds?}` | validates/previews, binds required NFQUEUE workers, applies revision, returns `revision`, `expires_at_ms`, one-time `confirmation_token`, preview/diff |
-| `POST /api/v1/gateway/confirm` | `{revision, token}` | verifies a fresh TCP management connection to `/api/health` then helper confirms token hash/deadline/drift; token is single-use |
-| `POST /api/v1/gateway/rollback` | `{}` | restores pending snapshot or previous confirmed last-known-good |
-| `POST /api/v1/gateway/restore-last-good` | `{}` | repairs drift / restores latest confirmed last-known-good |
-| `GET /api/v1/gateway/counters` | - | per-rule `packets`/`bytes` aggregated from nftables comments plus configured rule metadata (available flag/error) |
-| `GET /api/v1/gateway/connections` | `src,dst,port,protocol,state,limit` | bounded read-only conntrack view (never flushes shared conntrack state; procfs or bounded ctnetlink dump fallback when `CONFIG_NF_CONNTRACK_PROCFS` is disabled) |
-
-Typical conflict/error helper codes are surfaced in `details.helper_code`:
-`stale_revision`, `pending_exists`, `busy`, `stale_confirmation`,
-`invalid_token`, `expired`, `no_pending`, `drift_detected`, `foreign_table`
-(HTTP 409), `validation_failed`/`nft_validation_failed` (422), and unavailable
-helper/queue bind/management reachability (503).
-
 ## Traffic history
 
 Opt-in `[history]` SQLite persistence. GET endpoints are read-only; purge and
@@ -786,21 +758,12 @@ retention require authentication/CSRF and are audited.
 
 | Endpoint | Body / query | Result |
 |---|---|---|
-| `GET /api/v1/history` | `from_ms`, `to_ms`, `device`, `address`, `src`, `dst`, `port`, `protocol`, `rule`, `verdict`, `blocked`, `traffic_source`, `zone`, `interface`, `limit` (1-1000), `cursor` | finalized allowlisted records ordered `ended_ms DESC, run_id, flow_instance_id`, aggregate totals for the filter, deterministic `next_cursor`/`has_more`, definitions and stats |
+| `GET /api/v1/history` | `from_ms`, `to_ms`, `address`, `src`, `dst`, `port`, `protocol`, `rule`, `verdict`, `blocked`, `traffic_source`, `zone`, `interface`, `limit` (1-1000), `cursor` | finalized allowlisted records ordered `ended_ms DESC, run_id, flow_instance_id`, aggregate totals for the filter, deterministic `next_cursor`/`has_more`, definitions and stats |
 | `GET /api/v1/history/stats` | - | enabled/available/writer alive, SQLite version/mode/schema, backlog/capacity, dropped queue-full/db-unavailable/disk-limit, write failures, pruned/purged counts, last flush/checkpoint, disk/db/WAL bytes, record range, durability/daily-total definitions |
 | `GET /api/v1/history/daily` | `from_ms,to_ms` | daily finalized flow/upload/download totals (bucketed by `ended_ms` UTC day, never double-counted with active snapshots) |
 | `POST /api/v1/history/purge` | `{all?: bool, before_ms?: u64}` (one required) | deleted rows, remaining rows, scope and updated stats |
 | `POST /api/v1/history/retention` | `{max_age_days, max_bytes_mb}` | validated persisted override and updated stats |
 
-## Devices
+## Offline PCAP packet timeline (in progress)
 
-Opt-in `[devices]` passive inventory. GET endpoints work read-only; PUT/POST
-mutations require authentication and are audited.
-
-| Endpoint | Body / query | Result |
-|---|---|---|
-| `GET /api/v1/devices` | `zone, group, status, q` | `devices` list with stable ID, name/group, zone/interfaces, MACs/IPs, evidence/confidence, first/last seen, status (`online|stale|unknown|suspended`), suspension reason, active vs finalized traffic totals, blocked events, hostnames, policy and preview, edit/undo flags |
-| `GET /api/v1/devices/{id}` | - | device detail, observations with evidence/confidence/suspension, edit history depth/current edit, policy preview |
-| `PUT /api/v1/devices/{id}` | `{name?, group?, policy?: {action, armed?}, clear_policy?}` | persists edit with undo history; returns device + scoped-rule preview; arming true requires active confirmed gateway |
-| `POST /api/v1/devices/{id}/undo` | `{}` | restores previous persisted edit |
-| `POST /api/v1/devices/{id}/policy/arm` | `{armed: bool}` | explicitly arms/disarms scoped policy (rejected with `gateway_not_active` unless gateway active); armed rules merge into next gateway preview/apply+confirm |
+Existing PCAP job detail responses include additive `report.packet_timeline` and `report.packet_timeline_omitted` fields when a report is available. The timeline is the first at most 1,000 capture-order records, and `packet_timeline_omitted` is the count beyond that prefix. Each record contains ordinal, relative milliseconds (nullable), captured and original byte counts, link type, parse status, truncation, endpoint/transport metadata, optional TCP flags and flow ID, current protocol and finding metadata, and a simulated policy disposition. A `fields` array supplies decoded header field name, value, layer, byte offset and length, parser status, interpretation, and evidence source when supported; offsets are relative to the captured record and unavailable fields are omitted. No raw bytes or application payload are returned. Existing job retention, upload limits, access control and error behavior apply. No packet pagination endpoint has been added. The live Visibility view consumes existing `/api/v1/flows` and `/api/v1/catalog` endpoints; its sampled counts are computed in-browser.

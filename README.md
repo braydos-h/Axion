@@ -52,6 +52,18 @@ listener as the HTTP management API.
 
 ![Axion operator console - Overview](docs/assets/console-overview.png)
 
+### Detects
+
+**Proxies and tunnels:** SOCKS4, SOCKS4a, SOCKS5, SOCKS5 UDP, HTTP CONNECT, HTTP forward proxy, plaintext VLESS, plaintext Trojan
+
+**Protocols and metadata:** TLS (SNI, ALPN, JA3, JA3S, JA4), QUIC, HTTP/1, HTTP/2, gRPC, WebSocket, DNS
+
+**VPN and encrypted transports:** WireGuard, OpenVPN, IKEv2/NAT-T, DTLS, SSH, ESP
+
+**Heuristics:** opaque encrypted streams (TCP/UDP), REALITY, XTLS
+
+Encrypted payloads (TLS/QUIC data, VPN tunnels, Shadowsocks, VMess, TLS-wrapped VLESS/Trojan) are not decrypted. See [Detection coverage](#detection-coverage) for confidence levels and [detection methodology](docs/DETECTION.md) for limitations.
+
 ## Table of contents
 
 - [Overview](#overview)

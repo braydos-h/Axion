@@ -236,7 +236,7 @@
               binary and is not offered for download.
             </p>
             <ul class="aside-links">
-              <li><a class="link-arrow" href={href('/docs/release-notes-v2-3-0/')}>v2.3.0 release notes <ArrowRight size={14} strokeWidth={1.9} aria-hidden="true" /></a></li>
+              <li><a class="link-arrow" href={href('/docs/release-notes-v2-4-0/')}>v2.4.0 release notes <ArrowRight size={14} strokeWidth={1.9} aria-hidden="true" /></a></li>
               <li><a class="link-arrow" href={repoMeta.links.changelog} target="_blank" rel="noopener noreferrer">CHANGELOG.md <ArrowUpRight size={13} strokeWidth={1.9} aria-hidden="true" /></a></li>
             </ul>
           </div>

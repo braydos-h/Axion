@@ -24,7 +24,7 @@ were preserved.
 
 | Item | Status | Changed paths (primary) | Observable behavior and verification |
 |---|---|---|---|
-| **1. Verified signed releases** | Offline verification passed; production signing explicitly pending | `.github/workflows/release.yml`, `.github/workflows/build.yml`, `scripts/release-sign.sh`, `scripts/release-publish.sh`, `scripts/test-release-workflow.sh`, `docs/RELEASING.md`, `README.md`, `CHANGELOG.md` | `publish` now requires `verify-tag` + `checks` + `binaries`; no unsigned branch; signing secret scoped to one step with private temp files and trap cleanup; public key must match both `packaging/release-key.pub` and `install.sh`; staged assets require both archives, `install.sh`, `SHA256SUMS`, `manifest.json`, `manifest.json.sig`; signature/version/arch/name/size/digest and offline installer/installed-updater smoke checks verified before draft promotion. WSL `scripts/test-release-workflow.sh`: **42/42 passed** with throwaway keys/temp trust fixtures/stub `gh`, rejecting tamper/wrong key/arch/version/missing signature/staged mismatch; committed anchors unchanged. `vps`/`oracle`: N/A (no deployment). Production Github release verification remains pending maintainer provisioning (see Blockers). |
+| **1. Verified signed releases** | Passed (offline + production signed release) | `.github/workflows/release.yml`, `.github/workflows/build.yml`, `scripts/release-sign.sh`, `scripts/release-publish.sh`, `scripts/test-release-workflow.sh`, `docs/RELEASING.md`, `README.md`, `CHANGELOG.md` | `publish` now requires `verify-tag` + `checks` + `binaries`; no unsigned branch; signing secret scoped to one step with private temp files and trap cleanup; public key must match both `packaging/release-key.pub` and `install.sh`; staged assets require both archives, `install.sh`, `SHA256SUMS`, `manifest.json`, `manifest.json.sig`; signature/version/arch/name/size/digest and offline installer/installed-updater smoke checks verified before draft promotion. WSL `scripts/test-release-workflow.sh`: **42/42 passed** with throwaway keys/temp trust fixtures/stub `gh`, rejecting tamper/wrong key/arch/version/missing signature/staged mismatch; committed anchors unchanged. `vps`/`oracle`: N/A (no deployment). Production verification completed with **v2.4.0** Release workflow run `52706726832`: signed manifest and both archives published, signature/checksums verified, and offline signed installer staging passed; see `lab/reports/release-v2.4.0/`. |
 | **2. Stateful firewall** | Passed | `src/config/gateway.rs`, `src/gateway/compiler.rs`, `src/firewall/{mod.rs,nfqueue.rs}`, `src/flow/mod.rs`, `src/runtime.rs`, `src/api/{gateway.rs,system.rs}`, `src/gateway/helper.rs`, `web/src/routes/Gateway.svelte`, `docs/GATEWAY.md` | Deterministic nftables/conntrack compiler with stable IDs, groups, ordered allow/drop/reject, invalid-state drop, defaults, counters, rate limits, bounded log chains, separate hook priorities DNAT (-100) → filter (0) → DPI queue (10) → SNAT (100), rejection vs NFQUEUE drop emulation, management preview, queue-plan/readiness and read-only conntrack view (procfs or bounded ctnetlink fallback when `CONFIG_NF_CONNTRACK_PROCFS` is disabled). Lab checks cover input/output/forward, replies, unsolicited/invalid state, reject vs drop timing, counters, DPI off/monitor/enforce/unavailable/disarmed, no duplicate legacy queueing, and sentinel table preservation. **WSL/vps/oracle: 133/133 lab checks each.** Unit suite 360 passed each host. |
 | **3. Interfaces and zones** | Passed | `src/config/gateway.rs`, `src/gateway/interfaces.rs`, `src/gateway/compiler.rs`, `src/api/gateway.rs`, `web/src/routes/Gateway.svelte`, `config/axion.example.toml`, `docs/GATEWAY.md` | Typed WAN/LAN/Guest/IoT/VPN/custom zones with live link/address/membership discovery, unresolved/unassigned reporting, forwarding readiness, overlap/duplicate/ambiguous/unknown-interface validation, no name-based trust, unassigned interfaces denied by default, separate host input/output policy, management-access preview, required IPv6 ND/PMTU allowances. Lab checks prove WAN/Guest/IoT/VPN isolation, LAN egress and management reachability on WSL, `vps` and `oracle`. |
 | **4. NAT and port forwarding** | Passed | `src/config/gateway.rs`, `src/gateway/compiler.rs`, `src/api/gateway.rs`, `web/src/routes/Gateway.svelte`, `docs/GATEWAY.md` | Explicit IPv4 masquerade, SNAT, TCP/UDP DNAT, port ranges, source scoping, generated forward authorization and hairpin NAT; IPv6 filter/routing independent and IPv6 NAT explicitly unsupported; conflict/overlap/range/management validation and preview parity. Live lab checks verify translated addresses at endpoints, replies, hairpin from another LAN client, denied ports/sources, mapping removal, rollback and established-session behavior without flushing conntrack. **WSL/vps/oracle: all NAT checks in 133/133 passed.** |
@@ -195,21 +195,20 @@ names in all three `lab.json` files):
 
 ## Remaining blockers / coverage notes
 
-1. **Production signed-release verification — explicitly pending (maintainer
-   only).** The repository trust anchors (`packaging/release-key.pub` and the
-   embedded `install.sh` key) were not changed. A maintainer must provision the
-   matching Ed25519 private key into GitHub Actions secret
-   `AXION_RELEASE_SIGNING_KEY` and issue a new signed `vX.Y.Z` release; no
-   push/tag/publish/secret change was done in this session. Smallest step:
-   ```bash
-   gh secret set AXION_RELEASE_SIGNING_KEY --repo braydos-h/Axion \
-     < /secure/axion-release-key.pem
-   # then tag a matching Cargo.toml version and push the tag through the
-   # repository's normal release process (verify-tag -> checks -> binaries ->
-   # release-sign/publish); production verification is pending that run.
-   ```
-   Offline proof for the workflow is complete (42/42 tests); production
-   verification remains blocked until that signed release exists.
+1. **Production signed-release verification - completed.** The repository
+   trust anchors (`packaging/release-key.pub` and the embedded `install.sh`
+   key) were not changed. The matching Ed25519 signing key was provisioned as
+   GitHub Actions secret `AXION_RELEASE_SIGNING_KEY`, and tag `v2.4.0`
+   (commit `2a41fe3c5087169d27eca414d484fcf0efb8c50b`) published successfully
+   through Release workflow run
+   [52706726832](https://github.com/braydos-h/Axion/actions/runs/52706726832).
+   The published `manifest.json`/`manifest.json.sig`, both Linux archives,
+   `install.sh` and `SHA256SUMS` were downloaded and verified locally against
+   `packaging/release-key.pub`; `openssl pkeyutl -verify` reported
+   `Signature Verified Successfully`, `sha256sum --check` passed, archive
+   architectures were x86-64/aarch64, and the downloaded signed archive was
+   installed offline to a temporary `--destdir` (`axion 2.4.0`). Evidence is in
+   `lab/reports/release-v2.4.0/release-info.txt`.
 2. **aarch64 runtime verification — not available in this environment.** Both
    remote hosts are x86_64 and WSL lacks `aarch64-linux-gnu-gcc`, so the
    cross-`cargo check` stopped in bundled SQLite's C compiler probe; this is a

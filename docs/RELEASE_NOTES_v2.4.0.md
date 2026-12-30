@@ -1,5 +1,8 @@
 # Axion v2.4.0 - Managed Gateway, Traffic History, Devices and Multi-Queue NFQUEUE
 
+Release notes for Axion v2.4.0: opt-in managed gateway, traffic history,
+passive device inventory, multi-queue NFQUEUE and mandatory signed releases.
+
 ## Highlights
 
 - **Opt-in managed gateway (`[gateway]`)**: typed WAN/LAN/Guest/IoT/VPN/custom

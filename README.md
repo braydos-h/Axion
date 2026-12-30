@@ -265,7 +265,9 @@ no release signature. Transfer installers only over a trusted channel.
 > historical v2.3.0 release was published before this requirement without
 > signed manifest assets. Starting with v2.4.0, releases require
 > `manifest.json`/`manifest.json.sig` and both archives verified against the
-> committed trust anchors (see [docs/RELEASING.md](docs/RELEASING.md)).
+> committed trust anchors; v2.4.0 was published through that workflow and its
+> signature/checksums were verified against `packaging/release-key.pub` (see
+> [docs/RELEASING.md](docs/RELEASING.md) and `lab/reports/release-v2.4.0/`).
 
 ### What Quick Monitor installs
 

@@ -555,7 +555,7 @@ fn interface_name_by_index(index: u32) -> Option<String> {
     if index == 0 || index > i32::MAX as u32 {
         return None;
     }
-    let mut buf = [0i8; libc::IF_NAMESIZE];
+    let mut buf: [libc::c_char; libc::IF_NAMESIZE] = [0; libc::IF_NAMESIZE];
     // SAFETY: buf is a valid writable buffer of IF_NAMESIZE bytes; if_indextoname
     // writes at most IF_NAMESIZE bytes including the NUL terminator.
     let ptr = unsafe { libc::if_indextoname(index, buf.as_mut_ptr()) };

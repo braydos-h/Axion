@@ -13,9 +13,11 @@ asset set, and only then promotes the draft. Missing, malformed or mismatched
 signing material fails the job before any draft exists; there is **no unsigned
 publication branch**. The historical v2.3.0 release predates this requirement
 and was published without manifest assets; v2.4.0 is the first release
-prepared through the mandatory signed workflow, with both archives verified
-against the committed trust anchors. The standalone `install.sh` is published
-as a release asset and must work on its own in an empty directory.
+published through the mandatory signed workflow, with both archives verified
+against the committed trust anchors (Release workflow run 52706726832, assets
+verified locally; evidence in `lab/reports/release-v2.4.0/`). The standalone
+`install.sh` is published as a release asset and must work on its own in an
+empty directory.
 When `docs/RELEASE_NOTES_<tag>.md` exists the workflow uses it as the release
 body; otherwise it falls back to GitHub's generated notes.
 
@@ -181,8 +183,9 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
   gh secret set AXION_RELEASE_SIGNING_KEY --repo braydos-h/Axion < /secure/axion-release-key.pem
   ```
   Push a matching `vX.Y.Z` tag to publish a signed release. v2.4.0 is the
-  first release prepared through this mandatory signed workflow; offline tests
-  use isolated throwaway keys/trust fixtures and a stubbed publisher
+  first release published through this mandatory signed workflow and its
+  signature/assets were verified; offline tests use isolated throwaway
+  keys/trust fixtures and a stubbed publisher
   (`scripts/test-release-workflow.sh`) and never modify the committed trust
   anchors.
 - The signing secret is exposed only to the single `release-sign.sh` step via

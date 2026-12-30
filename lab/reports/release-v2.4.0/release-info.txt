@@ -1,0 +1,43 @@
+Axion v2.4.0 production signed release verification
+
+Tag: v2.4.0
+Tagged commit: 2a41fe3c5087169d27eca414d484fcf0efb8c50b (Merge pull request #33)
+Release URL: https://github.com/braydos-h/Axion/releases/tag/v2.4.0
+Published at: 2026-12-30T08:07:18Z
+Release workflow: https://github.com/braydos-h/Axion/actions/runs/52706726832
+Workflow conclusion: success (verify-tag, checks, binaries x86_64+aarch64, publish)
+Signed manifest git_commit: 2a41fe3c5087169d27eca414d484fcf0efb8c50b
+Signed manifest created_utc: 2026-12-30T08:06:56Z
+
+Assets (published):
+  axion-v2.4.0-linux-x86_64.tar.gz  size=8013401  sha256=8ce8bca02408c89807abd6d31b0453969368f6460a86a47a9d25fb6d01b835ea
+  axion-v2.4.0-linux-aarch64.tar.gz size=7559790  sha256=4e7f454e34f16f29dd24c0dd2ce11eccb9ba0e44546858771df4d31969f3efc0
+  install.sh                        size=176934   sha256=e69238b4e81d8301e3ecdfa62badd321c2745ae40eedaa16a11648d137664655
+  SHA256SUMS                        size=276      sha256=9eeae66b15b108596ad8a52e7d3108fd4c7b1c0440534d58f285c303a3bbdfd2
+  manifest.json                     size=522      sha256=f1b77640d619e7a423770d50d8f57ed857c737fc5504feedfb78f95d623cb2f1
+  manifest.json.sig                 size=64       sha256=149190e98ea6aafd6d400ea102273509c147609c7e6b388f3cfde64a0c9efbbd
+
+Verification performed on the published assets:
+  openssl pkeyutl -verify -pubin -inkey packaging/release-key.pub -rawin -in manifest.json -sigfile manifest.json.sig
+    => Signature Verified Successfully
+  bash scripts/release-manifest.sh verify ... --archive axion-v2.4.0-linux-x86_64.tar.gz --arch x86_64 --version 2.4.0
+    => manifest signature OK
+  bash scripts/release-manifest.sh verify ... --archive axion-v2.4.0-linux-aarch64.tar.gz --arch aarch64 --version 2.4.0
+    => manifest signature OK
+  (cd release-assets && sha256sum --check --strict SHA256SUMS)
+    => all three OK
+  file archives:
+    x86_64: ELF 64-bit LSB pie executable, x86-64
+    aarch64: ELF 64-bit LSB pie executable, ARM aarch64
+  extracted x86_64 archive ./axion --version => axion 2.4.0
+  offline signed archive install into temporary --destdir with --version 2.4.0 --profile monitor
+    => axion 2.4.0 staged; monitor config and systemd unit verified
+  => RELEASE_VERIFY_OK
+
+Notes:
+- Release title was set to "Axion v2.4.0".
+- Signing secret AXION_RELEASE_SIGNING_KEY was provisioned from the existing
+  matching offline key (public-key hash matched packaging/release-key.pub and
+  the embedded install.sh key); no private key material was printed or committed.
+- Pre-release tag iterations fixed aarch64 if_indextoname c_char portability and
+  canonical-DER comparison of the embedded release key before publication.

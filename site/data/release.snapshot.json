@@ -1,37 +1,49 @@
 {
-  "purpose": "Offline release metadata snapshot for Axion v2.3.0. Refresh before using for current downloads.",
-  "asOf": "2026-12-29",
+  "purpose": "Offline release metadata snapshot for Axion v2.4.0. Refresh before using for current downloads.",
+  "asOf": "2026-12-30",
   "release": {
-    "tag_name": "v2.3.0",
-    "name": "Axion v2.3.0",
-    "published_at": "2026-12-29T12:10:22Z",
-    "html_url": "https://github.com/braydos-h/Axion/releases/tag/v2.3.0",
+    "tag_name": "v2.4.0",
+    "name": "Axion v2.4.0",
+    "published_at": "2026-12-30T08:07:18Z",
+    "html_url": "https://github.com/braydos-h/Axion/releases/tag/v2.4.0",
     "prerelease": false,
     "draft": false,
     "assets": [
       {
-        "name": "axion-v2.3.0-linux-aarch64.tar.gz",
-        "size": 5274372,
-        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.3.0/axion-v2.3.0-linux-aarch64.tar.gz",
-        "digest": "sha256:9a242a85e45bdeb988fdb323e98c058b7b6553d4105f5395a2d2b0f44f41f729"
+        "name": "axion-v2.4.0-linux-aarch64.tar.gz",
+        "size": 7559790,
+        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.4.0/axion-v2.4.0-linux-aarch64.tar.gz",
+        "digest": "sha256:4e7f454e34f16f29dd24c0dd2ce11eccb9ba0e44546858771df4d31969f3efc0"
       },
       {
-        "name": "axion-v2.3.0-linux-x86_64.tar.gz",
-        "size": 5566272,
-        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.3.0/axion-v2.3.0-linux-x86_64.tar.gz",
-        "digest": "sha256:721a13cdd5879513fc4ca2142fb94a553460fd10649dc28c3acb84698ab453a8"
+        "name": "axion-v2.4.0-linux-x86_64.tar.gz",
+        "size": 8013401,
+        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.4.0/axion-v2.4.0-linux-x86_64.tar.gz",
+        "digest": "sha256:8ce8bca02408c89807abd6d31b0453969368f6460a86a47a9d25fb6d01b835ea"
       },
       {
         "name": "install.sh",
         "size": 176934,
-        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.3.0/install.sh",
-        "digest": "sha256:11959d4d20b90dbf62d51fd7d66ca395d337560972708e14899cb7c7f184f24c"
+        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.4.0/install.sh",
+        "digest": "sha256:e69238b4e81d8301e3ecdfa62badd321c2745ae40eedaa16a11648d137664655"
+      },
+      {
+        "name": "manifest.json",
+        "size": 522,
+        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.4.0/manifest.json",
+        "digest": "sha256:f1b77640d619e7a423770d50d8f57ed857c737fc5504feedfb78f95d623cb2f1"
+      },
+      {
+        "name": "manifest.json.sig",
+        "size": 64,
+        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.4.0/manifest.json.sig",
+        "digest": "sha256:149190e98ea6aafd6d400ea102273509c147609c7e6b388f3cfde64a0c9efbbd"
       },
       {
         "name": "SHA256SUMS",
         "size": 276,
-        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.3.0/SHA256SUMS",
-        "digest": "sha256:c22443efffebcbe137efc934e58d701faf311530199544184dac3c3990f11984"
+        "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.4.0/SHA256SUMS",
+        "digest": "sha256:9eeae66b15b108596ad8a52e7d3108fd4c7b1c0440534d58f285c303a3bbdfd2"
       }
     ]
   }

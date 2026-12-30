@@ -53,15 +53,20 @@ const GUIDE_DEFS = [
   { file: 'SECURITY.md', slug: 'security', group: 'operate', navLabel: 'Security model', order: 7 },
   { file: 'UPGRADING.md', slug: 'upgrading', group: 'operate', navLabel: 'Upgrading', order: 8 },
   { file: 'INTEGRATIONS.md', slug: 'integrations', group: 'operate', navLabel: 'Integrations', order: 9 },
-  { file: 'WIREGUARD.md', slug: 'wireguard', group: 'operate', navLabel: 'WireGuard ingress', order: 10 },
-  { file: 'API.md', slug: 'api', group: 'integrate', navLabel: 'API reference', order: 11 },
-  { file: 'TESTING.md', slug: 'testing', group: 'integrate', navLabel: 'Testing & measurement', order: 12 },
-  { file: 'COMPATIBILITY.md', slug: 'compatibility', group: 'integrate', navLabel: 'Parser compatibility', order: 13 },
-  { file: 'DEVELOPMENT.md', slug: 'development', group: 'integrate', navLabel: 'Development', order: 14 },
-  { file: 'RELEASING.md', slug: 'releasing', group: 'integrate', navLabel: 'Releasing', order: 15 },
-  { file: 'RELEASE_NOTES_v2.3.0.md', slug: 'release-notes-v2-3-0', group: 'release', navLabel: 'Release notes v2.3.0', order: 16 },
-  { file: 'RELEASE_NOTES_v2.0.0.md', slug: 'release-notes-v2-0-0', group: 'release', navLabel: 'Release notes v2.0.0', order: 17 },
-  { file: 'RELEASE_NOTES_v1.2.0.md', slug: 'release-notes-v1-2-0', group: 'release', navLabel: 'Release notes v1.2.0', order: 18 }
+  { file: 'GATEWAY.md', slug: 'gateway', group: 'operate', navLabel: 'Managed gateway', order: 10 },
+  { file: 'HISTORY.md', slug: 'history', group: 'operate', navLabel: 'Traffic history', order: 11 },
+  { file: 'DEVICES.md', slug: 'devices', group: 'operate', navLabel: 'Devices', order: 12 },
+  { file: 'WIREGUARD.md', slug: 'wireguard', group: 'operate', navLabel: 'WireGuard ingress', order: 13 },
+  { file: 'API.md', slug: 'api', group: 'integrate', navLabel: 'API reference', order: 14 },
+  { file: 'TESTING.md', slug: 'testing', group: 'integrate', navLabel: 'Testing & measurement', order: 15 },
+  { file: 'COMPATIBILITY.md', slug: 'compatibility', group: 'integrate', navLabel: 'Parser compatibility', order: 16 },
+  { file: 'BENCHMARKS.md', slug: 'benchmarks', group: 'integrate', navLabel: 'Benchmarks', order: 17 },
+  { file: 'DEVELOPMENT.md', slug: 'development', group: 'integrate', navLabel: 'Development', order: 18 },
+  { file: 'RELEASING.md', slug: 'releasing', group: 'integrate', navLabel: 'Releasing', order: 19 },
+  { file: 'RELEASE_NOTES_v2.4.0.md', slug: 'release-notes-v2-4-0', group: 'release', navLabel: 'Release notes v2.4.0', order: 20 },
+  { file: 'RELEASE_NOTES_v2.3.0.md', slug: 'release-notes-v2-3-0', group: 'release', navLabel: 'Release notes v2.3.0', order: 21 },
+  { file: 'RELEASE_NOTES_v2.0.0.md', slug: 'release-notes-v2-0-0', group: 'release', navLabel: 'Release notes v2.0.0', order: 22 },
+  { file: 'RELEASE_NOTES_v1.2.0.md', slug: 'release-notes-v1-2-0', group: 'release', navLabel: 'Release notes v1.2.0', order: 23 }
 ];
 
 // Internal progress/checkpoint notes are not part of the public documentation.

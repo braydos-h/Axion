@@ -1,9 +1,50 @@
 {
   "source": "live",
-  "fetchedAt": "2026-12-29T12:15:57.172Z",
+  "fetchedAt": "2026-12-30T08:09:10.353Z",
   "repository": "https://github.com/braydos-h/Axion",
   "truncated": false,
   "releases": [
+    {
+      "tag_name": "v2.4.0",
+      "name": "Axion v2.4.0",
+      "published_at": "2026-12-30T08:07:18Z",
+      "html_url": "https://github.com/braydos-h/Axion/releases/tag/v2.4.0",
+      "prerelease": false,
+      "draft": false,
+      "body": "# Axion v2.4.0 - Managed Gateway, Traffic History, Devices and Multi-Queue NFQUEUE\n\n## Highlights\n\n- **Opt-in managed gateway (`[gateway]`)**: typed WAN/LAN/Guest/IoT/VPN/custom\n  zones with live Linux interface discovery, separate host input/output\n  policy, validated zone policies, ordered allow/drop/reject rules, groups,\n  counters, rate limits and bounded log chains. The deterministic nftables\n  compiler emits explicit hook order DNAT (-100) -> filter (0) -> DPI queue\n  (10) -> SNAT (100), so firewall denials cannot be overridden by DPI allows\n  or fail-open verdicts.\n- **IPv4 NAT and port forwarding**: masquerade, explicit SNAT, TCP/UDP DNAT,\n  port ranges, source scoping, generated forward authorization, hairpin NAT\n  and conflict/range/management validation. IPv6 filtering and routing remain\n  independent; IPv6 NAT is explicitly unsupported. Shared conntrack state is\n  never flushed and changes apply to fresh flows.\n- **Narrow privileged helper and full recovery**: the default passive service\n  keeps only `CAP_NET_RAW`; the optional `axion-gateway-helper.service` owns\n  typed validated operations over a root-only socket. Preview/diff, lock and\n  revision check, `nft -c -f` validation, durable snapshots/journal, a detached\n  watchdog, single-batch apply, fresh-connection single-use token confirmation,\n  automatic/manual rollback, drift/foreign-table refusal, startup recovery,\n  simulated-reboot last-known-good reapply, local emergency recovery and\n  restore-last-good are covered by live namespace tests. Unrelated nftables\n  tables are preserved and the global ruleset is never flushed.\n- **Opt-in SQLite traffic history (`[history]`)**: bundled SQLite 3.55.0\n  with runtime verification of the >=3.51.3 WAL-reset fix, bounded WAL and\n  batching writer, nonblocking bounded finalization handoff, explicit metadata\n  allowlist (hostname retention opt-in), migrations, indexed filters,\n  deterministic cursor pagination, finalized-only daily totals, age/disk\n  retention, purge and bounded loss/failure metrics.\n- **Opt-in passive device inventory (`[devices]`)**: evidence from flows,\n  zone/interface context, local Linux neighbor entries and Pi-hole hints only\n  (no active scanning). Stable IDs, MAC grouping across IPv4/IPv6 privacy\n  addresses, randomized-MAC flags, separate routed/no-L2 clients, suspension\n  of ambiguous IP reuse or late-L2 bindings with visible reasons, persisted\n  names/groups/undo and explicitly armed scoped policies merged into gateway\n  apply+confirm.\n- **Multi-queue NFQUEUE**: validated contiguous `firewall.queue_count` (1-64,\n  default 1), bound slots/budget checks, one socket and ordered worker per\n  queue, bind-all-before-activate with unwind, coordinated transitions and\n  rollback, per-queue health/stats/drops/errors/latency histograms and\n  independent nftables bypass, kernel fail-open and parser-error policies.\n  Single-queue defaults are unchanged.\n- **Live conntrack view portability**: the read-only gateway connection view\n  reads `/proc/net/nf_conntrack` when available and falls back to a bounded\n  read-only ctnetlink dump on kernels built without\n  `CONFIG_NF_CONNTRACK_PROCFS`.\n- **Verified signed releases mandatory**: the release workflow requires\n  successful tag validation, CI and both architecture builds; signing material\n  is scoped to one step, must match both committed trust anchors, and signs a\n  manifest that verifies both Linux archives. The staged asset set must include\n  `install.sh`, both archives, `SHA256SUMS`, `manifest.json` and\n  `manifest.json.sig` before promotion; there is no unsigned publication path.\n\n## Verification and compatibility\n\n- Existing configurations, CLI/API clients, Quick Monitor, passive capture,\n  offline PCAP inspection, WireGuard, standalone NFQUEUE and emergency disarm\n  remain compatible. Gateway, history and device collection are opt-in and\n  disabled by default; new console pages ship in the embedded Svelte UI.\n- Validation in this release cycle includes the full Rust suite (360 library\n  tests plus integration/CLI/detection/flow/replay tests), isolated-netns\n  privileged capture/enforcement tests, **133/133** live gateway/recovery/NAT/\n  history/devices/multi-queue lab checks on WSL and both Linux 7.0 remote\n  x86_64 hosts, installer/release-workflow tests, console browser E2E and a\n  reproducible live inline NFQUEUE benchmark matrix with zero queue drops or\n  enforcement errors and all correctness checks passing. See\n  [docs/GATEWAY.md](docs/GATEWAY.md), [docs/HISTORY.md](docs/HISTORY.md),\n  [docs/DEVICES.md](docs/DEVICES.md), [docs/BENCHMARKS.md](docs/BENCHMARKS.md)\n  and `lab/reports/gateway-verification.md`.\n\n## Install and verify\n\nThe v2.4.0 release publishes `install.sh`, both Linux archives\n(`axion-v2.4.0-linux-x86_64.tar.gz`, `axion-v2.4.0-linux-aarch64.tar.gz`),\n`SHA256SUMS`, `manifest.json` and `manifest.json.sig`. Verify the manifest\nsignature with the committed public key before extracting an archive:\n\n```bash\nVERSION=2.4.0\nARCH=x86_64   # or aarch64\n\ncurl -fLO \"https://github.com/braydos-h/Axion/releases/download/v${VERSION}/axion-v${VERSION}-linux-${ARCH}.tar.gz\"\ncurl -fLO \"https://github.com/braydos-h/Axion/releases/download/v${VERSION}/manifest.json\"\ncurl -fLO \"https://github.com/braydos-h/Axion/releases/download/v${VERSION}/manifest.json.sig\"\ncurl -fLO \"https://github.com/braydos-h/Axion/releases/download/v${VERSION}/SHA256SUMS\"\n\nopenssl pkeyutl -verify -pubin -inkey packaging/release-key.pub -rawin \\\n  -in manifest.json -sigfile manifest.json.sig\nsha256sum --check --ignore-missing SHA256SUMS\ntar -xzf \"axion-v${VERSION}-linux-${ARCH}.tar.gz\"\nsudo ./install.sh --offline --archive \"./axion-v${VERSION}-linux-${ARCH}.tar.gz\" \\\n  --manifest ./manifest.json --release-key ./packaging/release-key.pub --version \"${VERSION}\"\n```\n\n`SHA256SUMS` covers both archives and `install.sh` and provides\nintegrity/transport checking; the signed manifest establishes release identity\nfor the archives. The bootstrap `install.sh` is published in the same\nco-hosted `SHA256SUMS` and should be fetched over a trusted channel or verified\nindependently. Quick Monitor remains the default first run on\n`http://127.0.0.1:8787/` with blocking off and no host firewall changes; use\n`sudo axion gateway-helper --emergency-recover` for local gateway recovery.\n",
+      "assets": [
+        {
+          "name": "axion-v2.4.0-linux-aarch64.tar.gz",
+          "size": 7559790,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.4.0/axion-v2.4.0-linux-aarch64.tar.gz"
+        },
+        {
+          "name": "axion-v2.4.0-linux-x86_64.tar.gz",
+          "size": 8013401,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.4.0/axion-v2.4.0-linux-x86_64.tar.gz"
+        },
+        {
+          "name": "install.sh",
+          "size": 176934,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.4.0/install.sh"
+        },
+        {
+          "name": "manifest.json",
+          "size": 522,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.4.0/manifest.json"
+        },
+        {
+          "name": "manifest.json.sig",
+          "size": 64,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.4.0/manifest.json.sig"
+        },
+        {
+          "name": "SHA256SUMS",
+          "size": 276,
+          "browser_download_url": "https://github.com/braydos-h/Axion/releases/download/v2.4.0/SHA256SUMS"
+        }
+      ]
+    },
     {
       "tag_name": "v2.3.0",
       "name": "Axion v2.3.0",

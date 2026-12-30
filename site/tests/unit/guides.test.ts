@@ -23,7 +23,7 @@ const guideRecords = fs
 
 describe('documentation guide preparation', () => {
   it('includes every baseline guide plus current-checkout additions', () => {
-    expect(guides).toHaveLength(18);
+    expect(guides).toHaveLength(23);
     const files = guides.map((guide) => guide.file);
     for (const baseline of [
       'CONSOLE.md',
@@ -46,6 +46,11 @@ describe('documentation guide preparation', () => {
     expect(files).toContain('COMPATIBILITY.md');
     expect(files).toContain('RELEASE_NOTES_v1.2.0.md');
     expect(files).toContain('RELEASE_NOTES_v2.0.0.md');
+    expect(files).toContain('GATEWAY.md');
+    expect(files).toContain('HISTORY.md');
+    expect(files).toContain('DEVICES.md');
+    expect(files).toContain('BENCHMARKS.md');
+    expect(files).toContain('RELEASE_NOTES_v2.4.0.md');
     expect(files).toContain('RELEASE_NOTES_v2.3.0.md');
     expect(files).not.toContain('AXION_2_PROGRESS.md');
     const sourceFiles = fs
@@ -70,6 +75,7 @@ describe('documentation guide preparation', () => {
     expect(adjacentGuides('compatibility').previous?.slug).toBe('testing');
     expect(getGuide('release-notes-v1-2-0')?.title).toContain('v1.2.0');
     expect(getGuide('release-notes-v2-0-0')?.title).toContain('v2.0.0');
+    expect(getGuide('release-notes-v2-4-0')?.title).toContain('v2.4.0');
     expect(getGuide('release-notes-v2-3-0')?.title).toContain('v2.3.0');
     expect(getGuide('missing-guide')).toBeUndefined();
     expect(guidePath('api')).toBe(`${basePath}/docs/api/`);
@@ -88,20 +94,20 @@ describe('documentation guide preparation', () => {
   });
 
   it('labels the docs revision and matches the current published release tag', () => {
-    expect(docsRevision.version).toBe('2.3.0');
+    expect(docsRevision.version).toBe('2.4.0');
     expect(docsRevision.ref).toBe('main');
-    expect(docsRevision.label).toContain('2.3.0');
-    expect(repoMeta.sourceVersion).toBe('2.3.0');
-    expect(repoMeta.latestStableTag).toBe('v2.3.0');
+    expect(docsRevision.label).toContain('2.4.0');
+    expect(repoMeta.sourceVersion).toBe('2.4.0');
+    expect(repoMeta.latestStableTag).toBe('v2.4.0');
     expect(docsReleaseMismatch.differs).toBe(false);
-    expect(docsReleaseMismatch.releaseTag).toBe('v2.3.0');
-    expect(docsReleaseMismatch.releaseDocsUrl).toBe('https://github.com/braydos-h/Axion/tree/v2.3.0/docs');
-    expect(docsReleaseMismatch.docsVersion).toBe('2.3.0');
+    expect(docsReleaseMismatch.releaseTag).toBe('v2.4.0');
+    expect(docsReleaseMismatch.releaseDocsUrl).toBe('https://github.com/braydos-h/Axion/tree/v2.4.0/docs');
+    expect(docsReleaseMismatch.docsVersion).toBe('2.4.0');
   });
 
   it('renders sanitized HTML with anchored headings, safe links and preserved code/tables/images', () => {
     const prefix = basePath;
-    expect(guideRecords).toHaveLength(18);
+    expect(guideRecords).toHaveLength(23);
     for (const guide of guideRecords) {
       expect(guide.title.length).toBeGreaterThan(2);
       expect(guide.html.length).toBeGreaterThan(200);

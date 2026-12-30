@@ -21,6 +21,13 @@
   <a href="#documentation">Documentation</a>
 </p>
 
+> [!WARNING]
+> **Axion is not router software or a complete firewall operating system.**
+> Axion is a deep packet inspection (DPI) and traffic enforcement engine designed
+> to work alongside existing Linux networking infrastructure. General-purpose
+> routing, NAT, DHCP, DNS and stateful firewall management remain the
+> responsibility of the host system or an existing network gateway.
+
 ## Overview
 
 Axion is a single Rust binary and reusable library for deep packet inspection

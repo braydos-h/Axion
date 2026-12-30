@@ -513,3 +513,34 @@ possible, the exact commit, configuration (redacted), kernel and privileges.
   generated content labels whether it came from the validated offline snapshot
   or a live GitHub Releases refresh, and published-versus-prepared status must
   match the actual GitHub release.
+
+## Managed gateway, history and device boundaries
+
+- Gateway mutation authority is separated from the main service: the default
+  unit keeps only `CAP_NET_RAW`; the optional `axion-gateway-helper` root unit
+  accepts typed operations over a root:axion socket (0660) in a 0750 runtime
+  dir and uses root-only state (0700). No arbitrary commands, raw nft rules or
+  caller-selected root paths are accepted; all specs are re-validated in the
+  helper, validated with `nft -c -f` and applied only to the owned `inet
+  axion*` table as one batch. Unrelated tables and the global ruleset are never
+  flushed. Foreign or externally modified tables are refused. Confirmation
+  tokens are 256-bit random, returned once, stored only as SHA-256 hash, never
+  logged/audited, single-use and bound to revision/deadline plus a fresh new TCP
+  management connection check. Watchdog is detached (`setsid`, no stdio, ignores
+  SIGHUP) and restores snapshots even if the helper process dies; startup
+  recovers pending state before gateway services enable.
+- History stores only an explicit metadata allowlist (never payloads,
+  credentials, full URLs, evidence/finding objects); hostnames require
+  `retain_hostnames = true`. SQLite file/retention override are owner-only,
+  bounded by age/disk caps with WAL checkpointing and graceful drain; failure
+  paths drop/count records rather than blocking verdicts.
+- Devices retain bounded passive evidence and operator edits in owner-only
+  `devices.json`; ambiguous IP reuse or late MAC evidence suspends bindings
+  with visible reasons and never transfers policy. Armed device policies require
+  an active confirmed gateway and still require a gateway apply+confirm; no
+  active scanning or enforcement in passive mode.
+- Multi-queue NFQUEUE validates contiguous ranges and total queue slots, binds
+  all sockets before activating rules, unwinds partial bind failures and never
+  reports healthy when a worker failed; per-queue stats are bounded. The
+  nftables `bypass` flag, kernel fail-open flag and parser-error policy remain
+  independent and are tested separately.

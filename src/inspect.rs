@@ -103,6 +103,7 @@ where
     )?;
     // Offline replay uses capture timestamps for every time-dependent decision.
     engine.set_replay_clock(true);
+    engine.set_traffic_source("replay");
     let started = std::time::Instant::now();
     let mut records = 0u64;
     let mut link_types = BTreeSet::new();

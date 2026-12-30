@@ -1,0 +1,60 @@
+# Axion privileged gateway transaction helper.
+#
+# The default Axion service keeps only CAP_NET_RAW (passive capture). This
+# separate root-owned helper accepts validated typed operations over a
+# root:axion Unix socket and is the only component that mutates Axion-owned
+# nftables tables, owned forwarding sysctls or root-only gateway state.
+# It is opt-in: enable it only when using the managed gateway.
+#
+# Provisioning (manual, reviewed; never done automatically by install.sh):
+#   sudo install -m 0644 packaging/axion-gateway-helper.service \
+#     /etc/systemd/system/axion-gateway-helper.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now axion-gateway-helper.service
+# Ensure the `axion` group exists (created by install.sh) so the Axion service
+# can connect to /run/axion-gateway/control.sock (root:axion 0660).
+#
+# KillMode=process keeps the detached rollback watchdog alive if the helper
+# service itself is stopped/restarted while a transaction is pending; the
+# watchdog remains in its own session and restores the snapshot at the
+# confirmation deadline unless explicitly confirmed or rolled back.
+[Unit]
+Description=Axion privileged gateway transaction helper
+Documentation=https://github.com/braydos-h/Axion/blob/main/docs/GATEWAY.md
+After=network-pre.target
+Before=axion.service
+Wants=network-pre.target
+
+[Service]
+Type=simple
+User=root
+Group=axion
+ExecStart=/usr/local/bin/axion gateway-helper --serve --state-dir /var/lib/axion-gateway --socket /run/axion-gateway/control.sock
+StateDirectory=axion-gateway
+StateDirectoryMode=0700
+RuntimeDirectory=axion-gateway
+RuntimeDirectoryMode=0750
+KillMode=process
+Restart=on-failure
+RestartSec=2
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+# Managed forwarding (gateway.manage_forwarding = true) is opt-in and writes
+# only net.ipv4.ip_forward / net.ipv6.conf.all.forwarding with a durable
+# snapshot/journal. Setting ProtectKernelTunables=false is required for that
+# opt-in path; without it leave the helper unable to write sysctls and let
+# apply fail closed if manage_forwarding is enabled.
+ProtectKernelTunables=false
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

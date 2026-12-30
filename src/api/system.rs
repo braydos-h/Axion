@@ -205,7 +205,7 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         && !config.wireguard.enabled;
     let degraded = loss > 0;
 
-    let state = if setup_pending {
+    let mut state = if setup_pending {
         "setup_pending"
     } else if let Some(_err) = capture.last_error.as_deref() {
         "error"
@@ -383,6 +383,149 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
     };
     let capture_source = engine.capture_source();
     let mut warnings = Vec::new();
+    let gateway_configured = config.gateway.enabled;
+    let gateway_status = if gateway_configured || runtime.gateway_effective_spec().is_some() {
+        Some(crate::api::gateway::gateway_status_summary(runtime))
+    } else {
+        None
+    };
+    let mut gateway_ok = true;
+    if gateway_configured {
+        let summary = gateway_status.as_ref().expect("gateway summary computed");
+        let helper_available = summary["helper_available"].as_bool().unwrap_or(false);
+        let gateway_active = summary["status"]["active"].as_bool().unwrap_or(false);
+        let pending = !summary["pending"].is_null();
+        let drift = summary["drift"].as_bool().unwrap_or(false);
+        let effective_matches = summary["effective_matches_configured"]
+            .as_bool()
+            .unwrap_or(false);
+        let blockers = summary["blockers"]
+            .as_array()
+            .map(|items| items.len())
+            .unwrap_or(0);
+        let forwarding_ready = summary["zones"]["forwarding"]["ready"]
+            .as_bool()
+            .unwrap_or(false);
+        gateway_ok = helper_available
+            && gateway_active
+            && effective_matches
+            && !pending
+            && !drift
+            && blockers == 0
+            && forwarding_ready;
+        let gateway_check_status = if !helper_available {
+            "fail"
+        } else if pending {
+            "warn"
+        } else if gateway_active && effective_matches && !drift && blockers == 0 {
+            "pass"
+        } else {
+            "fail"
+        };
+        checks.push(readiness_check(
+            "gateway",
+            gateway_check_status,
+            if !helper_available {
+                format!(
+                    "gateway helper unavailable: {}",
+                    summary["helper_error"].as_str().unwrap_or("socket not reachable")
+                )
+            } else if pending {
+                format!(
+                    "gateway transaction pending confirmation: revision {} expires in {} ms",
+                    summary["pending"]["revision"].as_u64().unwrap_or(0),
+                    summary["pending"]["remaining_ms"].as_u64().unwrap_or(0)
+                )
+            } else {
+                format!(
+                    "configured enabled={} active={} effective_matches_configured={} drift={} blockers={} revision configured={} effective={}",
+                    gateway_configured,
+                    gateway_active,
+                    effective_matches,
+                    drift,
+                    blockers,
+                    summary["configured_revision"].as_u64().unwrap_or(0),
+                    summary["configured_effective_revision"].as_u64().unwrap_or(0)
+                )
+            },
+        ));
+        checks.push(readiness_check(
+            "gateway_zones",
+            if forwarding_ready && blockers == 0 {
+                "pass"
+            } else {
+                "fail"
+            },
+            format!(
+                "forwarding_ready={} unresolved_bindings={} overlapping_networks={} management_preserved={}",
+                forwarding_ready,
+                summary["zones"]["unresolved_bindings"]
+                    .as_array()
+                    .map(|items| items.len())
+                    .unwrap_or(0),
+                summary["zones"]["overlapping_networks"]
+                    .as_array()
+                    .map(|items| items.len())
+                    .unwrap_or(0),
+                summary["management"]["preserved"].as_bool().unwrap_or(false)
+            ),
+        ));
+        if !helper_available {
+            warnings.push(format!(
+                "Configured gateway is inactive: privileged gateway helper unavailable ({}).",
+                summary["helper_error"]
+                    .as_str()
+                    .unwrap_or("socket not reachable")
+            ));
+        } else if pending {
+            warnings.push(format!(
+                "Gateway revision {} is applied but awaiting explicit confirmation; automatic rollback is armed ({} ms remaining).",
+                summary["pending"]["revision"].as_u64().unwrap_or(0),
+                summary["pending"]["remaining_ms"].as_u64().unwrap_or(0)
+            ));
+        } else if drift {
+            warnings.push(format!(
+                "Gateway owned table drifted: {}. Restore last-known-good or reapply.",
+                summary["drift_reason"]
+                    .as_str()
+                    .unwrap_or("structure changed")
+            ));
+        } else if !gateway_active
+            && summary["status"]
+                .get("last_good")
+                .is_some_and(|v| !v.is_null())
+        {
+            warnings.push("Gateway has a confirmed last-known-good state that is not currently active/effective; restore it or run preview+apply+confirm.".to_string());
+        }
+        if let Some(items) = summary["warnings"].as_array() {
+            for item in items.iter().take(6) {
+                if let Some(text) = item.as_str() {
+                    if text.contains("unresolved")
+                        || text.contains("unassigned")
+                        || text.contains("overlapping")
+                        || text.contains("management")
+                    {
+                        warnings.push(text.to_string());
+                    }
+                }
+            }
+        }
+    } else if let Some(summary) = &gateway_status {
+        // Gateway disabled but a previous confirmed state exists: configured
+        // vs effective mismatch is visible and not silently reported active.
+        if summary["status"]["active"].as_bool().unwrap_or(false) {
+            warnings.push("Gateway is disabled in configuration but a confirmed gateway table is still active; run rollback/restore-last-good or disable it via preview+apply.".to_string());
+        }
+    }
+    if gateway_configured
+        && !gateway_ok
+        && (state == "monitoring"
+            || state == "waiting_for_traffic"
+            || state == "api_only"
+            || state == "stopped")
+    {
+        state = "degraded";
+    }
     if !gateway && !api_only {
         warnings.push(
             "This host is not forwarding IPv4 packets (net.ipv4.ip_forward=0). Traffic between other hosts that never traverses this host cannot be observed."
@@ -450,9 +593,10 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         && has_traffic
         && capture.last_error.is_none()
         && !degraded
+        && gateway_ok
         && !matches!(
             state,
-            "error" | "stopped" | "api_only" | "waiting_for_traffic"
+            "error" | "stopped" | "api_only" | "waiting_for_traffic" | "degraded"
         );
 
     let next_action = match state {
@@ -530,6 +674,7 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         },
         "warnings": warnings,
         "checks": checks,
+        "gateway": gateway_status,
         "limitations": [
             "Encrypted payloads are not decrypted; only observable metadata and decoded handshakes are classified.",
             "Readiness verifies this host's observation path; it cannot prove traffic that never traverses the selected interface or host.",

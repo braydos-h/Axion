@@ -5,9 +5,9 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use parking_lot::Mutex;
@@ -17,9 +17,16 @@ use tokio::sync::broadcast;
 use crate::alerts::AlertManager;
 use crate::audit::AuditLog;
 use crate::capture::CapturePipeline;
-use crate::config::{Config, Mode, ValidationIssue};
+use crate::config::{Config, FirewallConfig, Mode, ValidationIssue};
+use crate::devices::DeviceStore;
 use crate::engine::Engine;
 use crate::firewall::{self, nfqueue::NfQueue, EnforcementHandle};
+use crate::gateway::compiler::GatewaySpec;
+use crate::gateway::helper::{
+    self, GatewayHelperStatus, HelperRequest, HelperResponse, StartupOutcome,
+    DEFAULT_GATEWAY_HELPER_SOCKET,
+};
+use crate::history::HistoryService;
 use crate::integrations::IntegrationManager;
 use crate::logbuf::LogBuffer;
 use crate::pcap_jobs::PcapManager;
@@ -41,10 +48,15 @@ pub struct EnforcementState {
     pub available: bool,
     pub running: bool,
     pub queue_num: u16,
+    pub queue_count: u16,
+    pub queue_end: u16,
     pub fail_open: bool,
+    pub parser_fail_open: bool,
     pub mode: String,
     pub dry_run: bool,
     pub active: bool,
+    pub healthy: bool,
+    pub queues: Vec<firewall::QueueStatsSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,8 +126,17 @@ pub struct Runtime {
     pub alerts: Arc<AlertManager>,
     pub integrations: Arc<IntegrationManager>,
     pub wireguard: Arc<WireGuardManager>,
+    pub history: Arc<HistoryService>,
+    pub devices: Arc<DeviceStore>,
     capture: Mutex<Option<CapturePipeline>>,
     enforcement: Mutex<Option<EnforcementHandle>>,
+    enforcement_firewall: Mutex<Option<FirewallConfig>>,
+    gateway_owned_enforcement: AtomicBool,
+    gateway_socket: PathBuf,
+    gateway_startup: Mutex<Option<StartupOutcome>>,
+    gateway_effective_spec: Mutex<Option<GatewaySpec>>,
+    gateway_last_error: Mutex<Option<String>>,
+    last_gateway_sync_ms: AtomicU64,
     config_lock: Mutex<()>,
     stream_tx: broadcast::Sender<()>,
 }
@@ -126,6 +147,16 @@ impl Runtime {
         config_path: PathBuf,
         state_dir: Option<PathBuf>,
         logs: Arc<LogBuffer>,
+    ) -> Result<Arc<Self>> {
+        Self::new_with_gateway_socket(engine, config_path, state_dir, logs, None)
+    }
+
+    pub fn new_with_gateway_socket(
+        engine: Arc<Engine>,
+        config_path: PathBuf,
+        state_dir: Option<PathBuf>,
+        logs: Arc<LogBuffer>,
+        gateway_socket: Option<PathBuf>,
     ) -> Result<Arc<Self>> {
         let state_dir = state_dir.and_then(|dir| match fs::create_dir_all(&dir) {
             Ok(()) => {
@@ -143,9 +174,35 @@ impl Runtime {
         engine.telemetry().events.set_observer(alerts.clone());
         let integrations = IntegrationManager::new(&engine.config().integrations.pihole);
         let wireguard = Arc::new(WireGuardManager::new(state_dir.clone()));
+        let initial_config = engine.config();
+        let devices = DeviceStore::new(initial_config.devices.clone(), state_dir.clone());
+        let history = HistoryService::start(&initial_config.history, state_dir.as_deref());
+        let zone_map = interface_zone_map(&initial_config);
+        engine.set_interface_zones(zone_map.clone());
+        devices.set_interface_zones(zone_map);
+        engine.set_traffic_source(if initial_config.capture.pcap_file.is_some() {
+            "replay"
+        } else {
+            "live"
+        });
+        let devices_sink = Arc::clone(&devices);
+        let history_sink = Arc::clone(&history);
+        engine.flows().add_final_listener(Arc::new(move |record| {
+            let device_id = devices_sink.observe_final(record);
+            if history_sink.enabled() {
+                history_sink.record_final(record, device_id);
+            }
+        }));
         let writable = config_path_is_writable(&config_path);
         let (stream_tx, _) = broadcast::channel(32);
         let boot_id = format!("{}-{}", now_ms(), std::process::id());
+        let gateway_socket = gateway_socket.unwrap_or_else(|| {
+            std::env::var("AXION_GATEWAY_SOCKET")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_GATEWAY_HELPER_SOCKET))
+        });
         Ok(Arc::new(Self {
             engine,
             config_path,
@@ -159,8 +216,17 @@ impl Runtime {
             alerts,
             integrations,
             wireguard,
+            history,
+            devices,
             capture: Mutex::new(None),
             enforcement: Mutex::new(None),
+            enforcement_firewall: Mutex::new(None),
+            gateway_owned_enforcement: AtomicBool::new(false),
+            gateway_socket,
+            gateway_startup: Mutex::new(None),
+            gateway_effective_spec: Mutex::new(None),
+            gateway_last_error: Mutex::new(None),
+            last_gateway_sync_ms: AtomicU64::new(0),
             config_lock: Mutex::new(()),
             stream_tx,
         }))
@@ -178,6 +244,39 @@ impl Runtime {
     pub fn start_initial(&self, inline: bool) -> Result<()> {
         let config = self.engine.config();
         self.engine.set_dry_run(config.general.dry_run);
+        // Recover an interrupted pending gateway transaction before any
+        // gateway service/queue starts. The helper rolls back pending state
+        // and reapplies a confirmed last-known-good only when the configured
+        // spec still matches.
+        match self.gateway_startup_blocking() {
+            Ok(resp) => {
+                if let Some(outcome) = &resp.startup {
+                    if outcome.recovered_pending {
+                        tracing::warn!(
+                            "gateway helper recovered an interrupted pending transaction before startup"
+                        );
+                    }
+                    if let Some(message) = resp.message.as_deref() {
+                        tracing::info!(message, "gateway startup recovery");
+                    }
+                }
+                if !resp.ok {
+                    tracing::error!(
+                        code = resp.code.as_deref().unwrap_or("error"),
+                        error = resp.error.as_deref().unwrap_or("unknown"),
+                        "gateway helper startup failed; gateway services remain inactive"
+                    );
+                }
+            }
+            Err(err) => {
+                let message = format!("gateway helper unavailable during startup: {err:#}");
+                if config.gateway.enabled {
+                    tracing::warn!(error = %message, "configured gateway is blocked until the privileged helper is available");
+                }
+                *self.gateway_last_error.lock() = Some(message);
+            }
+        }
+        let effective_gateway = self.gateway_effective_spec.lock().clone();
         if inline {
             self.start_enforcement_with(&config)?;
             if config.wireguard.enabled {
@@ -192,13 +291,27 @@ impl Runtime {
                 self.start_wireguard()
                     .with_context(|| "start WireGuard ingress")?;
             }
+            let gateway_dpi_effective = effective_gateway
+                .as_ref()
+                .filter(|spec| spec.gateway.dpi.enabled)
+                .filter(|spec| spec.gateway.enabled);
+            if let Some(spec) = gateway_dpi_effective {
+                if !self.enforcement_attached() {
+                    if let Err(err) = self.switch_enforcement_firewall(&spec.firewall, true) {
+                        let message = format!("gateway DPI queue workers could not start: {err:#}");
+                        tracing::error!(error = %message);
+                        *self.gateway_last_error.lock() = Some(message);
+                    }
+                }
+            }
             let capture_running = self.capture_state().running;
             if !capture_running
+                && !self.enforcement_attached()
                 && (config.capture.backend != crate::config::CaptureBackend::None
                     || config.capture.pcap_file.is_some())
             {
                 self.start_capture_with(&config)?;
-            } else if !capture_running {
+            } else if !capture_running && !self.enforcement_attached() {
                 self.engine.set_capture_info("none", 0);
                 self.engine.set_backend("none");
             }
@@ -244,6 +357,8 @@ impl Runtime {
             .set_capture_info(pipeline.source_name().to_string(), pipeline.worker_count());
         self.engine
             .set_backend(backend_from_source(pipeline.source_name()));
+        self.engine
+            .set_default_interface(Some(effective.capture.interface.clone()));
         *slot = Some(pipeline);
         drop(slot);
         self.notify();
@@ -256,6 +371,7 @@ impl Runtime {
         if let Some(mut pipeline) = slot.take() {
             pipeline.shutdown();
             self.engine.set_replay_clock(false);
+            self.engine.set_default_interface(None);
             self.engine.set_capture_info("none", 0);
             if self.enforcement.lock().is_none() {
                 self.engine.set_backend("none");
@@ -376,43 +492,105 @@ impl Runtime {
     }
 
     fn start_enforcement_with(&self, config: &Config) -> Result<()> {
+        self.start_enforcement_with_firewall(&config.firewall)
+    }
+
+    /// Bind all contiguous NFQUEUE sockets before activating the rule/worker
+    /// path. On any partial bind failure all already-opened queues are
+    /// unbound and previous capture is preserved. Never leaves a partially
+    /// attached multi-queue handle.
+    pub fn start_enforcement_with_firewall(&self, firewall: &FirewallConfig) -> Result<()> {
         if self.enforcement.lock().is_some() {
             bail!("inline enforcement queue is already attached");
         }
-        // Bind NFQUEUE before touching passive capture: a missing capability
-        // or kernel module must not leave the service with no data path.
-        let queue = NfQueue::open(
-            config.firewall.queue_num,
-            config.firewall.queue_max_len,
-            65_535,
-            config.firewall.fail_open,
-        )
-        .with_context(|| {
-            format!(
-                "could not bind NFQUEUE {} (need CAP_NET_ADMIN/root and nfnetlink_queue). \
-                 Install a queue rule such as: nft add rule inet filter forward tcp dport 443 queue num {}",
-                config.firewall.queue_num, config.firewall.queue_num
-            )
-        })?;
+        if firewall.queue_count == 0 || firewall.queue_count > 64 {
+            bail!("firewall.queue_count must be in [1, 64]");
+        }
+        let queue_end = firewall.queue_num as u32 + firewall.queue_count as u32 - 1;
+        if queue_end > 65_535 {
+            bail!("queue range overflows 65535");
+        }
+        let slots = firewall.queue_count as u64 * firewall.queue_max_len as u64;
+        if slots > crate::config::gateway::MAX_TOTAL_QUEUE_SLOTS {
+            bail!(
+                "queue resource overcommit: {} queues x {} slots exceeds bounded budget",
+                firewall.queue_count,
+                firewall.queue_max_len
+            );
+        }
+        let mut queues: Vec<NfQueue> = Vec::with_capacity(firewall.queue_count as usize);
+        for offset in 0..firewall.queue_count {
+            let queue_num = firewall.queue_num + offset;
+            match NfQueue::open(
+                queue_num,
+                firewall.queue_max_len,
+                65_535,
+                firewall.fail_open,
+            ) {
+                Ok(queue) => queues.push(queue),
+                Err(err) => {
+                    for mut opened in queues {
+                        opened.unbind();
+                    }
+                    return Err(err).with_context(|| {
+                        format!(
+                            "could not bind NFQUEUE {queue_num} (range {}..={}; need CAP_NET_ADMIN/root and nfnetlink_queue). \
+                             Install queue rules such as: nft add rule inet filter forward tcp dport 443 queue num {}",
+                            firewall.queue_num,
+                            queue_end,
+                            firewall.queue_num
+                        )
+                    });
+                }
+            }
+        }
         // Inline and passive capture are mutually exclusive data paths. Stop
-        // capture before taking the enforcement lock to avoid lock inversion.
+        // capture only after every queue bound successfully; restore it if
+        // worker startup fails.
+        let had_capture = self.capture_state().running;
         self.stop_capture();
         let mut slot = self.enforcement.lock();
         if slot.is_some() {
+            for mut queue in queues {
+                queue.unbind();
+            }
+            if had_capture {
+                let config = self.engine.config();
+                let _ = self.start_capture_with(&config);
+            }
             bail!("inline enforcement queue is already attached");
         }
-        let queue_num = queue.queue_num();
-        let handle = firewall::spawn(
+        let handle = match firewall::spawn_multi(
             Arc::clone(&self.engine),
-            queue,
+            queues,
             Arc::new(AtomicBool::new(false)),
-            config.firewall.batch_size,
-        )?;
+            firewall.batch_size,
+            firewall.effective_parser_fail_open(),
+            firewall.queue_max_len,
+        ) {
+            Ok(handle) => handle,
+            Err(err) => {
+                drop(slot);
+                if had_capture {
+                    let config = self.engine.config();
+                    let _ = self.start_capture_with(&config);
+                }
+                return Err(err).context("spawn NFQUEUE verdict workers");
+            }
+        };
+        let queue_num = handle.queue_num();
+        let queue_count = handle.queue_count();
+        let queue_end = handle.queue_end();
         self.engine.set_can_enforce(true);
         self.engine.set_backend("nfqueue");
-        self.engine
-            .set_capture_info(format!("nfqueue:queue{queue_num}"), 1);
+        let source = if queue_count == 1 {
+            format!("nfqueue:queue{queue_num}")
+        } else {
+            format!("nfqueue:queues{queue_num}-{queue_end}")
+        };
+        self.engine.set_capture_info(source, queue_count as usize);
         *slot = Some(handle);
+        *self.enforcement_firewall.lock() = Some(firewall.clone());
         drop(slot);
         self.notify();
         Ok(())
@@ -430,11 +608,71 @@ impl Runtime {
                 let _ = self.engine.set_mode(Mode::Monitor);
             }
         }
+        *self.enforcement_firewall.lock() = None;
+        self.gateway_owned_enforcement
+            .store(false, Ordering::Relaxed);
         drop(slot);
         if existed {
             self.notify();
         }
         existed
+    }
+
+    /// Atomically switch the queue worker set to a new firewall/queue config.
+    /// Existing workers are stopped/drained first because contiguous public
+    /// queue numbers cannot be bound twice; on failure the previous worker
+    /// set is restored so the previous service is preserved.
+    pub fn switch_enforcement_firewall(
+        &self,
+        firewall: &FirewallConfig,
+        owned_by_gateway: bool,
+    ) -> Result<()> {
+        let old_firewall = self.enforcement_firewall.lock().clone();
+        let old_owned = self.gateway_owned_enforcement.load(Ordering::Relaxed);
+        let was_attached = self.enforcement_attached();
+        let was_enforce = self.engine.mode() == Mode::Enforce;
+        if was_attached {
+            let handle = self.enforcement.lock().take();
+            if let Some(handle) = handle {
+                handle.stop();
+            }
+            *self.enforcement_firewall.lock() = None;
+            self.gateway_owned_enforcement
+                .store(false, Ordering::Relaxed);
+            self.engine.set_can_enforce(false);
+        }
+        match self.start_enforcement_with_firewall(firewall) {
+            Ok(()) => {
+                self.gateway_owned_enforcement
+                    .store(owned_by_gateway, Ordering::Relaxed);
+                if was_enforce {
+                    self.engine.set_mode(Mode::Enforce)?;
+                }
+                Ok(())
+            }
+            Err(err) => {
+                if let Some(old) = old_firewall {
+                    match self.start_enforcement_with_firewall(&old) {
+                        Ok(()) => {
+                            self.gateway_owned_enforcement
+                                .store(old_owned, Ordering::Relaxed);
+                            if was_enforce {
+                                let _ = self.engine.set_mode(Mode::Enforce);
+                            }
+                        }
+                        Err(restore_err) => {
+                            tracing::error!(
+                                error = %format!("{restore_err:#}"),
+                                "could not restore previous NFQUEUE workers after failed transition"
+                            );
+                            self.engine.set_backend("none");
+                            self.engine.set_capture_info("none", 0);
+                        }
+                    }
+                }
+                Err(err)
+            }
+        }
     }
 
     pub fn restart_enforcement(&self) -> Result<()> {
@@ -460,14 +698,36 @@ impl Runtime {
 
     pub fn enforcement_state(&self) -> EnforcementState {
         let config = self.engine.config();
+        let handle = self.enforcement.lock();
+        let (queue_num, queue_count, queues, healthy) = match handle.as_ref() {
+            Some(handle) => {
+                let stats = handle.stats();
+                let healthy = handle.is_running();
+                (handle.queue_num(), handle.queue_count(), stats, healthy)
+            }
+            None => (
+                config.firewall.queue_num,
+                config.firewall.queue_count,
+                Vec::new(),
+                false,
+            ),
+        };
         EnforcementState {
             available: self.engine.can_enforce(),
-            running: self.enforcement_running(),
-            queue_num: config.firewall.queue_num,
+            running: handle
+                .as_ref()
+                .map(EnforcementHandle::is_running)
+                .unwrap_or(false),
+            queue_num,
+            queue_count,
+            queue_end: queue_num.saturating_add(queue_count.saturating_sub(1)),
             fail_open: config.firewall.fail_open,
+            parser_fail_open: config.firewall.effective_parser_fail_open(),
             mode: self.engine.mode().to_string(),
             dry_run: self.engine.dry_run(),
             active: self.engine.enforcement_active(),
+            healthy,
+            queues,
         }
     }
 
@@ -479,7 +739,199 @@ impl Runtime {
         if let Err(err) = self.wireguard.stop() {
             tracing::warn!(error = %err, "could not stop WireGuard ingress during shutdown");
         }
+        self.devices.persist_if_due(true);
+        self.history.shutdown(Duration::from_secs(3));
         self.integrations.shutdown();
+    }
+
+    /// Periodic auxiliary maintenance for history/device persistence and
+    /// passive neighbor discovery (read-only, bounded).
+    pub fn maintenance_auxiliary(&self) {
+        self.devices.refresh_neighbors_if_due(false);
+        self.devices.persist_if_due(false);
+        if self.engine.config().integrations.pihole.enabled {
+            let queries = self.integrations.recent_queries(512);
+            if !queries.is_empty() {
+                self.devices.apply_pihole_queries(&queries);
+            }
+        }
+    }
+
+    pub fn gateway_socket(&self) -> &Path {
+        &self.gateway_socket
+    }
+
+    /// Effective configured gateway spec including explicit armed device
+    /// policies (bounded rules derived from non-suspended device bindings).
+    pub fn gateway_spec(&self) -> GatewaySpec {
+        let mut spec = helper::spec_for_config(&self.engine.config());
+        spec.revision = self.config_revision();
+        for rule in self.devices.firewall_rules() {
+            if !spec
+                .gateway
+                .rules
+                .iter()
+                .any(|existing| existing.id == rule.id)
+            {
+                spec.gateway.rules.push(rule);
+            }
+        }
+        spec
+    }
+
+    pub fn merge_device_rules(&self, spec: &mut GatewaySpec) {
+        for rule in self.devices.firewall_rules() {
+            if !spec
+                .gateway
+                .rules
+                .iter()
+                .any(|existing| existing.id == rule.id)
+            {
+                spec.gateway.rules.push(rule);
+            }
+        }
+    }
+
+    pub fn update_interface_context(&self, config: &Config) {
+        let map = interface_zone_map(config);
+        self.engine.set_interface_zones(map.clone());
+        self.devices.set_interface_zones(map);
+    }
+
+    pub fn gateway_request(&self, request: &HelperRequest) -> Result<HelperResponse> {
+        helper::send_request(&self.gateway_socket, request)
+    }
+
+    pub fn gateway_startup_blocking(&self) -> Result<HelperResponse> {
+        let spec = self.gateway_spec();
+        let response = self.gateway_request(&HelperRequest::Startup { spec })?;
+        *self.gateway_startup.lock() = response.startup.clone();
+        if let Some(status) = &response.status {
+            *self.gateway_last_error.lock() = None;
+            *self.gateway_effective_spec.lock() = status.effective_spec.clone();
+        } else if !response.ok {
+            *self.gateway_last_error.lock() = response
+                .error
+                .clone()
+                .or_else(|| Some("gateway helper startup failed".to_string()));
+        }
+        Ok(response)
+    }
+
+    pub fn gateway_effective_spec(&self) -> Option<GatewaySpec> {
+        self.gateway_effective_spec.lock().clone()
+    }
+
+    pub fn gateway_last_error(&self) -> Option<String> {
+        self.gateway_last_error.lock().clone()
+    }
+
+    pub fn gateway_owned_enforcement(&self) -> bool {
+        self.gateway_owned_enforcement.load(Ordering::Relaxed)
+    }
+
+    pub fn gateway_startup_outcome(&self) -> Option<StartupOutcome> {
+        self.gateway_startup.lock().clone()
+    }
+
+    /// Apply effective gateway/queue state observed from helper status to the
+    /// runtime NFQUEUE workers. Pending unconfirmed transactions do not change
+    /// effective state; when no pending transaction exists the workers track
+    /// the confirmed last-known-good spec (or stop if gateway DPI is off).
+    fn sync_workers_to_effective_status(&self, status: &GatewayHelperStatus) {
+        if status.pending.is_some() {
+            return;
+        }
+        let effective = status.effective_spec.clone();
+        let previous = self.gateway_effective_spec.lock().clone();
+        let worker_relevant_changed = match (&previous, &effective) {
+            (Some(old), Some(new)) => {
+                old.gateway.dpi != new.gateway.dpi
+                    || old.firewall != new.firewall
+                    || old.gateway.enabled != new.gateway.enabled
+            }
+            (None, None) => false,
+            _ => true,
+        };
+        if !worker_relevant_changed {
+            // Effective queue/DPI settings did not change. Do not auto-restart
+            // workers that an operator explicitly stopped via the API; changed
+            // effective transactions above are the only automatic transition.
+            *self.gateway_effective_spec.lock() = effective;
+            return;
+        }
+        let current_owned = self.gateway_owned_enforcement.load(Ordering::Relaxed);
+        if let Some(spec) = &effective {
+            if spec.gateway.enabled && spec.gateway.dpi.enabled {
+                let same_queues = self
+                    .enforcement
+                    .lock()
+                    .as_ref()
+                    .map(|handle| {
+                        handle.queue_num() == spec.firewall.queue_num
+                            && handle.queue_count() == spec.firewall.queue_count
+                            && handle.is_running()
+                    })
+                    .unwrap_or(false);
+                if !same_queues {
+                    let should_manage = !self.enforcement_attached()
+                        || current_owned
+                        || self.engine.config().gateway.enabled;
+                    if should_manage {
+                        if let Err(err) = self.switch_enforcement_firewall(&spec.firewall, true) {
+                            let message = format!(
+                                "could not sync NFQUEUE workers to effective gateway queues: {err:#}"
+                            );
+                            tracing::error!(error = %message);
+                            *self.gateway_last_error.lock() = Some(message);
+                        }
+                    }
+                }
+            } else if current_owned {
+                self.stop_enforcement();
+            }
+        } else if current_owned {
+            self.stop_enforcement();
+        }
+        *self.gateway_effective_spec.lock() = effective;
+    }
+
+    /// Query helper status and sync effective worker state. Used by gateway
+    /// status/confirm/rollback handlers and the periodic maintenance tick so
+    /// watchdog-triggered rollbacks are reflected in userspace workers.
+    pub fn gateway_status_sync(&self) -> Result<HelperResponse> {
+        let response = self.gateway_request(&HelperRequest::Status)?;
+        if let Some(status) = &response.status {
+            *self.gateway_last_error.lock() = None;
+            self.sync_workers_to_effective_status(status);
+        } else if !response.ok {
+            *self.gateway_last_error.lock() = response.error.clone();
+        }
+        Ok(response)
+    }
+
+    pub fn sync_gateway_state_if_due(&self) {
+        let now = now_ms();
+        let last = self.last_gateway_sync_ms.load(Ordering::Relaxed);
+        if now.saturating_sub(last) < 2_000 {
+            return;
+        }
+        self.last_gateway_sync_ms.store(now, Ordering::Relaxed);
+        let gateway_relevant = self.engine.config().gateway.enabled
+            || self.gateway_effective_spec.lock().is_some()
+            || self.gateway_owned_enforcement.load(Ordering::Relaxed)
+            || self.gateway_socket.exists();
+        if !gateway_relevant {
+            return;
+        }
+        if let Err(err) = self.gateway_status_sync() {
+            let message = format!("gateway helper unavailable: {err:#}");
+            let mut slot = self.gateway_last_error.lock();
+            if slot.as_deref() != Some(message.as_str()) {
+                tracing::debug!(error = %message, "gateway helper status sync failed");
+                *slot = Some(message);
+            }
+        }
     }
 
     pub fn config_revision(&self) -> u64 {
@@ -502,6 +954,7 @@ impl Runtime {
             .engine
             .rules()
             .replace_config(Arc::new(config.clone()))?;
+        self.update_interface_context(&config);
         self.integrations.reconfigure(&config.integrations.pihole);
         self.engine.set_dry_run(config.general.dry_run);
         self.engine.set_mode(config.general.mode)?;
@@ -602,6 +1055,7 @@ impl Runtime {
             restore_file();
             return Err(ConfigApplyError::Runtime(format!("{err:#}")));
         }
+        self.update_interface_context(&candidate);
         self.integrations
             .reconfigure(&candidate.integrations.pihole);
         self.engine.set_dry_run(candidate.general.dry_run);
@@ -613,6 +1067,7 @@ impl Runtime {
                 .engine
                 .rules()
                 .replace_config(Arc::new((*old_config).clone()));
+            self.update_interface_context(&old_config);
             self.integrations
                 .reconfigure(&old_config.integrations.pihole);
             self.engine.set_dry_run(old_dry_run);
@@ -794,6 +1249,15 @@ fn restart_required(old: &Config, new: &Config) -> Vec<String> {
     if toml_value(old, "firewall") != toml_value(new, "firewall") {
         out.push("enforcement".to_string());
     }
+    if old.gateway != new.gateway {
+        out.push("gateway (preview and apply+confirm to activate)".to_string());
+    }
+    if old.history != new.history {
+        out.push("history".to_string());
+    }
+    if old.devices != new.devices {
+        out.push("devices".to_string());
+    }
     if runtime_settings_changed(&old.wireguard, &new.wireguard)
         || old.wireguard.enabled != new.wireguard.enabled
     {
@@ -881,6 +1345,18 @@ fn capture_config_for_wireguard(config: &Config, active_interface: Option<&str>)
         }
     }
     effective
+}
+
+fn interface_zone_map(config: &Config) -> std::collections::BTreeMap<String, String> {
+    let mut map = std::collections::BTreeMap::new();
+    for binding in &config.gateway.interfaces {
+        map.insert(binding.name.clone(), binding.zone.clone());
+    }
+    if config.wireguard.enabled {
+        map.entry(config.wireguard.interface.clone())
+            .or_insert_with(|| "vpn".to_string());
+    }
+    map
 }
 
 fn backend_from_source(source: &str) -> &'static str {

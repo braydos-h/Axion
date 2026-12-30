@@ -52,11 +52,14 @@ log_detections = true
 
 [firewall]
 queue_num = 0
+# Set to 2-64 to fan out contiguous NFQUEUE queues with nftables range hashing.
+queue_count = 1
 queue_max_len = 2048
 batch_size = 64
 # false (fail-closed) drops parser-malformed/unsupported L3 payloads and counts
 # enforcement errors; true (fail-open) accepts them.
 fail_open = true
+# parser_fail_open = true   # optional independent Axion parser-error policy
 # Destination/server-port exemption only (flow-direction aware); a client
 # source port 22/8787 does not bypass rules or the queue.
 bypass_tcp_ports = [22, 8787]

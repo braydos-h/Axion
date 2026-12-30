@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
 # Status/card and parser globals are intentionally tracked across functions.
-# Axion 2.3 standalone installer.
+# Axion 2.4 standalone installer.
 #
 # Run ./install.sh in the checkout, or create a portable installer with
 # ./install.sh --bundle axion-install.sh and take just that file to the host.
@@ -13,8 +13,8 @@
 set -euo pipefail
 umask 077
 
-INSTALLER_VERSION="2.3.0"
-DEFAULT_RELEASE_VERSION="2.3.0"
+INSTALLER_VERSION="2.4.0"
+DEFAULT_RELEASE_VERSION="2.4.0"
 DEFAULT_PREFIX="/usr/local"
 REPO_URL="https://github.com/braydos-h/Axion"
 RELEASES_BASE="${REPO_URL}/releases/download"
@@ -306,7 +306,7 @@ usage() {
     printf 'Portable installer for Axion %s. Run bash ./%q to begin.\n\n' "$BUNDLE_VERSION" "${SCRIPT_PATH##*/}"
   fi
   cat <<'AXION_USAGE_EOF'
-Axion 2.3 standalone installer (install.sh)
+Axion 2.4 standalone installer (install.sh)
 
 Install Axion and its built-in dashboard on Linux (x86_64 or aarch64).
 
@@ -361,8 +361,8 @@ Options:
   --release-key FILE   Ed25519 public key PEM overriding the embedded key.
   --version [VERSION]  With no argument, print installer version information and
                        exit without installing. With VERSION (for example
-                       2.3.0), pin the target release version instead of the
-                       default v2.3.0 (same as AXION_VERSION=VERSION).
+                       2.4.0), pin the target release version instead of the
+                       default v2.4.0 (same as AXION_VERSION=VERSION).
   --destdir DIR        Stage files under DIR instead of /; skips root checks
                        (when DIR is used as staging), service user creation,
                        systemctl and runtime verification.
@@ -403,7 +403,7 @@ Options:
   -h, --help           Show this help and exit.
 
 Environment:
-  AXION_VERSION        Pin target release version (default: 2.3.0).
+  AXION_VERSION        Pin target release version (default: 2.4.0).
   DESTDIR              Same as --destdir.
   PREFIX               Same as --prefix.
   NO_COLOR             Disable ANSI colors.
@@ -426,7 +426,7 @@ Offline candidate test:
   sudo bash ./install.sh --offline --binary ./axion
 
 Offline release archive with signed manifest:
-  sudo bash ./install.sh --offline --archive ./axion-v2.3.0-linux-x86_64.tar.gz \
+  sudo bash ./install.sh --offline --archive ./axion-v2.4.0-linux-x86_64.tar.gz \
     --manifest ./manifest.json --release-key ./release-key.pub
 AXION_USAGE_EOF
 }
@@ -1272,7 +1272,7 @@ AXION_UPDATER_SERVICE_EOF
 
 emit_embedded_man() {
   cat <<'AXION_EMBEDDED_MAN_EOF'
-.TH AXION 1 "2026-12-29" "Axion 2.3.0" "User Commands"
+.TH AXION 1 "2026-12-30" "Axion 2.4.0" "User Commands"
 .SH NAME
 axion \- Rust-native deep packet inspection and network enforcement
 .SH SYNOPSIS

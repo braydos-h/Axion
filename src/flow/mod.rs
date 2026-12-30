@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dashmap::DashMap;
-use parking_lot::Mutex;
-use serde::Serialize;
+use parking_lot::{Mutex, RwLock};
+use serde::{Deserialize, Serialize};
 
 use crate::dpi::{Finding, FlowAnalysis};
 use crate::packet::{IpProtocol, PacketView, L4};
@@ -22,6 +22,20 @@ use reassembly::TcpReassembler;
 /// Maximum number of UDP datagrams retained per direction. The flattened
 /// payload is separately capped at `protocols::MAX_INSPECT_BYTES`.
 pub const MAX_UDP_DATAGRAMS: usize = 16;
+
+pub type FinalFlowListener = Arc<dyn Fn(&FinalFlowRecord) + Send + Sync>;
+
+/// Context attached to a flow from the first packet's capture source. Used by
+/// traffic history and device inventory without adding locks to packet parsing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FlowContext {
+    #[serde(default)]
+    pub traffic_source: String,
+    #[serde(default)]
+    pub interface: Option<String>,
+    #[serde(default)]
+    pub zone: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct Endpoint {
@@ -109,6 +123,7 @@ pub struct FlowState {
     pub key: FlowKey,
     pub client: Endpoint,
     pub server: Endpoint,
+    pub context: FlowContext,
     pub started_ms: u64,
     pub last_seen_ms: u64,
     pub client_packets: u64,
@@ -149,19 +164,21 @@ pub struct FlowState {
 }
 
 impl FlowState {
-    fn new(
+    fn new_with_context(
         id: u64,
         key: FlowKey,
         client: Endpoint,
         server: Endpoint,
         now_ms: u64,
         max_reassembly: usize,
+        context: FlowContext,
     ) -> Self {
         Self {
             id,
             key,
             client,
             server,
+            context,
             started_ms: now_ms,
             last_seen_ms: now_ms,
             client_packets: 0,
@@ -504,6 +521,13 @@ impl FlowState {
             datagrams_truncated: self.datagrams_truncated,
             client: self.client.to_string(),
             server: self.server.to_string(),
+            traffic_source: if self.context.traffic_source.is_empty() {
+                "live".to_string()
+            } else {
+                self.context.traffic_source.clone()
+            },
+            interface: self.context.interface.clone(),
+            zone: self.context.zone.clone(),
             client_ip: self.client.ip.to_string(),
             client_port: self.client.port,
             server_ip: self.server.ip.to_string(),
@@ -600,6 +624,13 @@ pub struct FlowSnapshot {
     pub datagrams_truncated: u64,
     pub client: String,
     pub server: String,
+    /// Explicit traffic provenance (`live`, `replay`, `synthetic`, ...).
+    #[serde(default)]
+    pub traffic_source: String,
+    #[serde(default)]
+    pub interface: Option<String>,
+    #[serde(default)]
+    pub zone: Option<String>,
     pub client_ip: String,
     pub client_port: u16,
     pub server_ip: String,
@@ -713,6 +744,7 @@ pub struct FlowTable {
     finalized_total: AtomicU64,
     finalized_dropped: AtomicU64,
     finalized_classification: Mutex<FinalizedClassification>,
+    final_listeners: RwLock<Vec<FinalFlowListener>>,
 }
 
 impl FlowTable {
@@ -731,10 +763,36 @@ impl FlowTable {
             finalized_total: AtomicU64::new(0),
             finalized_dropped: AtomicU64::new(0),
             finalized_classification: Mutex::new(FinalizedClassification::default()),
+            final_listeners: RwLock::new(Vec::new()),
         }
     }
 
+    /// Register a nonblocking finalization listener. Listeners are invoked
+    /// exactly once per finalized flow instance from `record_final`, outside
+    /// the finalized deque lock; they must not block or re-enter the table.
+    pub fn add_final_listener(&self, listener: FinalFlowListener) {
+        self.final_listeners.write().push(listener);
+    }
+
     pub fn get_or_create(&self, packet: &PacketView<'_>, now_ms: u64) -> (Arc<FlowEntry>, bool) {
+        self.get_or_create_with_context(packet, now_ms, FlowContext::default())
+    }
+
+    pub fn get_or_create_with_context(
+        &self,
+        packet: &PacketView<'_>,
+        now_ms: u64,
+        context: FlowContext,
+    ) -> (Arc<FlowEntry>, bool) {
+        let context = FlowContext {
+            traffic_source: if context.traffic_source.is_empty() {
+                "live".to_string()
+            } else {
+                context.traffic_source
+            },
+            interface: context.interface,
+            zone: context.zone,
+        };
         let src = Endpoint::new(packet.src, packet.src_port());
         let dst = Endpoint::new(packet.dst, packet.dst_port());
         let key = FlowKey::new(src, dst, packet.protocol);
@@ -758,7 +816,15 @@ impl FlowTable {
                     reason: "tuple_reuse".to_string(),
                 });
                 let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-                *state = FlowState::new(id, key, client, server, now_ms, self.max_reassembly);
+                *state = FlowState::new_with_context(
+                    id,
+                    key,
+                    client,
+                    server,
+                    now_ms,
+                    self.max_reassembly,
+                    context.clone(),
+                );
                 entry.last_seen_ms.store(now_ms, Ordering::Relaxed);
                 entry.terminated.store(false, Ordering::Relaxed);
                 self.tuple_reuses.fetch_add(1, Ordering::Relaxed);
@@ -773,7 +839,15 @@ impl FlowTable {
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut created = false;
-        let state = FlowState::new(id, key, client, server, now_ms, self.max_reassembly);
+        let state = FlowState::new_with_context(
+            id,
+            key,
+            client,
+            server,
+            now_ms,
+            self.max_reassembly,
+            context,
+        );
         let entry = self
             .flows
             .entry(key)
@@ -805,6 +879,13 @@ impl FlowTable {
             }
         }
         self.finalized_total.fetch_add(1, Ordering::Relaxed);
+        // Notify registered sinks (history/device inventory) with the exact
+        // final record exactly once, outside all table locks. Listeners only
+        // do bounded/nonblocking handoff.
+        let listeners = self.final_listeners.read().clone();
+        for listener in &listeners {
+            listener(&record);
+        }
         let mut finalized = self.finalized.lock();
         if finalized.len() >= self.finalized_capacity {
             finalized.pop_front();

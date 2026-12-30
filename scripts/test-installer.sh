@@ -101,11 +101,11 @@ done
 VER_OUT="$WORK/version.txt"
 bash "$STANDALONE/install.sh" --version > "$VER_OUT" 2>&1
 assert_contains "$VER_OUT" "Axion installer" "--version prints installer version info"
-assert_contains "$VER_OUT" "2.3.0" "--version prints version"
+assert_contains "$VER_OUT" "2.4.0" "--version prints version"
 check "--version does not install anything" bash -c "[[ ! -e '$WORK/standalone/usr' ]]"
 
-FAKE1="$WORK/fake-axion-2.3.0"
-make_fake_binary "$FAKE1" "2.3.0"
+FAKE1="$WORK/fake-axion-2.4.0"
+make_fake_binary "$FAKE1" "2.4.0"
 DRY_ROOT="$WORK/dry-root"
 DRY_LOG="$WORK/dry.log"
 AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --dry-run --offline --binary "$FAKE1" --destdir "$DRY_ROOT" --interface lo --yes > "$DRY_LOG" 2>&1
@@ -174,7 +174,7 @@ if grep -qF -- "$TOKEN1" "$DIAG_LOG"; then fail "diagnostics must not print toke
 
 echo "# 4b. setuid/setgid/sticky/write bits stripped from installed binary"
 SUID_BIN="$WORK/fake-axion-suid"
-make_fake_binary "$SUID_BIN" "2.3.0"
+make_fake_binary "$SUID_BIN" "2.4.0"
 chmod 4777 "$SUID_BIN"
 SUID_ROOT="$WORK/suid-root"
 AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --offline --binary "$SUID_BIN" --destdir "$SUID_ROOT" --interface lo --profile monitor --yes > "$WORK/suid-install.log" 2>&1
@@ -201,7 +201,7 @@ AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --offline --binary "
 if [[ "$("$ROOT1/usr/local/bin/axion" --version 2>/dev/null)" == "axion 2.3.1" ]]; then pass "upgrade installed local v2.3.1"; else fail "upgrade did not install v2.3.1"; fi
 ROLLBACK_LOG="$WORK/rollback.log"
 AXION_INSTALLER_TEST_BINARY=1 bash "$STANDALONE/install.sh" --rollback --destdir "$ROOT1" > "$ROLLBACK_LOG" 2>&1
-if [[ "$("$ROOT1/usr/local/bin/axion" --version 2>/dev/null)" == "axion 2.3.0" ]]; then pass "rollback restored previous v2.3.0 binary"; else fail "rollback did not restore v2.3.0"; fi
+if [[ "$("$ROOT1/usr/local/bin/axion" --version 2>/dev/null)" == "axion 2.4.0" ]]; then pass "rollback restored previous v2.4.0 binary"; else fail "rollback did not restore v2.4.0"; fi
 if [[ -f "$ROOT1/usr/local/lib/axion/install.sh" && -f "$ROOT1/etc/systemd/system/axion-updater.path" && -f "$ROOT1/var/lib/axion-updater/state/helper.json" ]]; then pass "rollback preserved updater helper files"; else fail "rollback lost updater helper files"; fi
 if [[ "$(awk -F'"' '/^[[:space:]]*token[[:space:]]*=/{print $2; exit}' "$CFG1")" == "$TOKEN1" ]]; then pass "rollback preserved config"; else fail "rollback changed config"; fi
 
@@ -214,7 +214,7 @@ ARCHDIR="$WORK/archive-src"
 mkdir -p "$ARCHDIR"
 cp "$FAKE1" "$ARCHDIR/axion"
 chmod +x "$ARCHDIR/axion"
-ARCHIVE_NAME="axion-v2.3.0-linux-x86_64.tar.gz"
+ARCHIVE_NAME="axion-v2.4.0-linux-x86_64.tar.gz"
 ARCHIVE="$WORK/$ARCHIVE_NAME"
 tar -C "$ARCHDIR" -czf "$ARCHIVE" axion
 # For manifest/verification tests we need a host-architecture archive; on
@@ -223,7 +223,7 @@ tar -C "$ARCHDIR" -czf "$ARCHIVE" axion
 HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in
   aarch64|arm64)
-    ARCHIVE_NAME="axion-v2.3.0-linux-aarch64.tar.gz"
+    ARCHIVE_NAME="axion-v2.4.0-linux-aarch64.tar.gz"
     rm -f "$ARCHIVE"
     ARCHIVE="$WORK/$ARCHIVE_NAME"
     tar -C "$ARCHDIR" -czf "$ARCHIVE" axion
@@ -232,7 +232,7 @@ esac
 if [[ "$HOST_ARCH" == "x86_64" || "$HOST_ARCH" == "amd64" || "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]]; then
   MANIFEST="$WORK/manifest.json"
   AXION_RELEASE_SIGNING_KEY="$KEYS/release-key.pem" bash "$MANIFEST_TOOL" create \
-    --version 2.3.0 --arch "$([[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64)" \
+    --version 2.4.0 --arch "$([[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64)" \
     --file "$ARCHIVE" --output "$MANIFEST" --git-commit 0123456789abcdef >/dev/null
   check "manifest verifies with test public key" bash "$MANIFEST_TOOL" verify --manifest "$MANIFEST" --public-key "$KEYS/release-key.pub" --archive "$ARCHIVE"
   assert_fails "manifest rejected with wrong public key" bash "$MANIFEST_TOOL" verify --manifest "$MANIFEST" --public-key "$OTHER_KEYS/release-key.pub" --archive "$ARCHIVE"
@@ -248,7 +248,7 @@ if [[ "$HOST_ARCH" == "x86_64" || "$HOST_ARCH" == "amd64" || "$HOST_ARCH" == "aa
   MOCKS="$WORK/mock-tools"
   copy_standalone "$CHECKOUT"
   mkdir -p "$CHECKOUT/src" "$DIST" "$MOCKS" "$WORK/portable"
-  printf '[package]\nname = "axion"\nversion = "2.3.0"\n' > "$CHECKOUT/Cargo.toml"
+  printf '[package]\nname = "axion"\nversion = "2.4.0"\n' > "$CHECKOUT/Cargo.toml"
   touch "$CHECKOUT/src/main.rs" "$CHECKOUT/Cargo.lock"
   cp "$ARCHIVE" "$MANIFEST" "$MANIFEST.sig" "$DIST/"
   (cd "$DIST" && sha256sum "$ARCHIVE_NAME" > SHA256SUMS)
@@ -260,7 +260,7 @@ set -eu
 while (( $# )); do
   case "$1" in
     -o) output="$2"; shift ;;
-    https://github.com/braydos-h/Axion/releases/download/v2.3.0/*) asset="${1##*/}" ;;
+    https://github.com/braydos-h/Axion/releases/download/v2.4.0/*) asset="${1##*/}" ;;
   esac
   shift
 done
@@ -318,7 +318,7 @@ EOF
   fi
   if [[ -e "$BAD_SIG_ROOT/etc/axion/axion.toml" || -e "$BAD_SIG_ROOT/usr/local/bin/axion" ]]; then fail "bad signature left system changes"; else pass "bad signature made no system changes"; fi
 
-  TAMPERED="$WORK/tampered/axion-v2.3.0-linux-$( [[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64).tar.gz"
+  TAMPERED="$WORK/tampered/axion-v2.4.0-linux-$( [[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64).tar.gz"
   mkdir -p "$WORK/tampered"
   cp "$ARCHIVE" "$TAMPERED"
   printf 'x' >> "$TAMPERED"
@@ -336,12 +336,12 @@ EOF
   EVIL_SRC="$WORK/evil-src"
   mkdir -p "$EVIL_SRC"
   cp "$FAKE1" "$EVIL_SRC/axion"
-  EVIL_ARCHIVE="$WORK/axion-v2.3.0-linux-$( [[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64).tar.gz"
+  EVIL_ARCHIVE="$WORK/axion-v2.4.0-linux-$( [[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64).tar.gz"
   mkdir -p "$WORK/evil-tar"
   cp "$FAKE1" "$WORK/evil-tar/axion"
   if tar -C "$WORK/evil-tar" --transform='s|^|../|' -czf "$EVIL_ARCHIVE" axion 2>/dev/null; then
     EVIL_MANIFEST="$WORK/evil-manifest.json"
-    AXION_RELEASE_SIGNING_KEY="$KEYS/release-key.pem" bash "$MANIFEST_TOOL" create --version 2.3.0 \
+    AXION_RELEASE_SIGNING_KEY="$KEYS/release-key.pem" bash "$MANIFEST_TOOL" create --version 2.4.0 \
       --arch "$([[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]] && echo aarch64 || echo x86_64)" \
       --file "$EVIL_ARCHIVE" --output "$EVIL_MANIFEST" --git-commit 0123456789abcdef >/dev/null
     EVIL_ROOT="$WORK/evil-root"

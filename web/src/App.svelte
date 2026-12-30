@@ -37,11 +37,17 @@
   import DemoLab from './routes/DemoLab.svelte';
   import Reference from './routes/Reference.svelte';
   import Setup from './routes/Setup.svelte';
+  import Gateway from './routes/Gateway.svelte';
+  import History from './routes/History.svelte';
+  import Devices from './routes/Devices.svelte';
 
   const routes: Record<string, any> = {
     overview: Overview,
     flows: Flows,
     detections: Detections,
+    devices: Devices,
+    history: History,
+    gateway: Gateway,
     policies: Policies,
     capture: Capture,
     integrations: Integrations,

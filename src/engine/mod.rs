@@ -13,7 +13,7 @@ use parking_lot::{Mutex, RwLock};
 use crate::config::{Action, Config, Mode};
 use crate::detection;
 use crate::dpi::{AnalysisInput, Classifier};
-use crate::flow::{unix_ms, Endpoint, FlowTable};
+use crate::flow::{unix_ms, Endpoint, FlowContext, FlowTable};
 use crate::packet::{self, FragmentCache, IpProtocol, LinkType, PacketView, ParseOutcome};
 use crate::rules::{PolicySnapshot, RuleContext, RuleStore};
 use crate::telemetry::{DetectionEvent, Telemetry};
@@ -73,6 +73,9 @@ pub struct Engine {
     replay_base: Instant,
     live_started: Instant,
     live_started_ms: u64,
+    traffic_source: RwLock<String>,
+    default_interface: RwLock<Option<String>>,
+    interface_zones: RwLock<BTreeMap<String, String>>,
 }
 
 impl Engine {
@@ -134,7 +137,50 @@ impl Engine {
             replay_base: Instant::now(),
             live_started: Instant::now(),
             live_started_ms: unix_ms(),
+            traffic_source: RwLock::new("live".to_string()),
+            default_interface: RwLock::new(None),
+            interface_zones: RwLock::new(BTreeMap::new()),
         }))
+    }
+
+    pub fn set_traffic_source(&self, source: &str) {
+        let source = source.trim();
+        *self.traffic_source.write() = if source.is_empty() {
+            "live".to_string()
+        } else {
+            source.to_string()
+        };
+    }
+
+    pub fn traffic_source(&self) -> String {
+        self.traffic_source.read().clone()
+    }
+
+    pub fn set_default_interface(&self, interface: Option<String>) {
+        *self.default_interface.write() = interface;
+    }
+
+    pub fn set_interface_zones(&self, zones: BTreeMap<String, String>) {
+        *self.interface_zones.write() = zones;
+    }
+
+    pub fn zone_for_interface(&self, interface: &str) -> Option<String> {
+        self.interface_zones.read().get(interface).cloned()
+    }
+
+    fn resolve_context(&self, mut context: FlowContext) -> FlowContext {
+        if context.traffic_source.trim().is_empty() {
+            context.traffic_source = self.traffic_source();
+        }
+        if context.interface.is_none() {
+            context.interface = self.default_interface.read().clone();
+        }
+        if context.zone.is_none() {
+            if let Some(interface) = context.interface.as_deref() {
+                context.zone = self.zone_for_interface(interface);
+            }
+        }
+        context
     }
 
     /// Use capture timestamps as the engine clock. Called by offline replay
@@ -284,19 +330,40 @@ impl Engine {
         data: &[u8],
         timestamp: Option<SystemTime>,
     ) -> ProcessingResult {
+        self.process_link_frame_with_context(link_type, data, timestamp, FlowContext::default())
+    }
+
+    pub fn process_link_frame_with_context(
+        &self,
+        link_type: LinkType,
+        data: &[u8],
+        timestamp: Option<SystemTime>,
+        context: FlowContext,
+    ) -> ProcessingResult {
         let now = self.packet_now_ms(timestamp);
         self.telemetry.metrics.record_packet_at(data.len(), now);
         let outcome = packet::parse_link_frame(link_type, data, timestamp);
-        let (result, event) = self.handle_outcome(outcome, data.len(), now);
+        let context = self.resolve_context(context);
+        let (result, event) = self.handle_outcome(outcome, data.len(), now, &context);
         self.finish(result, event)
     }
 
     /// Process a raw L3 packet, as delivered by NFQUEUE.
     pub fn process_l3_frame(&self, data: &[u8], timestamp: Option<SystemTime>) -> ProcessingResult {
+        self.process_l3_frame_with_context(data, timestamp, FlowContext::default())
+    }
+
+    pub fn process_l3_frame_with_context(
+        &self,
+        data: &[u8],
+        timestamp: Option<SystemTime>,
+        context: FlowContext,
+    ) -> ProcessingResult {
         let now = self.packet_now_ms(timestamp);
         self.telemetry.metrics.record_packet_at(data.len(), now);
         let outcome = packet::parse_l3(data, timestamp);
-        let (result, event) = self.handle_outcome(outcome, data.len(), now);
+        let context = self.resolve_context(context);
+        let (result, event) = self.handle_outcome(outcome, data.len(), now, &context);
         self.finish(result, event)
     }
 
@@ -339,9 +406,10 @@ impl Engine {
         outcome: ParseOutcome<'_>,
         wire_len: usize,
         now: u64,
+        context: &FlowContext,
     ) -> (ProcessingResult, Option<DetectionEvent>) {
         match outcome {
-            ParseOutcome::Packet(packet) => self.process_packet(&packet, wire_len, now),
+            ParseOutcome::Packet(packet) => self.process_packet(&packet, wire_len, now, context),
             ParseOutcome::Fragment(fragment) => {
                 let (complete, dropped_delta) = {
                     let mut cache = self.fragments.lock();
@@ -355,6 +423,7 @@ impl Engine {
                         packet::parse_reassembled(&reassembled),
                         wire_len,
                         now,
+                        context,
                     );
                 }
                 (ProcessingResult::allow("fragment pending"), None)
@@ -378,6 +447,7 @@ impl Engine {
         packet: &PacketView<'_>,
         wire_len: usize,
         now: u64,
+        context: &FlowContext,
     ) -> (ProcessingResult, Option<DetectionEvent>) {
         if packet.truncated {
             self.telemetry.metrics.record_packet_truncation();
@@ -387,7 +457,9 @@ impl Engine {
             return (ProcessingResult::allow("management/allowlist bypass"), None);
         }
 
-        let (entry, _created) = self.flows.get_or_create(packet, now);
+        let (entry, _created) = self
+            .flows
+            .get_or_create_with_context(packet, now, context.clone());
         let mut state = entry.state.lock();
         entry.touch(now);
         // Management-port bypasses protect traffic to/from the management

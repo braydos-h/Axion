@@ -1,17 +1,23 @@
 # Releasing
 
 Axion releases are cut from `main` with a signed/annotated-style tag matching
-`Cargo.toml` (`vX.Y.Z`). The release workflow verifies the tag, runs CI, builds
-Linux x86_64 and aarch64 archives, runs the unprivileged installer test suite,
-publishes SHA-256 checksums and creates the GitHub release only after all
-assets verify. When the `AXION_RELEASE_SIGNING_KEY` secret is configured it also
-signs a multi-architecture `manifest.json` with the Ed25519 release key and
-attaches `manifest.json`/`manifest.json.sig`; when the secret is absent it
-publishes the archives, `install.sh` and `SHA256SUMS` with an explicit unsigned
-note instead. The standalone `install.sh` is published as a release asset and
-must work on its own in an empty directory. When `docs/RELEASE_NOTES_<tag>.md`
-exists the workflow uses it as the release body; otherwise it falls back to
-GitHub's generated notes.
+`Cargo.toml` (`vX.Y.Z`). The `publish` job requires successful `verify-tag`,
+`checks` and `binaries` jobs; it verifies the staged archives, `install.sh` and
+`SHA256SUMS`, validates the signing key against both trust anchors
+(`packaging/release-key.pub` and the public key embedded in `install.sh`),
+signs a multi-architecture `manifest.json` with the Ed25519 release key,
+verifies signature/version/architecture/filename/size/SHA-256 for both
+archives, runs the offline installer and installed-updater verification smoke
+tests, requires both `manifest.json` and `manifest.json.sig` in the staged
+asset set, and only then promotes the draft. Missing, malformed or mismatched
+signing material fails the job before any draft exists; there is **no unsigned
+publication branch**. The historical v2.3.0 release predates this requirement
+and was published without manifest assets; v2.4.0 is the first release
+prepared through the mandatory signed workflow, with both archives verified
+against the committed trust anchors. The standalone `install.sh` is published
+as a release asset and must work on its own in an empty directory.
+When `docs/RELEASE_NOTES_<tag>.md` exists the workflow uses it as the release
+body; otherwise it falls back to GitHub's generated notes.
 
 ## One-file install (user-facing)
 
@@ -25,29 +31,27 @@ from GitHub. To keep a local copy of the installer, download it separately.
 
 ```bash
 curl -fsSL -o install.sh \
-  https://github.com/braydos-h/Axion/releases/download/v2.3.0/install.sh
+  https://github.com/braydos-h/Axion/releases/download/v2.4.0/install.sh
 sudo bash ./install.sh
 ```
 
-`install.sh` alone resolves the pinned release `v2.3.0` and
+`install.sh` alone resolves the pinned release `v2.4.0` and
 `linux-x86_64`/`linux-aarch64`, downloads
 `axion-v<version>-linux-<arch>.tar.gz`, `manifest.json`, `manifest.json.sig`
 and `SHA256SUMS`, verifies the Ed25519 signature of the manifest over the
 archive records with the embedded release key (also in
 `packaging/release-key.pub`), checks version, architecture, filename, size and
 SHA-256 before extracting, validates archive members and the ELF binary, then
-installs. **Signing status:** because `AXION_RELEASE_SIGNING_KEY` is not
-configured in this repository at the time of the v2.3.0 release, the release is
-published without `manifest.json`/`manifest.json.sig`; the remote and archive
-verification paths in `install.sh` require those signed assets and will refuse
-until the secret is configured. For an unsigned release, download the archive,
-verify it against `SHA256SUMS`, extract it and install the local binary with
-`sudo ./install.sh --offline --binary ./axion` (or build from source). The
-manifest covers the release **archives**; the bootstrap
-`install.sh` digest is published in the same co-hosted `SHA256SUMS`, which is
-integrity/transport only and not an independent release identity. Fetch
-`install.sh` over a trusted channel (or independently verify its digest) and
-verify the signed manifest for the archive. The default first run is
+installs. **Signing status:** v2.4.0 and later require
+`manifest.json`/`manifest.json.sig`; the historical v2.3.0 release was
+published before this requirement without manifest assets. For an unsigned
+historical archive, download it, verify it against `SHA256SUMS`, extract it and
+install the local binary with `sudo ./install.sh --offline --binary ./axion`
+(or build from source). The manifest covers the release **archives**; the
+bootstrap `install.sh` digest is published in the same co-hosted
+`SHA256SUMS`, which is integrity/transport only and not an independent release
+identity. Fetch `install.sh` over a trusted channel (or independently verify
+its digest) and verify the signed manifest for the archive. The default first run is
 **Quick Monitor**: a real `mode = "monitor"` configuration on loopback
 `127.0.0.1:8787`, a generated management token in `/etc/axion/axion.toml`
 (0640 root:axion) and a root-only copy at `/etc/axion/axion.token` (0600),
@@ -64,7 +68,7 @@ sudo bash ./install.sh --offline --binary ./axion
 
 # Local release archive with signed manifest (test key or release key):
 sudo bash ./install.sh --offline \
-  --archive ./axion-v2.3.0-linux-x86_64.tar.gz \
+  --archive ./axion-v2.4.0-linux-x86_64.tar.gz \
   --manifest ./manifest.json --release-key ./release-key.pub
 ```
 
@@ -81,7 +85,7 @@ release archive in a disposable directory.
 `SHA256SUMS` covers both archives and `install.sh`:
 
 ```bash
-gh release download v2.3.0 --pattern 'install.sh' --pattern 'SHA256SUMS'
+gh release download v2.4.0 --pattern 'install.sh' --pattern 'SHA256SUMS'
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
@@ -99,7 +103,7 @@ openssl pkeyutl -verify -pubin -inkey packaging/release-key.pub -rawin \
 # or
 bash scripts/release-manifest.sh verify --manifest manifest.json \
   --signature manifest.json.sig --public-key packaging/release-key.pub \
-  --archive axion-v2.3.0-linux-x86_64.tar.gz --version 2.3.0
+  --archive axion-v2.4.0-linux-x86_64.tar.gz --version 2.4.0
 ```
 
 The installer refuses bad signatures, missing/incorrect version, architecture,
@@ -135,9 +139,9 @@ version bump requires rebuilding `src/api/web` only if source files changed;
 # Create + sign (AXION_RELEASE_SIGNING_KEY = path to Ed25519 private key PEM):
 AXION_RELEASE_SIGNING_KEY=/secure/axion-release-key.pem \
   bash scripts/release-manifest.sh create \
-  --version 2.3.0 --arch x86_64 \
-  --file dist/axion-v2.3.0-linux-x86_64.tar.gz \
-  --extra-file aarch64=dist/axion-v2.3.0-linux-aarch64.tar.gz \
+  --version 2.4.0 --arch x86_64 \
+  --file dist/axion-v2.4.0-linux-x86_64.tar.gz \
+  --extra-file aarch64=dist/axion-v2.4.0-linux-aarch64.tar.gz \
   --output dist/manifest.json \
   --git-commit "$(git rev-parse HEAD)"
 
@@ -145,7 +149,7 @@ AXION_RELEASE_SIGNING_KEY=/secure/axion-release-key.pem \
 bash scripts/release-manifest.sh verify \
   --manifest dist/manifest.json --signature dist/manifest.json.sig \
   --public-key packaging/release-key.pub \
-  --archive dist/axion-v2.3.0-linux-x86_64.tar.gz --arch x86_64 --version 2.3.0
+  --archive dist/axion-v2.4.0-linux-x86_64.tar.gz --arch x86_64 --version 2.4.0
 
 # Ephemeral test key pair OUTSIDE the repository:
 bash scripts/release-manifest.sh keygen --out-dir /tmp/axion-test-key
@@ -168,18 +172,37 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
   working tree: `scripts/release-manifest.sh` refuses to read a private key
   whose resolved path is inside the repository. `keygen` likewise refuses to
   write test keys inside the repository.
-- When the secret is configured, the `publish` job derives the public key with
-  `openssl pkey -pubout` and requires it to match
-  `packaging/release-key.pub` byte-for-byte before signing. If the secret is
-  missing, the job still publishes the archives, `install.sh` and `SHA256SUMS`,
-  skips manifest generation and appends an explicit unsigned-release note to
-  the GitHub release body. The same base64 public key is embedded in
-  `install.sh`; change all three together when rotating keys.
-- The staged signing key exists only while the workflow signs: the publish
-  script deletes it immediately after signing (with an `EXIT` trap as backup),
-  and a separate `if: always()` workflow step removes the staged signing
-  directory even on failure. Do not document or rely on the key remaining on
-  the runner for later steps.
+- **Maintainer provisioning requirement:** generate or retrieve the Ed25519
+  private key PEM matching the committed trust anchors
+  (`packaging/release-key.pub` and `EMBEDDED_RELEASE_PUBKEY_B64` in
+  `install.sh`; both must be byte-identical to the derived public key), then
+  store it only in GitHub Actions repository secret `AXION_RELEASE_SIGNING_KEY`:
+  ```bash
+  gh secret set AXION_RELEASE_SIGNING_KEY --repo braydos-h/Axion < /secure/axion-release-key.pem
+  ```
+  Push a matching `vX.Y.Z` tag to publish a signed release. v2.4.0 is the
+  first release prepared through this mandatory signed workflow; offline tests
+  use isolated throwaway keys/trust fixtures and a stubbed publisher
+  (`scripts/test-release-workflow.sh`) and never modify the committed trust
+  anchors.
+- The signing secret is exposed only to the single `release-sign.sh` step via
+  the step-scoped `AXION_RELEASE_SIGNING_KEY_PEM` environment variable. The
+  script writes the PEM to a private temporary directory (`0700`, file `0600`)
+  created under the runner temp dir, derives the public key, requires
+  byte-identical matches to **both** `packaging/release-key.pub` and the key
+  embedded in `install.sh`, signs the manifest, verifies both architectures,
+  and deletes the private key/temp directory on every exit path with traps
+  (`EXIT`/`INT`/`TERM`/`HUP`). Build code, artifact smoke tests and the
+  publisher step never receive the secret. A missing/empty/malformed/mismatched
+  `AXION_RELEASE_SIGNING_KEY` fails before any release draft is created.
+- The same base64 public key is embedded in `install.sh` and committed as
+  `packaging/release-key.pub`; change all three together when rotating keys.
+- `scripts/release-publish.sh` re-verifies the manifest signature and both
+  archives, verifies `SHA256SUMS` covers exactly `install.sh` and both
+  archives, checks the staged `install.sh` embedded key, creates a draft with
+  a stubbable `gh` binary, compares the exact staged asset set (including
+  `manifest.json` and `manifest.json.sig`), re-checks digests, and only then
+  promotes the draft. Any mismatch exits non-zero without promotion.
 - The installer trusts only `--release-key FILE` or its embedded key; it never
   trusts a key file merely sitting beside an untrusted manifest.
 - Rotation: generate a new Ed25519 key pair offline
@@ -191,8 +214,9 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
   in release notes/offline records; `install.sh` from a given release verifies
   that release's era key, so publish the new `install.sh` alongside the new
   key. Never rewrite a published tag; publish a patch release instead.
-- The workflow signs only after CI/checks pass and publishes a draft first,
-  verifies exact asset names, then flips it public.
+- The workflow signs only after CI/checks pass and all verification/smoke
+  steps pass; it publishes a draft first, verifies exact asset names, then
+  flips it public. No unsigned note or optional manifest branch exists.
 
 ## Release checklist
 
@@ -207,6 +231,7 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
    shellcheck install.sh
    for file in scripts/*.sh; do bash -n "$file"; shellcheck "$file"; done
    bash scripts/test-installer.sh
+   bash scripts/test-release-workflow.sh
    cargo fmt --all -- --check
    cargo clippy --all-targets --locked -- -D warnings
    cargo test --locked
@@ -229,8 +254,8 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
 4. **Tag and push:**
 
    ```bash
-   git tag -a v2.3.0 -m "Axion v2.3.0"
-   git push origin v2.3.0
+   git tag -a v2.4.0 -m "Axion v2.4.0"
+   git push origin v2.4.0
    ```
 
 5. **Watch the Release workflow** (`.github/workflows/release.yml`):
@@ -248,28 +273,30 @@ openssl pkeyutl -sign -inkey "$AXION_RELEASE_SIGNING_KEY" -rawin \
      `packaging/release-key.pub`.
    - `publish` downloads `axion-*` artifacts, writes `SHA256SUMS` for both
      archives and `install.sh`, smoke-tests the x86_64 archive, checks the
-     aarch64 ELF metadata, stages/validates the signing secret when configured,
-     creates and signs `manifest.json` (deleting the staged signing key
-     immediately with trap cleanup and an always-cleanup workflow step),
-     verifies both archives against key+manifest, runs the standalone installer
-     offline against the release archive in a temp `--destdir` and compares
-     hashes, verifies the log contains no token, checks the staged config/unit,
-     then creates the draft release with assets `install.sh`, both archives and
-     `SHA256SUMS` (plus `manifest.json` and `manifest.json.sig` when signed).
-     It uses `docs/RELEASE_NOTES_<tag>.md` when present (otherwise generated
-     notes), appends an unsigned-release note when the signing secret is absent,
-     diffs asset names and only then publishes.
+     aarch64 ELF metadata, requires the step-scoped signing secret and validates
+     its derived public key against both trust anchors, creates and signs
+     `manifest.json` (deleting the staged signing key immediately with trap
+     cleanup and an always-cleanup workflow step), verifies both archives
+     against key+manifest, runs the standalone installer offline against the
+     release archive in a temp `--destdir` and compares hashes, verifies the log
+     contains no token, checks the staged config/unit, then creates the draft
+     release with the exact asset set `install.sh`, both archives,
+     `SHA256SUMS`, `manifest.json` and `manifest.json.sig`. It uses
+     `docs/RELEASE_NOTES_<tag>.md` when present (otherwise generated notes),
+     diffs asset names and only then publishes; missing/malformed/mismatched
+     signing material fails before any draft is created and there is no
+     unsigned publication path.
 6. **Post-release verification:**
 
    ```bash
-   gh release view v2.3.0
+   gh release view v2.4.0
    gh run list --workflow Release --limit 3
    mkdir -p /tmp/axion-release && cd /tmp/axion-release
-   gh release download v2.3.0
+   gh release download v2.4.0
    sha256sum --check SHA256SUMS
    bash scripts/release-manifest.sh verify --manifest manifest.json \
-     --public-key /path/to/release-key.pub --version 2.3.0
-   tar -xzf axion-v2.3.0-linux-x86_64.tar.gz
+     --public-key /path/to/release-key.pub --version 2.4.0
+   tar -xzf axion-v2.4.0-linux-x86_64.tar.gz
    ./axion --version
    ./axion config example >/dev/null
    ./axion inspect --pcap /path/to/fixture --json >/dev/null

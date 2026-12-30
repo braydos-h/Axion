@@ -110,6 +110,18 @@ for (const marker of [
   "Protect the console with a management token",
   "WireGuard ingress",
   "Pi-hole DNS visibility",
+  "/api/v1/gateway",
+  "/api/v1/gateway/preview",
+  "/api/v1/gateway/apply",
+  "/api/v1/gateway/confirm",
+  "/api/v1/gateway/rollback",
+  "/api/v1/history",
+  "/api/v1/history/stats",
+  "/api/v1/history/retention",
+  "/api/v1/devices",
+  "Traffic History",
+  "Gateway",
+  "Devices",
 ]) {
   if (!source.includes(marker)) errors.push(`console source is missing expected marker: ${marker}`);
 }
@@ -156,6 +168,23 @@ for (const route of [
   '"/api/v1/wireguard/peers/{id}/config"',
   '"/api/v1/setup"',
   '"/api/v1/setup/apply"',
+  '"/api/v1/gateway"',
+  '"/api/v1/gateway/preview"',
+  '"/api/v1/gateway/apply"',
+  '"/api/v1/gateway/confirm"',
+  '"/api/v1/gateway/rollback"',
+  '"/api/v1/gateway/restore-last-good"',
+  '"/api/v1/gateway/counters"',
+  '"/api/v1/gateway/connections"',
+  '"/api/v1/history"',
+  '"/api/v1/history/stats"',
+  '"/api/v1/history/daily"',
+  '"/api/v1/history/purge"',
+  '"/api/v1/history/retention"',
+  '"/api/v1/devices"',
+  '"/api/v1/devices/{id}"',
+  '"/api/v1/devices/{id}/undo"',
+  '"/api/v1/devices/{id}/policy/arm"',
 ]) {
   if (!apiSource.includes(route)) errors.push(`API route missing ${route}`);
 }

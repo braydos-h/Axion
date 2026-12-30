@@ -1,0 +1,445 @@
+   Compiling axion v2.3.0 (/mnt/c/Users/BH/Documents/GitHub/Axion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 44.46s
+     Running unittests src/lib.rs (/home/bh/axion-target/debug/build/axion/6d3c221c313ca1d6/out/axion-6d3c221c313ca1d6)
+
+running 360 tests
+test api::auth::tests::tokens_compare_in_constant_shape ... ok
+test api::policy::tests::redacts_and_unredacts_pihole_password ... ok
+test alerts::tests::rules_match_and_cooldown_suppresses_duplicates ... ok
+test api::query::tests::csv_escape_neutralises_formula_injection_and_quotes ... ok
+test api::auth::tests::sessions_expire_and_rate_limit ... ok
+test api::auth::tests::host_allowlist_recognizes_loopback_and_configured_hosts ... ok
+test alerts::tests::delivery_errors_redact_webhook_url_query_tokens ... ok
+test api::policy::tests::redacts_table_and_inline_table_tokens ... ok
+test alerts::tests::webhook_urls_reject_embedded_credentials_and_host_is_redacted ... ok
+test api::policy::tests::unredacts_with_file_token_not_effective_env_token ... ok
+test api::auth::tests::cookie_parser_skips_malformed_parts ... ok
+test api::integrations::tests::query_filter_handles_blocked_and_text ... ok
+test api::policy::tests::invalid_toml_fails_closed_when_redacting ... ok
+test api::auth::tests::login_failure_tracking_is_bounded_and_expires ... ok
+test api::tests::dashboard_is_served ... ok
+test api::tests::config_validation_preserves_diagnostics_without_exposing_credentials ... ok
+test api::tests::demo_endpoints_require_the_management_token ... ok
+test api::tests::demo_only_blocks_production_management_but_not_demo_controls ... ok
+test api::tests::demo_scenarios_are_listed ... ok
+test api::tests::demo_pause_resume_speed_and_reset ... ok
+test api::tests::demo_session_lifecycle_and_real_output ... ok
+test api::tests::demo_session_limit_and_unknown_ids_are_safe ... ok
+test api::tests::first_boot_setup_mutation_is_loopback_only ... ok
+test api::tests::foreign_host_headers_are_rejected_for_api_reads ... ok
+test api::tests::health_is_public ... ok
+test alerts::tests::manager_creates_in_app_alert_without_webhook ... ok
+test api::tests::integration_endpoints_require_authentication_and_are_disabled_by_default ... ok
+test api::tests::integration_management_is_rejected_in_read_only_mode ... ok
+test api::tests::integration_demo_endpoints_are_clearly_simulated ... ok
+test api::tests::mode_switch_to_enforce ... ok
+test api::tests::read_only_allows_validation_and_simulation_posts_only ... ok
+test api::tests::token_is_required_for_status ... ok
+test api::tests::token_rotation_revokes_sessions_and_rechecks_in_progress_logins ... ok
+test api::tests::first_boot_setup_rejects_proxy_hosts_and_forwarding_headers ... ok
+test api::tests::unauthenticated_management_is_read_only ... ok
+test api::tests::wireguard_endpoints_require_full_runtime ... ok
+test api::updates::tests::helper_state_is_reported_with_terminal_flags ... ok
+test api::updates::tests::operation_value_surfaces_queued_requests_before_the_helper_picks_up ... ok
+test api::updates::tests::test_helper_files_are_configurable_without_touching_system_paths ... ok
+test api::tests::wireguard_rejects_loopback_endpoint_fallback_before_adding_a_peer ... ok
+test api::tests::wireguard_peer_crud_and_config_download_with_authentication ... ok
+test api::tests::first_boot_setup_applies_configuration_and_token ... ok
+test api::tests::wireguard_config_update_validates_and_writes_toml ... ok
+test api::tests::wireguard_status_redacts_private_keys_and_config_download_requires_auth ... ok
+test api::integrations::tests::live_pihole_api_poll_stats_queries_test_and_redaction ... ok
+test capture::af_packet::tests::raw_ip_interfaces_use_raw_link_type ... ok
+test capture::tests::buffer_pool_is_bounded ... ok
+test capture::tests::buffer_pool_reuses_buffers ... ok
+test config::tests::defaults_validate ... ok
+test config::tests::duplicate_rules_rejected ... ok
+test config::tests::endpoint_policy_transports_are_backwards_compatible_and_validated ... ok
+test config::tests::gateway_configuration_validates_zones_bindings_rules_nat_and_groups ... ok
+test config::tests::history_devices_and_queue_gateway_defaults_are_opt_in ... ok
+test config::tests::multi_queue_config_validation_bounds_contiguous_range_and_memory ... ok
+test config::tests::parse_minimal_toml ... ok
+test api::updates::tests::updates_apply_queues_only_the_checked_signed_version_and_rejects_duplicates ... ok
+test config::tests::pihole_configuration_validation_rejects_unsafe_values ... ok
+test api::updates::tests::updates_are_read_only_without_a_token_and_disabled_in_demo_mode ... ok
+test config::tests::pihole_section_defaults_disabled_and_validates ... ok
+test config::tests::reject_unknown_fields ... ok
+test config::tests::remote_api_requires_token ... ok
+test config::tests::setup_wizard_flag_round_trips ... ok
+test config::tests::updates_config_defaults_off_and_validates_interval ... ok
+test demo::tests::demo_engine_does_not_emit_in_rules_context ... ok
+test demo::tests::dns_and_http_metadata_is_extracted ... ok
+test demo::tests::enforcement_scenario_uses_allow_monitor_log_and_drop_rules ... ok
+test config::tests::wireguard_section_defaults_and_validates ... ok
+test demo::tests::every_scenario_has_embedded_packets_and_isolated_engine ... ok
+test demo::tests::inactive_sessions_expire_and_release_their_engines ... ok
+test demo::tests::mixed_scenario_interleaves_all_fixtures ... ok
+test demo::tests::normal_https_classification_is_real_and_not_proxy ... ok
+test demo::tests::pause_resume_reset_and_speed_are_bounded ... ok
+test demo::tests::pihole_correlation_demo_is_simulated_and_confirmed ... ok
+test demo::tests::plaintext_vless_and_trojan_are_both_detected ... ok
+test demo::tests::replay_output_is_reproducible_across_sessions ... ok
+test demo::tests::session_limit_and_stop_are_enforced ... ok
+test demo::tests::socks5_classifier_output_and_decision_are_visible ... ok
+test demo::tests::unknown_scenario_and_invalid_speed_are_rejected ... ok
+test detection::tests::disabled_detection_suppresses_automatic_events ... ok
+test detection::tests::fingerprint_changes_with_protocols ... ok
+test detection::tests::proxy_emits_above_threshold ... ok
+test detection::tests::tls_alone_is_not_security_relevant ... ok
+test detection::tests::weak_heuristic_below_threshold_does_not_emit ... ok
+test devices::tests::disabled_store_is_inert_and_bound_limits_hold ... ok
+test devices::tests::edits_groups_policies_undo_and_persistence_across_restart ... ok
+test devices::tests::ipv4_reuse_suspends_old_binding_and_preserves_policy ... ok
+test devices::tests::ipv6_privacy_addresses_group_by_mac_and_randomized_mac_detected ... ok
+test devices::tests::late_mac_suspends_ip_only_binding_without_merging ... ok
+test devices::tests::multiple_addresses_per_device_merge_only_by_mac_in_zone ... ok
+test devices::tests::neighbor_json_parsing_and_proc_arp_fallback ... ok
+test devices::tests::overlapping_address_spaces_in_different_zones_are_distinct ... ok
+test devices::tests::pihole_hints_enrich_only_unique_matching_device ... ok
+test devices::tests::routed_clients_and_missing_l2_are_not_merged_with_router_or_each_other ... ok
+test devices::tests::stale_and_incomplete_neighbors_report_stale_or_unknown ... ok
+test diagnostics::tests::parses_bound_queues_including_queue_zero ... ok
+test diagnostics::tests::parses_meminfo_total_and_available_with_fallback ... ok
+test diagnostics::tests::small_vps_profile_derives_bounded_limits_from_memory ... ok
+test dpi::tests::classifies_benign_tls_without_proxy_finding ... ok
+test dpi::tests::classifies_http_connect_as_proxy ... ok
+test dpi::tests::classifies_plaintext_vless ... ok
+test dpi::tests::classifies_socks5_and_extracts_request ... ok
+test dpi::tests::compact_preserves_rule_snapshot_fields ... ok
+test dpi::tests::custom_detector_extends_classifier ... ok
+test dpi::tests::encrypted_tls_is_not_labelled_vmess ... ok
+test dpi::tests::findings_carry_registry_metadata_and_single_confidence ... ok
+test dpi::tests::incomplete_http_connect_is_not_auto_action_eligible ... ok
+test dpi::tests::legacy_0x0303_alone_does_not_claim_tls13_heuristic ... ok
+test dpi::tests::noisy_or_is_bounded ... ok
+test dpi::tests::opaque_stream_is_neutral_port_independent_and_not_auto_blocked ... ok
+test dpi::tests::opaque_stream_supports_udp_without_protocol_attribution ... ok
+test dpi::tests::short_or_low_entropy_flows_do_not_emit_opaque_finding ... ok
+test dpi::tests::tls_fingerprint_can_be_disabled ... ok
+test engine::tests::benign_tls_is_allowed ... ok
+test engine::tests::bypass_accepts_management_ports ... ok
+test engine::tests::endpoint_policy_enforces_ipv6_udp_and_counts_actual_drops ... ok
+test engine::tests::endpoint_policy_expiry_uses_deterministic_replay_clock ... ok
+test engine::tests::endpoint_policy_monitor_counts_would_block_not_actual_drop ... ok
+test engine::tests::enforce_blocks_plaintext_socks5 ... ok
+test engine::tests::malformed_frames_are_allowed_and_counted ... ok
+test engine::tests::monitor_mode_logs_would_block_even_without_log_flag ... ok
+test engine::tests::monitor_never_blocks ... ok
+test engine::tests::source_port_does_not_bypass_management_port_exemption ... ok
+test firewall::nfqueue::tests::attribute_alignment ... ok
+test firewall::nfqueue::tests::builds_verdict_batch_shape ... ok
+test firewall::nfqueue::tests::kernel_attribute_numbers_match_uapi ... ok
+test firewall::nfqueue::tests::parses_queue_packet_attributes ... ok
+test firewall::nfqueue::tests::received_packets_are_delivered_before_receive_errors ... ok
+test firewall::nfqueue::tests::recovers_id_without_payload ... ok
+test firewall::nfqueue::tests::rejects_short_message ... ok
+test flow::reassembly::tests::in_order ... ok
+test flow::reassembly::tests::memory_is_capped ... ok
+test flow::reassembly::tests::out_of_order_then_gap_fill ... ok
+test flow::reassembly::tests::partial_overlap_is_trimmed ... ok
+test flow::reassembly::tests::pending_and_contiguous_bytes_share_one_budget ... ok
+test flow::reassembly::tests::pending_is_bounded ... ok
+test flow::reassembly::tests::prefix_and_pending_share_one_budget ... ok
+test flow::reassembly::tests::retransmission_is_ignored ... ok
+test flow::reassembly::tests::retransmitted_pending_segment_does_not_consume_more_budget ... ok
+test flow::reassembly::tests::sequence_wrap_works ... ok
+test flow::reassembly::tests::syn_sets_expected_offset ... ok
+test flow::tests::bidirectional_tracking_and_key_canonicalisation ... ok
+test flow::tests::gc_removes_idle_flows ... ok
+test flow::tests::snapshot_contains_metadata ... ok
+test flow::tests::terminated_flows_are_garbage_collected_early ... ok
+test flow::tests::table_is_bounded ... ok
+test gateway::compiler::tests::compile_is_deterministic_and_orders_chains ... ok
+test gateway::compiler::tests::conntrack_counter_parser_aggregates_rate_limit_variants ... ok
+test gateway::compiler::tests::diff_reports_rule_nat_queue_changes ... ok
+test gateway::compiler::tests::dpi_queue_chain_uses_priority_after_filter_and_range ... ok
+test gateway::compiler::tests::guest_iot_vpn_isolated_by_default ... ok
+test gateway::compiler::tests::icmpv6_neighbor_discovery_and_pmtu_are_allowed ... ok
+test gateway::compiler::tests::legacy_axion_dpi_table_blocks_duplicate_queueing ... ok
+test gateway::compiler::tests::management_preview_reports_preserved_access ... ok
+test gateway::compiler::tests::nat_port_forward_compiles_dnat_authorized_forward_and_hairpin ... ok
+test gateway::compiler::tests::nat_rejects_management_port_and_v6_and_conflicts ... ok
+test gateway::compiler::tests::normalized_hash_ignores_counter_values ... ok
+test gateway::compiler::tests::unassigned_interface_has_no_zone_accept ... ok
+test gateway::helper::tests::helper_state_validation_rejects_group_writable_dir ... ok
+test gateway::helper::tests::parses_conntrack_line ... ok
+test gateway::helper::tests::parses_ctnetlink_dump_message ... ok
+test gateway::helper::tests::semantic_spec_hash_ignores_revision ... ok
+test gateway::helper::tests::snapshot_validation_helpers_are_bounded ... ok
+test gateway::helper::tests::token_hash_and_constant_time_compare ... ok
+test gateway::interfaces::tests::overlapping_live_networks_are_refused_not_merged ... ok
+test gateway::interfaces::tests::unassigned_interface_never_inherits_lan ... ok
+test gateway::interfaces::tests::unresolved_binding_is_visible_and_not_ready ... ok
+test gateway::interfaces::tests::wireguard_interface_is_recognized ... ok
+test history::tests::allowlist_projection_drops_findings_and_gates_hostnames ... ok
+test history::tests::cursor_round_trip_and_validation ... ok
+test history::tests::disabled_history_is_inert ... ok
+test history::tests::finalization_listener_receives_each_reason_once ... ok
+test history::tests::migration_rejects_future_schema_and_records_version ... ok
+test history::tests::sqlite_version_requirement_enforced ... ok
+test integrations::correlation::tests::blocked_query_never_claims_enforcement_and_dns_flows_are_not_targets ... ok
+test integrations::correlation::tests::caching_window_and_stale_queries_are_bounded ... ok
+test integrations::correlation::tests::confirmed_when_wire_dns_answer_and_client_match ... ok
+test integrations::correlation::tests::inferred_from_sni_and_client_without_resolved_ip ... ok
+test integrations::correlation::tests::nat_client_mismatch_is_inferred_with_caveat ... ok
+test integrations::correlation::tests::shared_ip_is_flagged_and_downgraded_without_sni ... ok
+test integrations::correlation::tests::correlation_output_is_bounded_and_simulated_is_propagated ... ok
+test integrations::pihole::tests::error_messages_are_control_free_and_bounded ... ok
+test integrations::pihole::tests::authentication_failure_is_reported_without_secret ... ok
+test history::tests::slow_channel_is_bounded_and_graceful_shutdown_flushes ... ok
+test integrations::pihole::tests::simulated_data_is_clearly_labelled_and_coherent ... ok
+test integrations::pihole::tests::connection_test_reports_version_without_secrets ... ok
+test integrations::pihole::tests::history_and_query_parsing_are_bounded_and_validated ... ok
+test integrations::pihole::tests::url_validation_rejects_unsafe_shapes ... ok
+test integrations::tests::backoff_is_exponential_and_capped ... ok
+test integrations::tests::disabled_integration_starts_disabled_and_does_not_spawn ... ok
+test integrations::tests::merge_queries_dedupes_and_enforces_cache_bound ... ok
+test integrations::tests::simulated_health_is_labelled ... ok
+test logbuf::tests::ring_is_bounded_and_redacts_fields ... ok
+test history::tests::stats_json_contains_loss_and_flush_fields ... ok
+test packet::fragment::tests::bounds_piece_count ... ok
+test packet::fragment::tests::duplicate_does_not_extend_the_cache ... ok
+test integrations::pihole::tests::passwordless_pihole_works_without_session ... ok
+test history::tests::writer_handles_full_disk_error_bounded ... ok
+test packet::fragment::tests::expires_incomplete_sets ... ok
+test packet::fragment::tests::out_of_order_reassembly ... ok
+test packet::fragment::tests::overlap_conflict_is_dropped ... ok
+test packet::fragment::tests::same_offset_conflict_is_not_treated_as_a_retransmission ... ok
+test integrations::pihole::tests::malformed_responses_are_rejected ... ok
+test packet::ip::tests::incomplete_captures_do_not_enter_fragment_cache ... ok
+test packet::ip::tests::ipv4_fragment_is_detected ... ok
+test packet::ip::tests::ipv6_fragments_reassemble ... ok
+test packet::ip::tests::ipv6_tcp_is_parsed ... ok
+test packet::ip::tests::parses_udp ... ok
+test packet::ip::tests::truncated_udp_is_still_bounded ... ok
+test integrations::tests::manager_polls_bounded_cache_and_reconfigures_at_runtime ... ok
+test packet::pcap::tests::first_pcapng_section_checks_trailer ... ok
+test packet::pcap::tests::ng_simple_packet_uses_snaplen_and_excludes_padding ... ok
+test packet::pcap::tests::ng_timestamp_honors_binary_resolution_and_signed_offset ... ok
+test packet::pcap::tests::reads_classic_big_endian ... ok
+test packet::pcap::tests::reads_classic_little_endian ... ok
+test packet::pcap::tests::rejects_absurd_record_length ... ok
+test integrations::pihole::tests::expired_session_is_renewed_automatically ... ok
+test packet::pcap::tests::rejects_inconsistent_first_ng_section_trailer ... ok
+test packet::tests::parses_ipv4_tcp ... ok
+test integrations::tests::manager_records_failure_backoff_and_recovery ... ok
+test packet::tests::rejects_impossible_ihl ... ok
+test packet::tests::rejects_short_frame ... ok
+test integrations::pihole::tests::successful_authentication_and_read_only_poll ... ok
+test packet::tests::vlan_is_transparent ... ok
+test packet::transport::tests::malformed_tcp_offset ... ok
+test packet::transport::tests::tcp_flags ... ok
+test packet::transport::tests::udp_length_respects_the_ip_boundary ... ok
+test protocols::dns::tests::compressed_name_consumes_only_its_encoded_field ... ok
+test protocols::dns::tests::parses_query_with_answer_pointer ... ok
+test protocols::dns::tests::parses_tcp_prefix ... ok
+test protocols::dns::tests::rejects_pointer_loop ... ok
+test pcap_jobs::tests::unfinished_uploads_share_worker_slots_and_drop_their_files ... ok
+test protocols::dns::tests::rejects_random ... ok
+test protocols::http2::tests::detects_preface_and_settings ... ok
+test protocols::http2::tests::detects_server_side_settings ... ok
+test history::tests::daily_totals_do_not_double_count_long_lived_flow ... ok
+test protocols::http2::tests::grpc_literal_hint ... ok
+test protocols::http2::tests::rejects_random_data ... ok
+test protocols::http::tests::connect_requires_valid_authority_port ... ok
+test protocols::http::tests::incomplete_header_block_is_flagged ... ok
+test protocols::http::tests::malformed_headers_ignored ... ok
+test protocols::http::tests::omits_host_header_with_control_characters ... ok
+test protocols::http::tests::origin_target_query_is_not_retained ... ok
+test protocols::http::tests::parses_407_challenge_and_proxy_auth_presence ... ok
+test protocols::http::tests::parses_absolute_form_and_strips_query_and_userinfo ... ok
+test protocols::http::tests::parses_bracketed_ipv6_connect ... ok
+test protocols::http::tests::parses_connect_proxy_request ... ok
+test protocols::http::tests::parses_redirect_location_host_only ... ok
+test protocols::http::tests::parses_response ... ok
+test protocols::http::tests::parses_websocket ... ok
+test protocols::http::tests::rejects_binary ... ok
+test protocols::http::tests::reports_transfer_encoding_and_content_length ... ok
+test protocols::opaque::tests::bidirectional_streams_add_evidence_but_stay_below_auto_block ... ok
+test protocols::opaque::tests::high_entropy_tcp_is_neutral_and_low_confidence ... ok
+test protocols::opaque::tests::high_entropy_udp_is_supported_and_bounded ... ok
+test protocols::opaque::tests::arbitrary_prefix_lengths_are_bounded_and_never_panic ... ok
+test protocols::opaque::tests::insufficient_data_abstains ... ok
+test protocols::opaque::tests::segmentation_after_reassembly_matches_single_buffer ... ok
+test protocols::opaque::tests::server_direction_can_supply_sample_when_client_is_short ... ok
+test protocols::opaque::tests::structured_text_is_not_opaque ... ok
+test protocols::plaintext_proxy::tests::entropy_bounds ... ok
+test protocols::plaintext_proxy::tests::parses_trojan ... ok
+test protocols::plaintext_proxy::tests::parses_vless ... ok
+test protocols::plaintext_proxy::tests::rejects_tls_as_vless ... ok
+test protocols::plaintext_proxy::tests::trojan_needs_hex_password ... ok
+test protocols::quic::tests::crypto_after_a_long_padding_run_is_still_parsed ... ok
+test protocols::quic::tests::parses_encrypted_initial ... ok
+test protocols::quic::tests::quic_v2_client_initial_keys_match_rfc9369 ... ok
+test protocols::quic::tests::rejects_tcp_tls ... ok
+test protocols::quic::tests::varints ... ok
+test protocols::registry::tests::legacy_vmess_selector_migrates_to_opaque_encrypted_stream ... ok
+test protocols::registry::tests::only_direct_observable_proxy_parsers_are_auto_eligible ... ok
+test protocols::registry::tests::registry_ids_are_unique_and_nonempty ... ok
+test protocols::socks::tests::rejects_bad_version ... ok
+test protocols::socks::tests::socks4_reply_is_parsed ... ok
+test protocols::socks::tests::socks4_unterminated_hostname_is_incomplete ... ok
+test protocols::socks::tests::socks4_unterminated_user_is_not_request ... ok
+test protocols::socks::tests::socks4_zero_sentinel_rejected ... ok
+test history::tests::query_pagination_totals_filters_and_restart_persistence ... ok
+test protocols::socks::tests::socks4a_and_empty_user ... ok
+test protocols::socks::tests::socks5_auth_frame_secrets_not_retained ... ok
+test protocols::socks::tests::socks5_greeting_and_domain_request ... ok
+test protocols::socks::tests::socks5_greeting_only_is_incomplete ... ok
+test protocols::socks::tests::socks5_method_selection_refusal ... ok
+test history::tests::corrupt_or_unavailable_database_never_blocks_or_grows_unbounded ... ok
+test protocols::socks::tests::socks5_request_reply_stages ... ok
+test protocols::socks::tests::socks5_split_request_is_incomplete_until_terminator_bytes_arrive ... ok
+test protocols::socks::tests::terminator_respects_field_length ... ok
+test protocols::tls::tests::all_grease_values_are_filtered_only_from_canonical_lists ... ok
+test protocols::tls::tests::foxio_ja4_documented_example_and_binary_alpn ... ok
+test protocols::tls::tests::client_hello_can_span_records_at_any_byte ... ok
+test protocols::tls::tests::hello_retry_request_is_flagged_without_ja3s ... ok
+test protocols::tls::tests::ja3_no_extensions_keeps_all_empty_fields ... ok
+test protocols::tls::tests::ja3s_tls12_and_tls13 ... ok
+test protocols::tls::tests::malformed_extension_vectors_and_duplicate_extensions_are_not_fingerprinted ... ok
+test protocols::tls::tests::malformed_lengths_do_not_panic ... ok
+test protocols::tls::tests::parses_client_hello_sni_and_alpn ... ok
+test protocols::tls::tests::quic_handshake_parses ... ok
+test protocols::tls::tests::rejects_non_tls ... ok
+test protocols::tls::tests::valid_hostnames ... ok
+test protocols::vpn::tests::dtls_and_ssh_shapes ... ok
+test protocols::vpn::tests::esp_requires_protocol_and_spi ... ok
+test protocols::vpn::tests::ikev2_init_and_natt ... ok
+test protocols::vpn::tests::openvpn_structure_not_port_based ... ok
+test protocols::vpn::tests::wireguard_cookie_reply ... ok
+test protocols::vpn::tests::wireguard_initiation_and_transport_shapes ... ok
+test rules::tests::allow_override_wins_even_with_low_priority ... ok
+test rules::tests::allowlist_precedes_endpoint_policy_even_without_allow_overrides ... ok
+test rules::tests::auto_blocks_only_eligible_direct_proxy_finding ... ok
+test rules::tests::category_and_confidence_must_match_same_finding ... ok
+test rules::tests::decision_trace_reports_precedence_and_hits ... ok
+test rules::tests::direction_filter ... ok
+test rules::tests::dns_and_cidr_matching ... ok
+test rules::tests::endpoint_policy_accepts_bare_addresses_as_host_endpoints ... ok
+test rules::tests::endpoint_policy_denies_enrolled_endpoint_and_expires ... ok
+test rules::tests::endpoint_policy_transport_ipv6_and_per_flow_counters ... ok
+test rules::tests::global_allowlist_beats_blocklist ... ok
+test rules::tests::higher_priority_wins ... ok
+test rules::tests::legacy_vmess_suspected_rule_matches_opaque_encrypted_stream ... ok
+test rules::tests::monitor_mode_decision_is_not_blocking ... ok
+test rules::tests::replace_config_swaps_policy_and_thresholds_together ... ok
+test rules::tests::rule_expiry_supports_time_limited_allow_exceptions ... ok
+test rules::tests::simulation_and_live_use_same_trace_semantics ... ok
+test rules::tests::sni_wildcards ... ok
+test rules::tests::weak_reality_finding_cannot_borrow_tls_confidence ... ok
+test rules::tests::zero_threshold_without_evidence_never_auto_blocks ... ok
+test runtime::tests::config_apply_rejects_wireguard_subnet_that_orphans_peers ... ok
+test runtime::tests::config_apply_reports_wireguard_changes_as_restart_required ... ok
+test runtime::tests::config_permissions_follow_parsed_secret_fields ... ok
+test runtime::tests::config_apply_updates_snapshot_and_survives_validation_failure ... ok
+test runtime::tests::wireguard_capture_override_targets_tunnel_and_replaces_offline_replay ... ok
+test telemetry::tests::counters_and_rate ... ok
+test telemetry::tests::event_ring_is_bounded ... ok
+test telemetry::tests::operational_samples_are_bounded_and_capture_losses_are_distinct ... ok
+test updates::helper::tests::helper_rejects_symlinked_request_without_following_it ... ok
+test updates::helper::tests::helper_marks_rollback_when_installer_fails_after_changes ... ok
+test updates::helper::tests::options_map_to_helper_paths ... ok
+test updates::helper::tests::helper_runs_fixed_installer_arguments_and_records_success ... ok
+test updates::helper::tests::request_validation_rejects_expired_and_downgrade_requests ... ok
+test updates::tests::check_fetches_release_and_persists_cache_without_automatic_calls ... ok
+test updates::tests::check_uses_fixed_payload_and_cache_without_network ... ok
+test updates::tests::notes_are_sanitized_and_bounded ... ok
+test updates::tests::progress_lines_are_restricted ... ok
+test updates::tests::rate_limited_responses_set_a_retry_time ... ok
+test updates::tests::release_selection_rejects_prereleases_and_unsigned_tags ... ok
+test updates::tests::release_selection_requires_signed_assets_for_this_platform ... ok
+test updates::tests::semver_orders_prereleases_before_stable ... ok
+test wireguard::netlink::tests::attr_round_trip_handles_alignment_and_nesting ... ok
+test wireguard::netlink::tests::device_peer_parser_reads_stats_and_endpoint ... ok
+test wireguard::netlink::tests::set_device_attrs_encodes_peer_and_allowed_ip ... ok
+test wireguard::tests::config_rendering_handles_ipv6_endpoint_and_optional_lines ... ok
+test wireguard::tests::corrupt_state_is_reported_and_never_silently_overwritten ... ok
+test wireguard::tests::ip_link_output_identifies_wireguard_kind ... ok
+test wireguard::tests::key_generation_is_base64_32_bytes_and_derives_public_key ... ok
+test wireguard::tests::non_directory_state_path_is_reported_unavailable ... ok
+test wireguard::tests::peer_lifecycle_persists_with_private_permissions_and_renders_config ... ok
+test wireguard::tests::rejects_invalid_peers_and_unavailable_state_dir ... ok
+test history::tests::purge_retention_age_and_disk_limits_are_bounded ... ok
+test wireguard::tests::state_validation_detects_public_key_mismatch_and_duplicate_ids ... ok
+test wireguard::tests::validate_config_rejects_peer_outside_candidate_subnet ... ok
+test integrations::pihole::tests::unavailable_redirect_oversized_and_timeout_are_handled ... ok
+
+test result: ok. 360 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.73s
+
+     Running unittests src/main.rs (/home/bh/axion-target/debug/build/axion/dc69e8e4e334e055/out/axion-dc69e8e4e334e055)
+
+running 1 test
+test tests::decode_chunked_handles_valid_and_overflow_sizes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/cli.rs (/home/bh/axion-target/debug/build/axion/3730b35acee2c07a/out/cli-3730b35acee2c07a)
+
+running 12 tests
+test inspect_serve_rejects_non_loopback_bind ... ok
+test inspect_reassembles_ipv4_fragments ... ok
+test inspect_benign_tls_extracts_sni ... ok
+test demo_example_config_is_valid ... ok
+test inspect_pcapng_works ... ok
+test inspect_packet_jsonl_uses_capture_order_and_decoded_metadata ... ok
+test inspect_socks5_reports_detection_without_enforcing ... ok
+test config_example_round_trips ... ok
+test inspect_tls_fingerprints_match_reference_in_each_output_format ... ok
+test inspect_serve_is_a_read_only_loopback_workbench ... ok
+test start_api_dashboard_rules_reload_and_status_cli ... ok
+test demo_command_serves_isolated_playback_without_privileges ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.77s
+
+     Running tests/detection_quality.rs (/home/bh/axion-target/debug/build/axion/2e9b3de020188f3f/out/detection_quality-2e9b3de020188f3f)
+
+running 4 tests
+test segmented_plaintext_vless_remains_deterministic ... ok
+test replay_is_deterministic_and_finalizes_every_flow ... ok
+test opaque_encrypted_streams_are_neutral_port_independent_and_not_auto_blocked ... ok
+test labelled_fixture_exact_protocol_stage_and_disposition ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.26s
+
+     Running tests/enforcement.rs (/home/bh/axion-target/debug/build/axion/60109cf44c9e2913/out/enforcement-60109cf44c9e2913)
+
+running 2 tests
+test nfqueue_allows_and_drops_real_tcp ... ignored, requires root, nftables and nfnetlink_queue
+test nfqueue_endpoint_policy_scopes_tcp_udp_ipv4_ipv6 ... ignored, requires root, nftables and nfnetlink_queue
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/flows.rs (/home/bh/axion-target/debug/build/axion/712b70eaba352272/out/flows-712b70eaba352272)
+
+running 6 tests
+test plaintext_connect_is_blocked_in_enforce_mode ... ok
+test benign_tls_is_not_auto_blocked_by_weak_heuristics ... ok
+test out_of_order_tcp_reassembly_and_sni_rule ... ok
+test short_server_hello_is_observed_after_large_client_hello ... ok
+test in_order_split_client_hello_is_reanalysed ... ok
+test fingerprint_rule_matches_only_a_complete_reassembled_hello ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/live_capture.rs (/home/bh/axion-target/debug/build/axion/88a738cc6e3915b1/out/live_capture-88a738cc6e3915b1)
+
+running 3 tests
+test af_packet_loopback_captures_udp ... ignored, requires CAP_NET_RAW/root
+test libpcap_loopback_captures_udp ... ignored, requires CAP_NET_RAW/root and libpcap.so
+test nfqueue_bind_unbind_roundtrip ... ignored, requires CAP_NET_ADMIN/root and nfnetlink_queue
+
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/replay.rs (/home/bh/axion-target/debug/build/axion/dc634ad935d43e6b/out/replay-dc634ad935d43e6b)
+
+running 1 test
+test mixed_ten_thousand_flow_replay_identical_at_different_speeds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.35s
+
+   Doc-tests axion
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -4,6 +4,58 @@ All notable changes to Axion are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
+## [2.4.0] - 2026-12-30
+
+### Added
+
+- **Verified signed release pipeline hardened**: `publish` now requires
+  `verify-tag`, `checks` and `binaries`; signing material is step-scoped and
+  must match both trust anchors (`packaging/release-key.pub` and the embedded
+  `install.sh` key) before any draft; manifests and signatures are mandatory
+  for both archives with `nft`/archive/offline installer/installed-updater
+  verification; signed staged asset set is compared before promotion; improper
+  artifacts/keys/arch/version/absent signatures and failed checks cannot
+  publish. Offline tests use throwaway keys, temporary trust fixtures and a
+  stub publisher (`scripts/test-release-workflow.sh`); v2.4.0 is published
+  through the mandatory signed workflow with `manifest.json`/`manifest.json.sig`.
+- **Opt-in managed gateway**: typed zones/interface bindings with live
+  link/address/unresolved reporting, separate host policy, zone policies,
+  deterministic nftables compiler with stable rule IDs/groups/ordered
+  allow-drop-reject/counters/rate limits/bounded logs, hook order DNAT ->
+  filter -> DPI queue -> SNAT, IPv4 masquerade/SNAT/DNAT ranges/hairpin NAT,
+  privileged narrow-scope `axion gateway-helper` with preview/lock/validation/
+  durable snapshot/journal/detached watchdog/single-batch apply/verify/single-use
+  fresh-connection confirmation, manual/automatic rollback, drift/foreign-table
+  refusal, startup recovery, simulated-reboot last-known-good reapply, local
+  emergency recovery, live conntrack view, rule counters, console/API/CLI.
+- **Opt-in SQLite traffic history**: bundled SQLite 3.55.0 (>=3.51.3 WAL fix
+  verified), WAL bounds/checkpoints, nonblocking bounded finalization handoff,
+  allowlisted metadata, opt-in hostnames, migrations/indexes, deterministic
+  cursor pagination, filters/totals/daily definition, age/disk retention and
+  purge, bounded loss/write-failure/last-flush status, console/API/CLI.
+- **Opt-in passive device inventory**: flows/zone context/kernel neighbor
+  entries/Pi-hole hints only (no scanning), stable IDs, MAC grouping across
+  IPv4/IPv6 privacy addresses, randomized MAC flags, suspension on IP reuse or
+  late L2 evidence with visible reasons, persisted renames/groups/undo,
+  explicitly armed gateway-merged scoped policies, console/API/CLI.
+- **Multi-queue NFQUEUE**: validated contiguous `firewall.queue_count`
+  (default 1, 1-64, bounded slots), bind-all-before-activate/unwind,
+  coordinated queue transitions/rollback, per-queue health/stats/errors/latency,
+  independent no-listener bypass vs kernel fail-open vs parser-error policy,
+  reproducible inline benchmark harness/results and docs.
+- **Live conntrack fallback**: the read-only gateway connection view reads
+  `/proc/net/nf_conntrack` when available and uses a bounded ctnetlink dump
+  when kernels disable `CONFIG_NF_CONNTRACK_PROCFS`; covered by parser unit
+  tests and live lab checks on WSL and both Linux 7.0 remote hosts.
+
+### Changed
+
+- Sample configs document all opt-in gateway/history/devices settings and
+  `queue_count`; service unit remains passive; optional separate helper unit
+  added.
+- README/config/API/CLI/release/testing/deployment/security/upgrading docs and
+  console pages updated; all new features default off.
+
 ## [2.3.0] - 2026-12-29
 
 ### Added
@@ -720,6 +772,7 @@ Initial pre-release: packet parsing, flows/TCP reassembly, DPI/protocol parsers,
 detection scoring, rules, AF_PACKET/libpcap capture, NFQUEUE enforcement, API,
 legacy dashboard, offline inspect, Live Demo fixtures and CI/release workflows.
 
+[2.4.0]: https://github.com/braydos-h/Axion/releases/tag/v2.4.0
 [2.3.0]: https://github.com/braydos-h/Axion/releases/tag/v2.3.0
 [2.1.0]: https://github.com/braydos-h/Axion/releases/tag/v2.1.0
 [2.0.0]: https://github.com/braydos-h/Axion/releases/tag/v2.0.0

@@ -1,0 +1,5036 @@
+{
+  "axion": "/tmp/axion-gw-final-vps-20261230/axion",
+  "baseline": "/tmp/axion-gw-final-vps-20261230/axion-baseline",
+  "helper": "/tmp/axion-gw-final-vps-20261230/inline_bench",
+  "kernel": "7.0.0-14-generic",
+  "machine": "x86_64",
+  "cpus": 1,
+  "settings": {
+    "count": 500,
+    "repeats": 3,
+    "rtt_samples": 20,
+    "tcp_bytes_per_conn": 50000,
+    "queues": [
+      1
+    ],
+    "scenarios": [
+      "udp_small_one",
+      "udp_small_many",
+      "udp_large_one",
+      "udp_rtt",
+      "tcp_one",
+      "tcp_many"
+    ],
+    "latency_definition": "udp_rtt: sender application UDP sendto->echo recv RTT; worker_latency: Axion NFQUEUE worker engine processing histogram (cumulative snapshot after run)"
+  },
+  "configs": {
+    "baseline": {
+      "queues": 1,
+      "history": false,
+      "baseline_binary": true,
+      "scenarios": {
+        "udp_small_one": {
+          "runs": [
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 154.64,
+              "pps": 3233.3160889808587,
+              "mbps": 1.6554578375581996,
+              "cpu_percent": 0.0,
+              "rss_kb": 9272,
+              "peak_rss_kb": 9272,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 154.64,
+                "pps": 3233.3
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 3.494,
+                "send_pps": 143116.8
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 161.27,
+              "pps": 3100.390649221802,
+              "mbps": 1.5874000124015626,
+              "cpu_percent": 0.0,
+              "rss_kb": 9288,
+              "peak_rss_kb": 9288,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 161.27,
+                "pps": 3100.4
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 8.394,
+                "send_pps": 59568.9
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 161.593,
+              "pps": 3094.1934365968827,
+              "mbps": 1.584227039537604,
+              "cpu_percent": 6.068095473708272,
+              "rss_kb": 9300,
+              "peak_rss_kb": 9300,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 161.593,
+                "pps": 3094.2
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 8.283,
+                "send_pps": 60363.5
+              }
+            }
+          ],
+          "pps": {
+            "median": 3100.390649221802,
+            "min": 3094.1934365968827,
+            "max": 3233.3160889808587,
+            "spread": 139.12265238397595,
+            "runs": [
+              3233.3160889808587,
+              3100.390649221802,
+              3094.1934365968827
+            ]
+          },
+          "mbps": {
+            "median": 1.5874000124015626,
+            "min": 1.584227039537604,
+            "max": 1.6554578375581996,
+            "spread": 0.07123079802059573,
+            "runs": [
+              1.6554578375581996,
+              1.5874000124015626,
+              1.584227039537604
+            ]
+          },
+          "cpu_percent": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 6.068095473708272,
+            "spread": 6.068095473708272,
+            "runs": [
+              0.0,
+              0.0,
+              6.068095473708272
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 9288,
+            "min": 9272,
+            "max": 9300,
+            "spread": 28,
+            "runs": [
+              9272,
+              9288,
+              9300
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [],
+          "worker_latency": null,
+          "median_queues_received": []
+        },
+        "udp_small_many": {
+          "runs": [
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 161.521,
+              "pps": 3095.57271190743,
+              "mbps": 1.5849332284966042,
+              "cpu_percent": 6.071029076297781,
+              "rss_kb": 9416,
+              "peak_rss_kb": 9416,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 161.521,
+                "pps": 3095.6
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 8.07,
+                "send_pps": 61957.5
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 161.557,
+              "pps": 3094.882920579115,
+              "mbps": 1.5845800553365068,
+              "cpu_percent": 0.0,
+              "rss_kb": 9460,
+              "peak_rss_kb": 9460,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 161.557,
+                "pps": 3094.9
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 8.16,
+                "send_pps": 61276.4
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 469,
+              "sent": 500,
+              "bytes": 30016,
+              "duration_ms": 949.171,
+              "pps": 494.11539122033855,
+              "mbps": 0.2529870803048133,
+              "cpu_percent": 0.0,
+              "rss_kb": 9520,
+              "peak_rss_kb": 9520,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "received": 469,
+                "bytes": 30016,
+                "corrupt": 0,
+                "duration_ms": 949.171,
+                "pps": 494.1
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 3.02,
+                "send_pps": 165578.6
+              }
+            }
+          ],
+          "pps": {
+            "median": 3094.882920579115,
+            "min": 494.11539122033855,
+            "max": 3095.57271190743,
+            "spread": 2601.4573206870914,
+            "runs": [
+              3095.57271190743,
+              3094.882920579115,
+              494.11539122033855
+            ]
+          },
+          "mbps": {
+            "median": 1.5845800553365068,
+            "min": 0.2529870803048133,
+            "max": 1.5849332284966042,
+            "spread": 1.331946148191791,
+            "runs": [
+              1.5849332284966042,
+              1.5845800553365068,
+              0.2529870803048133
+            ]
+          },
+          "cpu_percent": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 6.071029076297781,
+            "spread": 6.071029076297781,
+            "runs": [
+              6.071029076297781,
+              0.0,
+              0.0
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 9460,
+            "min": 9416,
+            "max": 9520,
+            "spread": 104,
+            "runs": [
+              9416,
+              9460,
+              9520
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [],
+          "worker_latency": null,
+          "median_queues_received": []
+        },
+        "udp_large_one": {
+          "runs": [
+            {
+              "kind": "udp",
+              "received": 250,
+              "sent": 250,
+              "bytes": 300000,
+              "duration_ms": 152.928,
+              "pps": 1634.7562251517054,
+              "mbps": 15.69365976145637,
+              "cpu_percent": 0.0,
+              "rss_kb": 9544,
+              "peak_rss_kb": 9544,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "received": 250,
+                "bytes": 300000,
+                "corrupt": 0,
+                "duration_ms": 152.928,
+                "pps": 1634.8
+              },
+              "sender": {
+                "sent": 250,
+                "duration_ms": 1.794,
+                "send_pps": 139349.8
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 250,
+              "sent": 250,
+              "bytes": 300000,
+              "duration_ms": 158.339,
+              "pps": 1578.8908607481417,
+              "mbps": 15.157352263182158,
+              "cpu_percent": 0.0,
+              "rss_kb": 9572,
+              "peak_rss_kb": 9572,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "received": 250,
+                "bytes": 300000,
+                "corrupt": 0,
+                "duration_ms": 158.339,
+                "pps": 1578.9
+              },
+              "sender": {
+                "sent": 250,
+                "duration_ms": 5.055,
+                "send_pps": 49459.0
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 250,
+              "sent": 250,
+              "bytes": 300000,
+              "duration_ms": 157.363,
+              "pps": 1588.6834897657009,
+              "mbps": 15.25136150175073,
+              "cpu_percent": 0.0,
+              "rss_kb": 9576,
+              "peak_rss_kb": 9576,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "received": 250,
+                "bytes": 300000,
+                "corrupt": 0,
+                "duration_ms": 157.363,
+                "pps": 1588.7
+              },
+              "sender": {
+                "sent": 250,
+                "duration_ms": 4.41,
+                "send_pps": 56688.7
+              }
+            }
+          ],
+          "pps": {
+            "median": 1588.6834897657009,
+            "min": 1578.8908607481417,
+            "max": 1634.7562251517054,
+            "spread": 55.86536440356372,
+            "runs": [
+              1634.7562251517054,
+              1578.8908607481417,
+              1588.6834897657009
+            ]
+          },
+          "mbps": {
+            "median": 15.25136150175073,
+            "min": 15.157352263182158,
+            "max": 15.69365976145637,
+            "spread": 0.536307498274212,
+            "runs": [
+              15.69365976145637,
+              15.157352263182158,
+              15.25136150175073
+            ]
+          },
+          "cpu_percent": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 0.0,
+            "spread": 0.0,
+            "runs": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 9572,
+            "min": 9544,
+            "max": 9576,
+            "spread": 32,
+            "runs": [
+              9544,
+              9572,
+              9576
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [],
+          "worker_latency": null,
+          "median_queues_received": []
+        },
+        "udp_rtt": {
+          "runs": [
+            {
+              "kind": "rtt",
+              "samples": 20,
+              "p50_us": 20.4,
+              "p95_us": 44.5,
+              "p99_us": 106.7,
+              "max_us": 106.7,
+              "mean_us": 25.6,
+              "timeouts": 0,
+              "mismatches": 0,
+              "cpu_percent": 0.0,
+              "rss_kb": 9584,
+              "peak_rss_kb": 9584,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": {},
+              "correct": true
+            },
+            {
+              "kind": "rtt",
+              "samples": 20,
+              "p50_us": 20.4,
+              "p95_us": 23.0,
+              "p99_us": 110.1,
+              "max_us": 110.1,
+              "mean_us": 25.1,
+              "timeouts": 0,
+              "mismatches": 0,
+              "cpu_percent": 0.0,
+              "rss_kb": 9588,
+              "peak_rss_kb": 9588,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": {},
+              "correct": true
+            },
+            {
+              "kind": "rtt",
+              "samples": 20,
+              "p50_us": 20.4,
+              "p95_us": 44.5,
+              "p99_us": 108.9,
+              "max_us": 108.9,
+              "mean_us": 25.7,
+              "timeouts": 0,
+              "mismatches": 0,
+              "cpu_percent": 0.0,
+              "rss_kb": 9592,
+              "peak_rss_kb": 9592,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": {},
+              "correct": true
+            }
+          ],
+          "cpu_percent": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 0.0,
+            "spread": 0.0,
+            "runs": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 9588,
+            "min": 9584,
+            "max": 9592,
+            "spread": 8,
+            "runs": [
+              9584,
+              9588,
+              9592
+            ]
+          },
+          "p50_us": {
+            "median": 20.4,
+            "min": 20.4,
+            "max": 20.4,
+            "spread": 0.0,
+            "runs": [
+              20.4,
+              20.4,
+              20.4
+            ]
+          },
+          "p95_us": {
+            "median": 44.5,
+            "min": 23.0,
+            "max": 44.5,
+            "spread": 21.5,
+            "runs": [
+              44.5,
+              23.0,
+              44.5
+            ]
+          },
+          "p99_us": {
+            "median": 108.9,
+            "min": 106.7,
+            "max": 110.1,
+            "spread": 3.3999999999999915,
+            "runs": [
+              106.7,
+              110.1,
+              108.9
+            ]
+          },
+          "mean_us": {
+            "median": 25.6,
+            "min": 25.1,
+            "max": 25.7,
+            "spread": 0.5999999999999979,
+            "runs": [
+              25.6,
+              25.1,
+              25.7
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [],
+          "worker_latency": {},
+          "median_queues_received": []
+        },
+        "tcp_one": {
+          "runs": [
+            {
+              "kind": "tcp",
+              "bytes": 50000,
+              "words": 12500,
+              "duration_ms": 0.512,
+              "pps": 12500000.0,
+              "mbps": 400.0,
+              "cpu_percent": 0.0,
+              "rss_kb": 9808,
+              "peak_rss_kb": 9808,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "conns": 1,
+                "bytes": 50000,
+                "words": 12500,
+                "mismatches": 0,
+                "duration_ms": 0.512,
+                "mbps": 781.76
+              },
+              "sender": {
+                "sent_bytes": 50000,
+                "duration_ms": 0.653,
+                "send_mbps": 612.75
+              }
+            },
+            {
+              "kind": "tcp",
+              "bytes": 50000,
+              "words": 12500,
+              "duration_ms": 0.507,
+              "pps": 12500000.0,
+              "mbps": 400.0,
+              "cpu_percent": 0.0,
+              "rss_kb": 9880,
+              "peak_rss_kb": 9880,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "conns": 1,
+                "bytes": 50000,
+                "words": 12500,
+                "mismatches": 0,
+                "duration_ms": 0.507,
+                "mbps": 789.44
+              },
+              "sender": {
+                "sent_bytes": 50000,
+                "duration_ms": 0.438,
+                "send_mbps": 913.53
+              }
+            },
+            {
+              "kind": "tcp",
+              "bytes": 50000,
+              "words": 12500,
+              "duration_ms": 0.966,
+              "pps": 12500000.0,
+              "mbps": 400.0,
+              "cpu_percent": 0.0,
+              "rss_kb": 9944,
+              "peak_rss_kb": 9944,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "conns": 1,
+                "bytes": 50000,
+                "words": 12500,
+                "mismatches": 0,
+                "duration_ms": 0.966,
+                "mbps": 413.92
+              },
+              "sender": {
+                "sent_bytes": 50000,
+                "duration_ms": 1.035,
+                "send_mbps": 386.43
+              }
+            }
+          ],
+          "pps": {
+            "median": 12500000.0,
+            "min": 12500000.0,
+            "max": 12500000.0,
+            "spread": 0.0,
+            "runs": [
+              12500000.0,
+              12500000.0,
+              12500000.0
+            ]
+          },
+          "mbps": {
+            "median": 400.0,
+            "min": 400.0,
+            "max": 400.0,
+            "spread": 0.0,
+            "runs": [
+              400.0,
+              400.0,
+              400.0
+            ]
+          },
+          "cpu_percent": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 0.0,
+            "spread": 0.0,
+            "runs": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 9880,
+            "min": 9808,
+            "max": 9944,
+            "spread": 136,
+            "runs": [
+              9808,
+              9880,
+              9944
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [],
+          "worker_latency": null,
+          "median_queues_received": []
+        },
+        "tcp_many": {
+          "runs": [
+            {
+              "kind": "tcp",
+              "bytes": 200000,
+              "words": 50000,
+              "duration_ms": 4.638,
+              "pps": 10780508.84001725,
+              "mbps": 344.976282880552,
+              "cpu_percent": 12.282776221636208,
+              "rss_kb": 10644,
+              "peak_rss_kb": 10644,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "conns": 4,
+                "bytes": 200000,
+                "words": 50000,
+                "mismatches": 0,
+                "duration_ms": 4.638,
+                "mbps": 344.97
+              },
+              "sender": {
+                "sent_bytes": 200000,
+                "duration_ms": 2.612,
+                "send_mbps": 612.66
+              }
+            },
+            {
+              "kind": "tcp",
+              "bytes": 200000,
+              "words": 50000,
+              "duration_ms": 4.142,
+              "pps": 12071463.06132303,
+              "mbps": 386.286817962337,
+              "cpu_percent": 0.0,
+              "rss_kb": 10912,
+              "peak_rss_kb": 10912,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "conns": 4,
+                "bytes": 200000,
+                "words": 50000,
+                "mismatches": 0,
+                "duration_ms": 4.142,
+                "mbps": 386.28
+              },
+              "sender": {
+                "sent_bytes": 200000,
+                "duration_ms": 2.867,
+                "send_mbps": 558.14
+              }
+            },
+            {
+              "kind": "tcp",
+              "bytes": 200000,
+              "words": 50000,
+              "duration_ms": 1.438,
+              "pps": 34770514.60361613,
+              "mbps": 1112.6564673157163,
+              "cpu_percent": 0.0,
+              "rss_kb": 11132,
+              "peak_rss_kb": 11132,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [],
+              "worker_latency": null,
+              "correct": true,
+              "sink": {
+                "conns": 4,
+                "bytes": 200000,
+                "words": 50000,
+                "mismatches": 0,
+                "duration_ms": 1.438,
+                "mbps": 1112.47
+              },
+              "sender": {
+                "sent_bytes": 200000,
+                "duration_ms": 1.178,
+                "send_mbps": 1358.68
+              }
+            }
+          ],
+          "pps": {
+            "median": 12071463.06132303,
+            "min": 10780508.84001725,
+            "max": 34770514.60361613,
+            "spread": 23990005.76359888,
+            "runs": [
+              10780508.84001725,
+              12071463.06132303,
+              34770514.60361613
+            ]
+          },
+          "mbps": {
+            "median": 386.286817962337,
+            "min": 344.976282880552,
+            "max": 1112.6564673157163,
+            "spread": 767.6801844351644,
+            "runs": [
+              344.976282880552,
+              386.286817962337,
+              1112.6564673157163
+            ]
+          },
+          "cpu_percent": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 12.282776221636208,
+            "spread": 12.282776221636208,
+            "runs": [
+              12.282776221636208,
+              0.0,
+              0.0
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 10912,
+            "min": 10644,
+            "max": 11132,
+            "spread": 488,
+            "runs": [
+              10644,
+              10912,
+              11132
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [],
+          "worker_latency": null,
+          "median_queues_received": []
+        }
+      }
+    },
+    "new-1q-history-off": {
+      "queues": 1,
+      "history": false,
+      "baseline_binary": false,
+      "scenarios": {
+        "udp_small_one": {
+          "runs": [
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 170.876,
+              "pps": 2926.0984573608935,
+              "mbps": 1.4981624101687774,
+              "cpu_percent": 11.58679521533744,
+              "rss_kb": 12520,
+              "peak_rss_kb": 12520,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                500
+              ],
+              "worker_latency": {
+                "average_us": 29,
+                "bucket_counts": [
+                  0,
+                  932,
+                  38,
+                  19,
+                  3,
+                  3,
+                  2,
+                  3,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2057,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 250,
+                "samples": 1000
+              },
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 170.876,
+                "pps": 2926.1
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 7.431,
+                "send_pps": 67283.2
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 170.847,
+              "pps": 2926.5951406814283,
+              "mbps": 1.4984167120288914,
+              "cpu_percent": 5.792381512676994,
+              "rss_kb": 12568,
+              "peak_rss_kb": 12568,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                500
+              ],
+              "worker_latency": {
+                "average_us": 28,
+                "bucket_counts": [
+                  0,
+                  1401,
+                  55,
+                  30,
+                  4,
+                  4,
+                  2,
+                  4,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2057,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 1500
+              },
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 170.847,
+                "pps": 2926.6
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 6.691,
+                "send_pps": 74724.0
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 171.464,
+              "pps": 2916.064013437223,
+              "mbps": 1.4930247748798582,
+              "cpu_percent": 11.533348457038366,
+              "rss_kb": 12616,
+              "peak_rss_kb": 12616,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                500
+              ],
+              "worker_latency": {
+                "average_us": 28,
+                "bucket_counts": [
+                  0,
+                  1867,
+                  77,
+                  39,
+                  4,
+                  4,
+                  3,
+                  6,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2057,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 2000
+              },
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 171.464,
+                "pps": 2916.1
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 7.904,
+                "send_pps": 63261.0
+              }
+            }
+          ],
+          "pps": {
+            "median": 2926.0984573608935,
+            "min": 2916.064013437223,
+            "max": 2926.5951406814283,
+            "spread": 10.531127244205436,
+            "runs": [
+              2926.0984573608935,
+              2926.5951406814283,
+              2916.064013437223
+            ]
+          },
+          "mbps": {
+            "median": 1.4981624101687774,
+            "min": 1.4930247748798582,
+            "max": 1.4984167120288914,
+            "spread": 0.005391937149033188,
+            "runs": [
+              1.4981624101687774,
+              1.4984167120288914,
+              1.4930247748798582
+            ]
+          },
+          "cpu_percent": {
+            "median": 11.533348457038366,
+            "min": 5.792381512676994,
+            "max": 11.58679521533744,
+            "spread": 5.794413702660447,
+            "runs": [
+              11.58679521533744,
+              5.792381512676994,
+              11.533348457038366
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 12568,
+            "min": 12520,
+            "max": 12616,
+            "spread": 96,
+            "runs": [
+              12520,
+              12568,
+              12616
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [
+            1500
+          ],
+          "worker_latency": {
+            "average_us": 28,
+            "bucket_counts": [
+              0,
+              1867,
+              77,
+              39,
+              4,
+              4,
+              3,
+              6,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "buckets_us": [
+              10,
+              25,
+              50,
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              18446744073709551615
+            ],
+            "max_us": 2057,
+            "p50_us": 25,
+            "p95_us": 50,
+            "p99_us": 100,
+            "samples": 2000
+          },
+          "median_queues_received": [
+            500
+          ]
+        },
+        "udp_small_many": {
+          "runs": [
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 169.264,
+              "pps": 2953.965403157198,
+              "mbps": 1.5124302864164856,
+              "cpu_percent": 5.847374239680356,
+              "rss_kb": 12804,
+              "peak_rss_kb": 12804,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                500
+              ],
+              "worker_latency": {
+                "average_us": 26,
+                "bucket_counts": [
+                  80,
+                  2668,
+                  171,
+                  57,
+                  6,
+                  4,
+                  6,
+                  8,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2057,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 3000
+              },
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 169.264,
+                "pps": 2954.0
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 6.86,
+                "send_pps": 72883.7
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 169.958,
+              "pps": 2941.9032937549277,
+              "mbps": 1.5062544864025231,
+              "cpu_percent": 5.8202486678508,
+              "rss_kb": 12904,
+              "peak_rss_kb": 12904,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                500
+              ],
+              "worker_latency": {
+                "average_us": 26,
+                "bucket_counts": [
+                  109,
+                  3072,
+                  223,
+                  66,
+                  8,
+                  6,
+                  7,
+                  9,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2057,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 3500
+              },
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 169.958,
+                "pps": 2941.9
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 6.973,
+                "send_pps": 71709.1
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 169.07,
+              "pps": 2957.3549417401077,
+              "mbps": 1.5141657301709353,
+              "cpu_percent": 11.708999140173976,
+              "rss_kb": 13004,
+              "peak_rss_kb": 13004,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                500
+              ],
+              "worker_latency": {
+                "average_us": 25,
+                "bucket_counts": [
+                  153,
+                  3471,
+                  270,
+                  74,
+                  8,
+                  8,
+                  7,
+                  9,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2057,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 4000
+              },
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 169.07,
+                "pps": 2957.4
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 7.455,
+                "send_pps": 67069.9
+              }
+            }
+          ],
+          "pps": {
+            "median": 2953.965403157198,
+            "min": 2941.9032937549277,
+            "max": 2957.3549417401077,
+            "spread": 15.451647985179989,
+            "runs": [
+              2953.965403157198,
+              2941.9032937549277,
+              2957.3549417401077
+            ]
+          },
+          "mbps": {
+            "median": 1.5124302864164856,
+            "min": 1.5062544864025231,
+            "max": 1.5141657301709353,
+            "spread": 0.007911243768412124,
+            "runs": [
+              1.5124302864164856,
+              1.5062544864025231,
+              1.5141657301709353
+            ]
+          },
+          "cpu_percent": {
+            "median": 5.847374239680356,
+            "min": 5.8202486678508,
+            "max": 11.708999140173976,
+            "spread": 5.888750472323176,
+            "runs": [
+              5.847374239680356,
+              5.8202486678508,
+              11.708999140173976
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 12904,
+            "min": 12804,
+            "max": 13004,
+            "spread": 200,
+            "runs": [
+              12804,
+              12904,
+              13004
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [
+            1500
+          ],
+          "worker_latency": {
+            "average_us": 25,
+            "bucket_counts": [
+              153,
+              3471,
+              270,
+              74,
+              8,
+              8,
+              7,
+              9,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "buckets_us": [
+              10,
+              25,
+              50,
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              18446744073709551615
+            ],
+            "max_us": 2057,
+            "p50_us": 25,
+            "p95_us": 50,
+            "p99_us": 100,
+            "samples": 4000
+          },
+          "median_queues_received": [
+            500
+          ]
+        },
+        "udp_large_one": {
+          "runs": [
+            {
+              "kind": "udp",
+              "received": 250,
+              "sent": 250,
+              "bytes": 300000,
+              "duration_ms": 160.157,
+              "pps": 1560.9682998557664,
+              "mbps": 14.985295678615357,
+              "cpu_percent": 0.0,
+              "rss_kb": 13260,
+              "peak_rss_kb": 13260,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                250
+              ],
+              "worker_latency": {
+                "average_us": 25,
+                "bucket_counts": [
+                  535,
+                  3478,
+                  370,
+                  81,
+                  9,
+                  8,
+                  8,
+                  11,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2057,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 4500
+              },
+              "correct": true,
+              "sink": {
+                "received": 250,
+                "bytes": 300000,
+                "corrupt": 0,
+                "duration_ms": 160.157,
+                "pps": 1561.0
+              },
+              "sender": {
+                "sent": 250,
+                "duration_ms": 4.335,
+                "send_pps": 57671.5
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 250,
+              "sent": 250,
+              "bytes": 300000,
+              "duration_ms": 167.899,
+              "pps": 1488.9904049458305,
+              "mbps": 14.294307887479974,
+              "cpu_percent": 11.793662420337391,
+              "rss_kb": 13332,
+              "peak_rss_kb": 13332,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                250
+              ],
+              "worker_latency": {
+                "average_us": 25,
+                "bucket_counts": [
+                  725,
+                  3482,
+                  417,
+                  88,
+                  9,
+                  8,
+                  9,
+                  12,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2208,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 4750
+              },
+              "correct": true,
+              "sink": {
+                "received": 250,
+                "bytes": 300000,
+                "corrupt": 0,
+                "duration_ms": 167.899,
+                "pps": 1489.0
+              },
+              "sender": {
+                "sent": 250,
+                "duration_ms": 7.82,
+                "send_pps": 31967.4
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 250,
+              "sent": 250,
+              "bytes": 300000,
+              "duration_ms": 160.621,
+              "pps": 1556.4589935313563,
+              "mbps": 14.94200633790102,
+              "cpu_percent": 0.0,
+              "rss_kb": 13404,
+              "peak_rss_kb": 13404,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                250
+              ],
+              "worker_latency": {
+                "average_us": 24,
+                "bucket_counts": [
+                  915,
+                  3486,
+                  466,
+                  91,
+                  11,
+                  8,
+                  10,
+                  13,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2208,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5000
+              },
+              "correct": true,
+              "sink": {
+                "received": 250,
+                "bytes": 300000,
+                "corrupt": 0,
+                "duration_ms": 160.621,
+                "pps": 1556.5
+              },
+              "sender": {
+                "sent": 250,
+                "duration_ms": 4.329,
+                "send_pps": 57752.7
+              }
+            }
+          ],
+          "pps": {
+            "median": 1556.4589935313563,
+            "min": 1488.9904049458305,
+            "max": 1560.9682998557664,
+            "spread": 71.97789490993591,
+            "runs": [
+              1560.9682998557664,
+              1488.9904049458305,
+              1556.4589935313563
+            ]
+          },
+          "mbps": {
+            "median": 14.94200633790102,
+            "min": 14.294307887479974,
+            "max": 14.985295678615357,
+            "spread": 0.6909877911353828,
+            "runs": [
+              14.985295678615357,
+              14.294307887479974,
+              14.94200633790102
+            ]
+          },
+          "cpu_percent": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 11.793662420337391,
+            "spread": 11.793662420337391,
+            "runs": [
+              0.0,
+              11.793662420337391,
+              0.0
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 13332,
+            "min": 13260,
+            "max": 13404,
+            "spread": 144,
+            "runs": [
+              13260,
+              13332,
+              13404
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [
+            750
+          ],
+          "worker_latency": {
+            "average_us": 24,
+            "bucket_counts": [
+              915,
+              3486,
+              466,
+              91,
+              11,
+              8,
+              10,
+              13,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "buckets_us": [
+              10,
+              25,
+              50,
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              18446744073709551615
+            ],
+            "max_us": 2208,
+            "p50_us": 25,
+            "p95_us": 50,
+            "p99_us": 100,
+            "samples": 5000
+          },
+          "median_queues_received": [
+            250
+          ]
+        },
+        "udp_rtt": {
+          "runs": [
+            {
+              "kind": "rtt",
+              "samples": 20,
+              "p50_us": 33.9,
+              "p95_us": 61.6,
+              "p99_us": 134.6,
+              "max_us": 134.6,
+              "mean_us": 39.5,
+              "timeouts": 0,
+              "mismatches": 0,
+              "cpu_percent": 0.0,
+              "rss_kb": 13412,
+              "peak_rss_kb": 13412,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                40
+              ],
+              "worker_latency": {
+                "average_us": 24,
+                "bucket_counts": [
+                  993,
+                  3486,
+                  468,
+                  91,
+                  11,
+                  8,
+                  10,
+                  13,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2208,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5080
+              },
+              "correct": true
+            },
+            {
+              "kind": "rtt",
+              "samples": 20,
+              "p50_us": 31.5,
+              "p95_us": 70.5,
+              "p99_us": 135.2,
+              "max_us": 135.2,
+              "mean_us": 38.7,
+              "timeouts": 0,
+              "mismatches": 0,
+              "cpu_percent": 289.0829140533462,
+              "rss_kb": 13416,
+              "peak_rss_kb": 13416,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                40
+              ],
+              "worker_latency": {
+                "average_us": 24,
+                "bucket_counts": [
+                  1031,
+                  3486,
+                  470,
+                  91,
+                  11,
+                  8,
+                  10,
+                  13,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2208,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5120
+              },
+              "correct": true
+            },
+            {
+              "kind": "rtt",
+              "samples": 20,
+              "p50_us": 32.4,
+              "p95_us": 65.7,
+              "p99_us": 135.8,
+              "max_us": 135.8,
+              "mean_us": 39.6,
+              "timeouts": 0,
+              "mismatches": 0,
+              "cpu_percent": 0.0,
+              "rss_kb": 13416,
+              "peak_rss_kb": 13416,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                40
+              ],
+              "worker_latency": {
+                "average_us": 24,
+                "bucket_counts": [
+                  1070,
+                  3486,
+                  471,
+                  91,
+                  11,
+                  8,
+                  10,
+                  13,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2208,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5160
+              },
+              "correct": true
+            }
+          ],
+          "cpu_percent": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 289.0829140533462,
+            "spread": 289.0829140533462,
+            "runs": [
+              0.0,
+              289.0829140533462,
+              0.0
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 13416,
+            "min": 13412,
+            "max": 13416,
+            "spread": 4,
+            "runs": [
+              13412,
+              13416,
+              13416
+            ]
+          },
+          "p50_us": {
+            "median": 32.4,
+            "min": 31.5,
+            "max": 33.9,
+            "spread": 2.3999999999999986,
+            "runs": [
+              33.9,
+              31.5,
+              32.4
+            ]
+          },
+          "p95_us": {
+            "median": 65.7,
+            "min": 61.6,
+            "max": 70.5,
+            "spread": 8.899999999999999,
+            "runs": [
+              61.6,
+              70.5,
+              65.7
+            ]
+          },
+          "p99_us": {
+            "median": 135.2,
+            "min": 134.6,
+            "max": 135.8,
+            "spread": 1.200000000000017,
+            "runs": [
+              134.6,
+              135.2,
+              135.8
+            ]
+          },
+          "mean_us": {
+            "median": 39.5,
+            "min": 38.7,
+            "max": 39.6,
+            "spread": 0.8999999999999986,
+            "runs": [
+              39.5,
+              38.7,
+              39.6
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [
+            120
+          ],
+          "worker_latency": {
+            "average_us": 24,
+            "bucket_counts": [
+              1070,
+              3486,
+              471,
+              91,
+              11,
+              8,
+              10,
+              13,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "buckets_us": [
+              10,
+              25,
+              50,
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              18446744073709551615
+            ],
+            "max_us": 2208,
+            "p50_us": 25,
+            "p95_us": 50,
+            "p99_us": 100,
+            "samples": 5160
+          },
+          "median_queues_received": [
+            40
+          ]
+        },
+        "tcp_one": {
+          "runs": [
+            {
+              "kind": "tcp",
+              "bytes": 50000,
+              "words": 12500,
+              "duration_ms": 2.637,
+              "pps": 4740235.115661737,
+              "mbps": 151.6875237011756,
+              "cpu_percent": 0.0,
+              "rss_kb": 13528,
+              "peak_rss_kb": 13528,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                57
+              ],
+              "worker_latency": {
+                "average_us": 24,
+                "bucket_counts": [
+                  1105,
+                  3491,
+                  512,
+                  119,
+                  15,
+                  8,
+                  11,
+                  13,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2208,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5274
+              },
+              "correct": true,
+              "sink": {
+                "conns": 1,
+                "bytes": 50000,
+                "words": 12500,
+                "mismatches": 0,
+                "duration_ms": 2.637,
+                "mbps": 151.66
+              },
+              "sender": {
+                "sent_bytes": 50000,
+                "duration_ms": 1.28,
+                "send_mbps": 312.5
+              }
+            },
+            {
+              "kind": "tcp",
+              "bytes": 50000,
+              "words": 12500,
+              "duration_ms": 2.301,
+              "pps": 5432420.6866579745,
+              "mbps": 173.83746197305518,
+              "cpu_percent": 6.238070591874736,
+              "rss_kb": 13584,
+              "peak_rss_kb": 13584,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                57
+              ],
+              "worker_latency": {
+                "average_us": 24,
+                "bucket_counts": [
+                  1123,
+                  3493,
+                  530,
+                  137,
+                  16,
+                  8,
+                  11,
+                  13,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2208,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5331
+              },
+              "correct": true,
+              "sink": {
+                "conns": 1,
+                "bytes": 50000,
+                "words": 12500,
+                "mismatches": 0,
+                "duration_ms": 2.301,
+                "mbps": 173.82
+              },
+              "sender": {
+                "sent_bytes": 50000,
+                "duration_ms": 1.512,
+                "send_mbps": 264.57
+              }
+            },
+            {
+              "kind": "tcp",
+              "bytes": 50000,
+              "words": 12500,
+              "duration_ms": 2.107,
+              "pps": 5932605.600379686,
+              "mbps": 189.84337921214996,
+              "cpu_percent": 0.0,
+              "rss_kb": 13640,
+              "peak_rss_kb": 13640,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                57
+              ],
+              "worker_latency": {
+                "average_us": 24,
+                "bucket_counts": [
+                  1142,
+                  3495,
+                  548,
+                  153,
+                  17,
+                  9,
+                  11,
+                  13,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2208,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5388
+              },
+              "correct": true,
+              "sink": {
+                "conns": 1,
+                "bytes": 50000,
+                "words": 12500,
+                "mismatches": 0,
+                "duration_ms": 2.107,
+                "mbps": 189.81
+              },
+              "sender": {
+                "sent_bytes": 50000,
+                "duration_ms": 0.765,
+                "send_mbps": 522.96
+              }
+            }
+          ],
+          "pps": {
+            "median": 5432420.6866579745,
+            "min": 4740235.115661737,
+            "max": 5932605.600379686,
+            "spread": 1192370.4847179493,
+            "runs": [
+              4740235.115661737,
+              5432420.6866579745,
+              5932605.600379686
+            ]
+          },
+          "mbps": {
+            "median": 173.83746197305518,
+            "min": 151.6875237011756,
+            "max": 189.84337921214996,
+            "spread": 38.15585551097436,
+            "runs": [
+              151.6875237011756,
+              173.83746197305518,
+              189.84337921214996
+            ]
+          },
+          "cpu_percent": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 6.238070591874736,
+            "spread": 6.238070591874736,
+            "runs": [
+              0.0,
+              6.238070591874736,
+              0.0
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 13584,
+            "min": 13528,
+            "max": 13640,
+            "spread": 112,
+            "runs": [
+              13528,
+              13584,
+              13640
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [
+            171
+          ],
+          "worker_latency": {
+            "average_us": 24,
+            "bucket_counts": [
+              1142,
+              3495,
+              548,
+              153,
+              17,
+              9,
+              11,
+              13,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "buckets_us": [
+              10,
+              25,
+              50,
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              18446744073709551615
+            ],
+            "max_us": 2208,
+            "p50_us": 25,
+            "p95_us": 50,
+            "p99_us": 100,
+            "samples": 5388
+          },
+          "median_queues_received": [
+            57
+          ]
+        },
+        "tcp_many": {
+          "runs": [
+            {
+              "kind": "tcp",
+              "bytes": 200000,
+              "words": 50000,
+              "duration_ms": 8.142,
+              "pps": 6140997.297961189,
+              "mbps": 196.51191353475807,
+              "cpu_percent": 5.9546125026441725,
+              "rss_kb": 14288,
+              "peak_rss_kb": 14288,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                236
+              ],
+              "worker_latency": {
+                "average_us": 25,
+                "bucket_counts": [
+                  1308,
+                  3521,
+                  706,
+                  263,
+                  18,
+                  9,
+                  15,
+                  13,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2208,
+                "p50_us": 25,
+                "p95_us": 100,
+                "p99_us": 100,
+                "samples": 5853
+              },
+              "correct": true,
+              "sink": {
+                "conns": 4,
+                "bytes": 200000,
+                "words": 50000,
+                "mismatches": 0,
+                "duration_ms": 8.142,
+                "mbps": 196.51
+              },
+              "sender": {
+                "sent_bytes": 200000,
+                "duration_ms": 1.841,
+                "send_mbps": 868.88
+              }
+            },
+            {
+              "kind": "tcp",
+              "bytes": 200000,
+              "words": 50000,
+              "duration_ms": 8.604,
+              "pps": 5811250.581125059,
+              "mbps": 185.9600185960019,
+              "cpu_percent": 5.968670309653916,
+              "rss_kb": 14652,
+              "peak_rss_kb": 14652,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                243
+              ],
+              "worker_latency": {
+                "average_us": 26,
+                "bucket_counts": [
+                  1402,
+                  3536,
+                  785,
+                  312,
+                  23,
+                  9,
+                  16,
+                  13,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2208,
+                "p50_us": 25,
+                "p95_us": 100,
+                "p99_us": 250,
+                "samples": 6096
+              },
+              "correct": true,
+              "sink": {
+                "conns": 4,
+                "bytes": 200000,
+                "words": 50000,
+                "mismatches": 0,
+                "duration_ms": 8.604,
+                "mbps": 185.96
+              },
+              "sender": {
+                "sent_bytes": 200000,
+                "duration_ms": 2.03,
+                "send_mbps": 788.05
+              }
+            },
+            {
+              "kind": "tcp",
+              "bytes": 200000,
+              "words": 50000,
+              "duration_ms": 10.55,
+              "pps": 4739336.492890995,
+              "mbps": 151.65876777251185,
+              "cpu_percent": 11.845472132397589,
+              "rss_kb": 14916,
+              "peak_rss_kb": 14916,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                230
+              ],
+              "worker_latency": {
+                "average_us": 26,
+                "bucket_counts": [
+                  1484,
+                  3548,
+                  865,
+                  360,
+                  31,
+                  9,
+                  16,
+                  13,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 2208,
+                "p50_us": 25,
+                "p95_us": 100,
+                "p99_us": 250,
+                "samples": 6326
+              },
+              "correct": true,
+              "sink": {
+                "conns": 4,
+                "bytes": 200000,
+                "words": 50000,
+                "mismatches": 0,
+                "duration_ms": 10.55,
+                "mbps": 151.66
+              },
+              "sender": {
+                "sent_bytes": 200000,
+                "duration_ms": 3.583,
+                "send_mbps": 446.61
+              }
+            }
+          ],
+          "pps": {
+            "median": 5811250.581125059,
+            "min": 4739336.492890995,
+            "max": 6140997.297961189,
+            "spread": 1401660.8050701944,
+            "runs": [
+              6140997.297961189,
+              5811250.581125059,
+              4739336.492890995
+            ]
+          },
+          "mbps": {
+            "median": 185.9600185960019,
+            "min": 151.65876777251185,
+            "max": 196.51191353475807,
+            "spread": 44.853145762246214,
+            "runs": [
+              196.51191353475807,
+              185.9600185960019,
+              151.65876777251185
+            ]
+          },
+          "cpu_percent": {
+            "median": 5.968670309653916,
+            "min": 5.9546125026441725,
+            "max": 11.845472132397589,
+            "spread": 5.890859629753416,
+            "runs": [
+              5.9546125026441725,
+              5.968670309653916,
+              11.845472132397589
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 14652,
+            "min": 14288,
+            "max": 14916,
+            "spread": 628,
+            "runs": [
+              14288,
+              14652,
+              14916
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [
+            709
+          ],
+          "worker_latency": {
+            "average_us": 26,
+            "bucket_counts": [
+              1484,
+              3548,
+              865,
+              360,
+              31,
+              9,
+              16,
+              13,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "buckets_us": [
+              10,
+              25,
+              50,
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              18446744073709551615
+            ],
+            "max_us": 2208,
+            "p50_us": 25,
+            "p95_us": 100,
+            "p99_us": 250,
+            "samples": 6326
+          },
+          "median_queues_received": [
+            230
+          ]
+        }
+      }
+    },
+    "new-1q-history-on": {
+      "queues": 1,
+      "history": true,
+      "baseline_binary": false,
+      "scenarios": {
+        "udp_small_one": {
+          "runs": [
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 170.815,
+              "pps": 2927.143400755203,
+              "mbps": 1.498697421186664,
+              "cpu_percent": 11.582779527526439,
+              "rss_kb": 16024,
+              "peak_rss_kb": 16024,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                500
+              ],
+              "worker_latency": {
+                "average_us": 28,
+                "bucket_counts": [
+                  2,
+                  943,
+                  33,
+                  13,
+                  3,
+                  2,
+                  1,
+                  3,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 1000
+              },
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 170.815,
+                "pps": 2927.1
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 7.137,
+                "send_pps": 70054.7
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 158.593,
+              "pps": 3152.7242690408784,
+              "mbps": 1.6141948257489298,
+              "cpu_percent": 0.0,
+              "rss_kb": 16072,
+              "peak_rss_kb": 16072,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                500
+              ],
+              "worker_latency": {
+                "average_us": 22,
+                "bucket_counts": [
+                  485,
+                  956,
+                  34,
+                  14,
+                  3,
+                  3,
+                  2,
+                  3,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 25,
+                "p99_us": 100,
+                "samples": 1500
+              },
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 158.593,
+                "pps": 3152.7
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 3.091,
+                "send_pps": 161781.4
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 158.52,
+              "pps": 3154.176129195054,
+              "mbps": 1.6149381781478676,
+              "cpu_percent": 6.2449901507830985,
+              "rss_kb": 16112,
+              "peak_rss_kb": 16112,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                500
+              ],
+              "worker_latency": {
+                "average_us": 19,
+                "bucket_counts": [
+                  968,
+                  969,
+                  36,
+                  15,
+                  4,
+                  3,
+                  2,
+                  3,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 25,
+                "p99_us": 100,
+                "samples": 2000
+              },
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 158.52,
+                "pps": 3154.2
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 3.225,
+                "send_pps": 155016.5
+              }
+            }
+          ],
+          "pps": {
+            "median": 3152.7242690408784,
+            "min": 2927.143400755203,
+            "max": 3154.176129195054,
+            "spread": 227.03272843985087,
+            "runs": [
+              2927.143400755203,
+              3152.7242690408784,
+              3154.176129195054
+            ]
+          },
+          "mbps": {
+            "median": 1.6141948257489298,
+            "min": 1.498697421186664,
+            "max": 1.6149381781478676,
+            "spread": 0.11624075696120362,
+            "runs": [
+              1.498697421186664,
+              1.6141948257489298,
+              1.6149381781478676
+            ]
+          },
+          "cpu_percent": {
+            "median": 6.2449901507830985,
+            "min": 0.0,
+            "max": 11.582779527526439,
+            "spread": 11.582779527526439,
+            "runs": [
+              11.582779527526439,
+              0.0,
+              6.2449901507830985
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 16072,
+            "min": 16024,
+            "max": 16112,
+            "spread": 88,
+            "runs": [
+              16024,
+              16072,
+              16112
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [
+            1500
+          ],
+          "worker_latency": {
+            "average_us": 19,
+            "bucket_counts": [
+              968,
+              969,
+              36,
+              15,
+              4,
+              3,
+              2,
+              3,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "buckets_us": [
+              10,
+              25,
+              50,
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              18446744073709551615
+            ],
+            "max_us": 1959,
+            "p50_us": 25,
+            "p95_us": 25,
+            "p99_us": 100,
+            "samples": 2000
+          },
+          "median_queues_received": [
+            500
+          ]
+        },
+        "udp_small_many": {
+          "runs": [
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 168.957,
+              "pps": 2959.3328480027462,
+              "mbps": 1.5151784181774062,
+              "cpu_percent": 5.856813113618687,
+              "rss_kb": 16312,
+              "peak_rss_kb": 16312,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                500
+              ],
+              "worker_latency": {
+                "average_us": 20,
+                "bucket_counts": [
+                  1050,
+                  1786,
+                  114,
+                  30,
+                  6,
+                  4,
+                  5,
+                  5,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 3000
+              },
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 168.957,
+                "pps": 2959.3
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 7.155,
+                "send_pps": 69885.5
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 169.029,
+              "pps": 2958.072283454319,
+              "mbps": 1.5145330091286113,
+              "cpu_percent": 5.856796757072261,
+              "rss_kb": 16408,
+              "peak_rss_kb": 16408,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                500
+              ],
+              "worker_latency": {
+                "average_us": 21,
+                "bucket_counts": [
+                  1089,
+                  2193,
+                  156,
+                  37,
+                  8,
+                  4,
+                  6,
+                  7,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 3500
+              },
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 169.029,
+                "pps": 2958.1
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 7.305,
+                "send_pps": 68450.9
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 500,
+              "sent": 500,
+              "bytes": 32000,
+              "duration_ms": 169.741,
+              "pps": 2945.6642767510502,
+              "mbps": 1.5081801096965377,
+              "cpu_percent": 5.829211209508403,
+              "rss_kb": 16508,
+              "peak_rss_kb": 16508,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                500
+              ],
+              "worker_latency": {
+                "average_us": 21,
+                "bucket_counts": [
+                  1131,
+                  2591,
+                  204,
+                  45,
+                  10,
+                  4,
+                  7,
+                  8,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 4000
+              },
+              "correct": true,
+              "sink": {
+                "received": 500,
+                "bytes": 32000,
+                "corrupt": 0,
+                "duration_ms": 169.741,
+                "pps": 2945.7
+              },
+              "sender": {
+                "sent": 500,
+                "duration_ms": 7.492,
+                "send_pps": 66735.4
+              }
+            }
+          ],
+          "pps": {
+            "median": 2958.072283454319,
+            "min": 2945.6642767510502,
+            "max": 2959.3328480027462,
+            "spread": 13.668571251695994,
+            "runs": [
+              2959.3328480027462,
+              2958.072283454319,
+              2945.6642767510502
+            ]
+          },
+          "mbps": {
+            "median": 1.5145330091286113,
+            "min": 1.5081801096965377,
+            "max": 1.5151784181774062,
+            "spread": 0.006998308480868465,
+            "runs": [
+              1.5151784181774062,
+              1.5145330091286113,
+              1.5081801096965377
+            ]
+          },
+          "cpu_percent": {
+            "median": 5.856796757072261,
+            "min": 5.829211209508403,
+            "max": 5.856813113618687,
+            "spread": 0.027601904110283293,
+            "runs": [
+              5.856813113618687,
+              5.856796757072261,
+              5.829211209508403
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 16408,
+            "min": 16312,
+            "max": 16508,
+            "spread": 196,
+            "runs": [
+              16312,
+              16408,
+              16508
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [
+            1500
+          ],
+          "worker_latency": {
+            "average_us": 21,
+            "bucket_counts": [
+              1131,
+              2591,
+              204,
+              45,
+              10,
+              4,
+              7,
+              8,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "buckets_us": [
+              10,
+              25,
+              50,
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              18446744073709551615
+            ],
+            "max_us": 1959,
+            "p50_us": 25,
+            "p95_us": 50,
+            "p99_us": 100,
+            "samples": 4000
+          },
+          "median_queues_received": [
+            500
+          ]
+        },
+        "udp_large_one": {
+          "runs": [
+            {
+              "kind": "udp",
+              "received": 250,
+              "sent": 250,
+              "bytes": 300000,
+              "duration_ms": 160.423,
+              "pps": 1558.3800327883157,
+              "mbps": 14.96044831476783,
+              "cpu_percent": 6.16269269875227,
+              "rss_kb": 16732,
+              "peak_rss_kb": 16732,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                250
+              ],
+              "worker_latency": {
+                "average_us": 20,
+                "bucket_counts": [
+                  1512,
+                  2596,
+                  307,
+                  53,
+                  11,
+                  4,
+                  8,
+                  9,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 4500
+              },
+              "correct": true,
+              "sink": {
+                "received": 250,
+                "bytes": 300000,
+                "corrupt": 0,
+                "duration_ms": 160.423,
+                "pps": 1558.4
+              },
+              "sender": {
+                "sent": 250,
+                "duration_ms": 4.889,
+                "send_pps": 51139.1
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 250,
+              "sent": 250,
+              "bytes": 300000,
+              "duration_ms": 160.707,
+              "pps": 1555.6260772710586,
+              "mbps": 14.934010341802162,
+              "cpu_percent": 0.0,
+              "rss_kb": 16808,
+              "peak_rss_kb": 16808,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                250
+              ],
+              "worker_latency": {
+                "average_us": 20,
+                "bucket_counts": [
+                  1702,
+                  2601,
+                  355,
+                  57,
+                  12,
+                  4,
+                  10,
+                  9,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 4750
+              },
+              "correct": true,
+              "sink": {
+                "received": 250,
+                "bytes": 300000,
+                "corrupt": 0,
+                "duration_ms": 160.707,
+                "pps": 1555.6
+              },
+              "sender": {
+                "sent": 250,
+                "duration_ms": 4.57,
+                "send_pps": 54704.6
+              }
+            },
+            {
+              "kind": "udp",
+              "received": 250,
+              "sent": 250,
+              "bytes": 300000,
+              "duration_ms": 160.678,
+              "pps": 1555.9068447453915,
+              "mbps": 14.936705709555758,
+              "cpu_percent": 6.157219381650937,
+              "rss_kb": 16888,
+              "peak_rss_kb": 16888,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                250
+              ],
+              "worker_latency": {
+                "average_us": 20,
+                "bucket_counts": [
+                  1892,
+                  2606,
+                  403,
+                  60,
+                  13,
+                  4,
+                  12,
+                  10,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5000
+              },
+              "correct": true,
+              "sink": {
+                "received": 250,
+                "bytes": 300000,
+                "corrupt": 0,
+                "duration_ms": 160.678,
+                "pps": 1555.9
+              },
+              "sender": {
+                "sent": 250,
+                "duration_ms": 4.667,
+                "send_pps": 53564.1
+              }
+            }
+          ],
+          "pps": {
+            "median": 1555.9068447453915,
+            "min": 1555.6260772710586,
+            "max": 1558.3800327883157,
+            "spread": 2.7539555172570545,
+            "runs": [
+              1558.3800327883157,
+              1555.6260772710586,
+              1555.9068447453915
+            ]
+          },
+          "mbps": {
+            "median": 14.936705709555758,
+            "min": 14.934010341802162,
+            "max": 14.96044831476783,
+            "spread": 0.02643797296566852,
+            "runs": [
+              14.96044831476783,
+              14.934010341802162,
+              14.936705709555758
+            ]
+          },
+          "cpu_percent": {
+            "median": 6.157219381650937,
+            "min": 0.0,
+            "max": 6.16269269875227,
+            "spread": 6.16269269875227,
+            "runs": [
+              6.16269269875227,
+              0.0,
+              6.157219381650937
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 16808,
+            "min": 16732,
+            "max": 16888,
+            "spread": 156,
+            "runs": [
+              16732,
+              16808,
+              16888
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [
+            750
+          ],
+          "worker_latency": {
+            "average_us": 20,
+            "bucket_counts": [
+              1892,
+              2606,
+              403,
+              60,
+              13,
+              4,
+              12,
+              10,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "buckets_us": [
+              10,
+              25,
+              50,
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              18446744073709551615
+            ],
+            "max_us": 1959,
+            "p50_us": 25,
+            "p95_us": 50,
+            "p99_us": 100,
+            "samples": 5000
+          },
+          "median_queues_received": [
+            250
+          ]
+        },
+        "udp_rtt": {
+          "runs": [
+            {
+              "kind": "rtt",
+              "samples": 20,
+              "p50_us": 32.0,
+              "p95_us": 69.0,
+              "p99_us": 136.1,
+              "max_us": 136.1,
+              "mean_us": 39.0,
+              "timeouts": 0,
+              "mismatches": 0,
+              "cpu_percent": 0.0,
+              "rss_kb": 16892,
+              "peak_rss_kb": 16892,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                40
+              ],
+              "worker_latency": {
+                "average_us": 20,
+                "bucket_counts": [
+                  1967,
+                  2607,
+                  407,
+                  60,
+                  13,
+                  4,
+                  12,
+                  10,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5080
+              },
+              "correct": true
+            },
+            {
+              "kind": "rtt",
+              "samples": 20,
+              "p50_us": 33.5,
+              "p95_us": 56.9,
+              "p99_us": 135.5,
+              "max_us": 135.5,
+              "mean_us": 40.0,
+              "timeouts": 0,
+              "mismatches": 0,
+              "cpu_percent": 0.0,
+              "rss_kb": 16896,
+              "peak_rss_kb": 16896,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                40
+              ],
+              "worker_latency": {
+                "average_us": 20,
+                "bucket_counts": [
+                  2006,
+                  2607,
+                  408,
+                  60,
+                  13,
+                  4,
+                  12,
+                  10,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5120
+              },
+              "correct": true
+            },
+            {
+              "kind": "rtt",
+              "samples": 20,
+              "p50_us": 31.9,
+              "p95_us": 71.2,
+              "p99_us": 136.6,
+              "max_us": 136.6,
+              "mean_us": 39.7,
+              "timeouts": 0,
+              "mismatches": 0,
+              "cpu_percent": 0.0,
+              "rss_kb": 16896,
+              "peak_rss_kb": 16896,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                40
+              ],
+              "worker_latency": {
+                "average_us": 20,
+                "bucket_counts": [
+                  2044,
+                  2607,
+                  410,
+                  60,
+                  13,
+                  4,
+                  12,
+                  10,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5160
+              },
+              "correct": true
+            }
+          ],
+          "cpu_percent": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 0.0,
+            "spread": 0.0,
+            "runs": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 16896,
+            "min": 16892,
+            "max": 16896,
+            "spread": 4,
+            "runs": [
+              16892,
+              16896,
+              16896
+            ]
+          },
+          "p50_us": {
+            "median": 32.0,
+            "min": 31.9,
+            "max": 33.5,
+            "spread": 1.6000000000000014,
+            "runs": [
+              32.0,
+              33.5,
+              31.9
+            ]
+          },
+          "p95_us": {
+            "median": 69.0,
+            "min": 56.9,
+            "max": 71.2,
+            "spread": 14.300000000000004,
+            "runs": [
+              69.0,
+              56.9,
+              71.2
+            ]
+          },
+          "p99_us": {
+            "median": 136.1,
+            "min": 135.5,
+            "max": 136.6,
+            "spread": 1.0999999999999943,
+            "runs": [
+              136.1,
+              135.5,
+              136.6
+            ]
+          },
+          "mean_us": {
+            "median": 39.7,
+            "min": 39.0,
+            "max": 40.0,
+            "spread": 1.0,
+            "runs": [
+              39.0,
+              40.0,
+              39.7
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [
+            120
+          ],
+          "worker_latency": {
+            "average_us": 20,
+            "bucket_counts": [
+              2044,
+              2607,
+              410,
+              60,
+              13,
+              4,
+              12,
+              10,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "buckets_us": [
+              10,
+              25,
+              50,
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              18446744073709551615
+            ],
+            "max_us": 1959,
+            "p50_us": 25,
+            "p95_us": 50,
+            "p99_us": 100,
+            "samples": 5160
+          },
+          "median_queues_received": [
+            40
+          ]
+        },
+        "tcp_one": {
+          "runs": [
+            {
+              "kind": "tcp",
+              "bytes": 50000,
+              "words": 12500,
+              "duration_ms": 0.768,
+              "pps": 12500000.0,
+              "mbps": 400.0,
+              "cpu_percent": 0.0,
+              "rss_kb": 17012,
+              "peak_rss_kb": 17012,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                57
+              ],
+              "worker_latency": {
+                "average_us": 20,
+                "bucket_counts": [
+                  2086,
+                  2668,
+                  418,
+                  61,
+                  15,
+                  4,
+                  12,
+                  10,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5274
+              },
+              "correct": true,
+              "sink": {
+                "conns": 1,
+                "bytes": 50000,
+                "words": 12500,
+                "mismatches": 0,
+                "duration_ms": 0.768,
+                "mbps": 520.5
+              },
+              "sender": {
+                "sent_bytes": 50000,
+                "duration_ms": 0.436,
+                "send_mbps": 916.67
+              }
+            },
+            {
+              "kind": "tcp",
+              "bytes": 50000,
+              "words": 12500,
+              "duration_ms": 0.838,
+              "pps": 12500000.0,
+              "mbps": 400.0,
+              "cpu_percent": 6.466384637205688,
+              "rss_kb": 17076,
+              "peak_rss_kb": 17076,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                57
+              ],
+              "worker_latency": {
+                "average_us": 20,
+                "bucket_counts": [
+                  2107,
+                  2699,
+                  423,
+                  61,
+                  15,
+                  4,
+                  12,
+                  10,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5331
+              },
+              "correct": true,
+              "sink": {
+                "conns": 1,
+                "bytes": 50000,
+                "words": 12500,
+                "mismatches": 0,
+                "duration_ms": 0.838,
+                "mbps": 477.22
+              },
+              "sender": {
+                "sent_bytes": 50000,
+                "duration_ms": 0.674,
+                "send_mbps": 593.21
+              }
+            },
+            {
+              "kind": "tcp",
+              "bytes": 50000,
+              "words": 12500,
+              "duration_ms": 0.454,
+              "pps": 12500000.0,
+              "mbps": 400.0,
+              "cpu_percent": 0.0,
+              "rss_kb": 17136,
+              "peak_rss_kb": 17136,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                56
+              ],
+              "worker_latency": {
+                "average_us": 20,
+                "bucket_counts": [
+                  2127,
+                  2728,
+                  428,
+                  61,
+                  17,
+                  4,
+                  12,
+                  10,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5387
+              },
+              "correct": true,
+              "sink": {
+                "conns": 1,
+                "bytes": 50000,
+                "words": 12500,
+                "mismatches": 0,
+                "duration_ms": 0.454,
+                "mbps": 881.1
+              },
+              "sender": {
+                "sent_bytes": 50000,
+                "duration_ms": 0.84,
+                "send_mbps": 476.16
+              }
+            }
+          ],
+          "pps": {
+            "median": 12500000.0,
+            "min": 12500000.0,
+            "max": 12500000.0,
+            "spread": 0.0,
+            "runs": [
+              12500000.0,
+              12500000.0,
+              12500000.0
+            ]
+          },
+          "mbps": {
+            "median": 400.0,
+            "min": 400.0,
+            "max": 400.0,
+            "spread": 0.0,
+            "runs": [
+              400.0,
+              400.0,
+              400.0
+            ]
+          },
+          "cpu_percent": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 6.466384637205688,
+            "spread": 6.466384637205688,
+            "runs": [
+              0.0,
+              6.466384637205688,
+              0.0
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 17076,
+            "min": 17012,
+            "max": 17136,
+            "spread": 124,
+            "runs": [
+              17012,
+              17076,
+              17136
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [
+            170
+          ],
+          "worker_latency": {
+            "average_us": 20,
+            "bucket_counts": [
+              2127,
+              2728,
+              428,
+              61,
+              17,
+              4,
+              12,
+              10,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "buckets_us": [
+              10,
+              25,
+              50,
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              18446744073709551615
+            ],
+            "max_us": 1959,
+            "p50_us": 25,
+            "p95_us": 50,
+            "p99_us": 100,
+            "samples": 5387
+          },
+          "median_queues_received": [
+            56
+          ]
+        },
+        "tcp_many": {
+          "runs": [
+            {
+              "kind": "tcp",
+              "bytes": 200000,
+              "words": 50000,
+              "duration_ms": 10.773,
+              "pps": 4641232.71140815,
+              "mbps": 148.51944676506082,
+              "cpu_percent": 11.728644452647004,
+              "rss_kb": 17812,
+              "peak_rss_kb": 17812,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                230
+              ],
+              "worker_latency": {
+                "average_us": 20,
+                "bucket_counts": [
+                  2301,
+                  2864,
+                  517,
+                  115,
+                  20,
+                  7,
+                  12,
+                  10,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 5846
+              },
+              "correct": true,
+              "sink": {
+                "conns": 4,
+                "bytes": 200000,
+                "words": 50000,
+                "mismatches": 0,
+                "duration_ms": 10.773,
+                "mbps": 148.51
+              },
+              "sender": {
+                "sent_bytes": 200000,
+                "duration_ms": 4.264,
+                "send_mbps": 375.22
+              }
+            },
+            {
+              "kind": "tcp",
+              "bytes": 200000,
+              "words": 50000,
+              "duration_ms": 8.977,
+              "pps": 5569789.461958338,
+              "mbps": 178.23326278266683,
+              "cpu_percent": 0.0,
+              "rss_kb": 18108,
+              "peak_rss_kb": 18108,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                229
+              ],
+              "worker_latency": {
+                "average_us": 21,
+                "bucket_counts": [
+                  2381,
+                  2875,
+                  596,
+                  170,
+                  23,
+                  8,
+                  12,
+                  10,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 6075
+              },
+              "correct": true,
+              "sink": {
+                "conns": 4,
+                "bytes": 200000,
+                "words": 50000,
+                "mismatches": 0,
+                "duration_ms": 8.977,
+                "mbps": 178.23
+              },
+              "sender": {
+                "sent_bytes": 200000,
+                "duration_ms": 1.783,
+                "send_mbps": 897.36
+              }
+            },
+            {
+              "kind": "tcp",
+              "bytes": 200000,
+              "words": 50000,
+              "duration_ms": 3.503,
+              "pps": 14273479.874393377,
+              "mbps": 456.7513559805881,
+              "cpu_percent": 12.57123332424178,
+              "rss_kb": 18388,
+              "peak_rss_kb": 18388,
+              "drops": {
+                "queue_drops": 0,
+                "enforcement_errors": 0,
+                "dropped_packets": 0,
+                "capture_drops": 0
+              },
+              "queue_received_delta": [
+                231
+              ],
+              "worker_latency": {
+                "average_us": 20,
+                "bucket_counts": [
+                  2477,
+                  3001,
+                  603,
+                  171,
+                  24,
+                  8,
+                  12,
+                  10,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "buckets_us": [
+                  10,
+                  25,
+                  50,
+                  100,
+                  250,
+                  500,
+                  1000,
+                  2500,
+                  5000,
+                  10000,
+                  25000,
+                  50000,
+                  100000,
+                  250000,
+                  500000,
+                  18446744073709551615
+                ],
+                "max_us": 1959,
+                "p50_us": 25,
+                "p95_us": 50,
+                "p99_us": 100,
+                "samples": 6306
+              },
+              "correct": true,
+              "sink": {
+                "conns": 4,
+                "bytes": 200000,
+                "words": 50000,
+                "mismatches": 0,
+                "duration_ms": 3.503,
+                "mbps": 456.72
+              },
+              "sender": {
+                "sent_bytes": 200000,
+                "duration_ms": 0.867,
+                "send_mbps": 1846.27
+              }
+            }
+          ],
+          "pps": {
+            "median": 5569789.461958338,
+            "min": 4641232.71140815,
+            "max": 14273479.874393377,
+            "spread": 9632247.162985228,
+            "runs": [
+              4641232.71140815,
+              5569789.461958338,
+              14273479.874393377
+            ]
+          },
+          "mbps": {
+            "median": 178.23326278266683,
+            "min": 148.51944676506082,
+            "max": 456.7513559805881,
+            "spread": 308.23190921552725,
+            "runs": [
+              148.51944676506082,
+              178.23326278266683,
+              456.7513559805881
+            ]
+          },
+          "cpu_percent": {
+            "median": 11.728644452647004,
+            "min": 0.0,
+            "max": 12.57123332424178,
+            "spread": 12.57123332424178,
+            "runs": [
+              11.728644452647004,
+              0.0,
+              12.57123332424178
+            ]
+          },
+          "peak_rss_kb": {
+            "median": 18108,
+            "min": 17812,
+            "max": 18388,
+            "spread": 576,
+            "runs": [
+              17812,
+              18108,
+              18388
+            ]
+          },
+          "correct_all": true,
+          "drops_total": {
+            "queue_drops": 0,
+            "enforcement_errors": 0,
+            "dropped_packets": 0,
+            "capture_drops": 0
+          },
+          "queue_received_delta": [
+            690
+          ],
+          "worker_latency": {
+            "average_us": 20,
+            "bucket_counts": [
+              2477,
+              3001,
+              603,
+              171,
+              24,
+              8,
+              12,
+              10,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "buckets_us": [
+              10,
+              25,
+              50,
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              18446744073709551615
+            ],
+            "max_us": 1959,
+            "p50_us": 25,
+            "p95_us": 50,
+            "p99_us": 100,
+            "samples": 6306
+          },
+          "median_queues_received": [
+            231
+          ]
+        }
+      }
+    }
+  },
+  "cleanup_errors": []
+}

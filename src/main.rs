@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{ArgAction, Parser, Subcommand};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tracing_subscriber::EnvFilter;
 
 use axion::api;
@@ -65,9 +65,55 @@ enum Command {
     Doctor(DoctorArgs),
     /// Query strict machine-readable readiness from a running Axion API
     Readiness(ReadinessArgs),
+    /// Manage the opt-in stateful gateway (preview, apply, confirm, rollback, counters, connections)
+    Gateway {
+        #[command(subcommand)]
+        command: GatewayCommand,
+    },
+    /// Query and manage persisted traffic history
+    History {
+        #[command(subcommand)]
+        command: HistoryCommand,
+    },
+    /// List and manage passively observed devices
+    Devices {
+        #[command(subcommand)]
+        command: DevicesCommand,
+    },
     /// Privileged updater helper (invoked by axion-updater.service)
     #[command(name = "updater-helper", hide = true)]
     UpdaterHelper(UpdaterHelperArgs),
+    /// Narrowly-scoped privileged gateway transaction helper (root service)
+    #[command(name = "gateway-helper")]
+    GatewayHelper(GatewayHelperArgs),
+}
+
+#[derive(clap::Args)]
+struct GatewayHelperArgs {
+    /// Root-only helper state directory (default: /var/lib/axion-gateway)
+    #[arg(long, env = "AXION_GATEWAY_STATE_DIR", value_name = "DIR")]
+    state_dir: Option<PathBuf>,
+    /// Unix control socket (default: /run/axion-gateway/control.sock)
+    #[arg(long, env = "AXION_GATEWAY_SOCKET", value_name = "PATH")]
+    socket: Option<PathBuf>,
+    /// Run the root-owned Unix socket server
+    #[arg(long)]
+    serve: bool,
+    /// Internal detached rollback watchdog mode
+    #[arg(long, hide = true)]
+    watchdog: bool,
+    /// Internal watchdog revision binding
+    #[arg(long, hide = true)]
+    watchdog_revision: Option<u64>,
+    /// Emergency local recovery (restore confirmed last-known-good without API)
+    #[arg(long)]
+    emergency_recover: bool,
+    /// Restore the latest confirmed last-known-good state
+    #[arg(long)]
+    restore_last_good: bool,
+    /// Print helper status JSON without connecting to the socket
+    #[arg(long)]
+    status: bool,
 }
 
 #[derive(clap::Args)]
@@ -104,6 +150,235 @@ struct DoctorArgs {
     /// Print machine-readable JSON
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Subcommand)]
+enum GatewayCommand {
+    /// Gateway helper status plus configured/effective/pending readiness
+    Status {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// Preview/diff the current configured gateway (or a candidate spec JSON file)
+    Preview {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        /// Optional candidate GatewaySpec JSON file
+        #[arg(long, value_name = "FILE")]
+        spec: Option<PathBuf>,
+    },
+    /// Apply the configured gateway transaction (arms the rollback watchdog)
+    Apply {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        base_revision: u64,
+        #[arg(long)]
+        timeout_seconds: Option<u32>,
+    },
+    /// Confirm an applied gateway revision from a fresh management connection
+    Confirm {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        revision: u64,
+        /// Single-use confirmation token (or AXION_CONFIRMATION_TOKEN)
+        #[arg(long, env = "AXION_CONFIRMATION_TOKEN", hide_env_values = true)]
+        confirmation_token: String,
+    },
+    /// Manually roll back the pending/current gateway transaction
+    Rollback {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// Restore the latest confirmed last-known-good gateway state
+    RestoreLastGood {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// Show per-rule hit counters from nftables
+    Counters {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// Show the live conntrack connection table (read-only)
+    Connections {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        src: Option<String>,
+        #[arg(long)]
+        dst: Option<String>,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        protocol: Option<String>,
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
+}
+
+#[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
+enum HistoryCommand {
+    /// Show persistence/durability/backlog/loss statistics
+    Stats {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// Query records with filters and deterministic cursor pagination
+    Query {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        from_ms: Option<u64>,
+        #[arg(long)]
+        to_ms: Option<u64>,
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long)]
+        address: Option<String>,
+        #[arg(long)]
+        src: Option<String>,
+        #[arg(long)]
+        dst: Option<String>,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        protocol: Option<String>,
+        #[arg(long)]
+        rule: Option<String>,
+        #[arg(long)]
+        verdict: Option<String>,
+        #[arg(long)]
+        blocked: Option<bool>,
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long)]
+        zone: Option<String>,
+        #[arg(long)]
+        interface: Option<String>,
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
+    /// Daily upload/download totals (finalized records only)
+    Daily {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        from_ms: Option<u64>,
+        #[arg(long)]
+        to_ms: Option<u64>,
+    },
+    /// Purge all or older than --before-ms records
+    Purge {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        before_ms: Option<u64>,
+    },
+    /// Update persisted retention limits
+    Retention {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        max_age_days: u64,
+        #[arg(long)]
+        max_bytes_mb: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum DevicesCommand {
+    /// List passively observed devices
+    List {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        zone: Option<String>,
+        #[arg(long)]
+        group: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        q: Option<String>,
+    },
+    /// Show one device with observations and policy preview
+    Show {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        device_id: String,
+    },
+    /// Rename, group or assign a scoped policy (preview returned; undoable)
+    Edit {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        device_id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        group: Option<String>,
+        #[arg(long)]
+        policy_action: Option<String>,
+        #[arg(long)]
+        clear_policy: bool,
+    },
+    /// Explicitly arm or disarm a device policy (requires active confirmed gateway)
+    Arm {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        device_id: String,
+        #[arg(long)]
+        disarm: bool,
+    },
+    /// Undo the previous device operator edit
+    Undo {
+        #[arg(long)]
+        api: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
+        device_id: String,
+    },
 }
 
 #[derive(clap::Args)]
@@ -285,6 +560,18 @@ async fn main() -> Result<()> {
             init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
             run_readiness(args, &path)
         }
+        Command::Gateway { command } => {
+            init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
+            run_gateway(command, &path)
+        }
+        Command::History { command } => {
+            init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
+            run_history(command, &path)
+        }
+        Command::Devices { command } => {
+            init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
+            run_devices(command, &path)
+        }
         Command::UpdaterHelper(args) => {
             init_logging("info", cli.verbose, Arc::clone(&log_buffer));
             let defaults = axion::updates::UpdateOptions::default();
@@ -294,6 +581,58 @@ async fn main() -> Result<()> {
                 installer_path: args.installer.unwrap_or(defaults.installer_path),
             };
             axion::updates::helper::run(&paths)
+        }
+        Command::GatewayHelper(args) => {
+            init_logging("info", cli.verbose, Arc::clone(&log_buffer));
+            let paths = axion::gateway::helper::HelperPaths {
+                state_dir: args.state_dir.unwrap_or_else(|| {
+                    PathBuf::from(axion::gateway::helper::DEFAULT_GATEWAY_HELPER_STATE_DIR)
+                }),
+                socket_path: args.socket.unwrap_or_else(|| {
+                    PathBuf::from(axion::gateway::helper::DEFAULT_GATEWAY_HELPER_SOCKET)
+                }),
+            };
+            if args.watchdog {
+                let revision = args
+                    .watchdog_revision
+                    .ok_or_else(|| anyhow::anyhow!("--watchdog requires --watchdog-revision"))?;
+                return axion::gateway::helper::run_watchdog(&paths, revision);
+            }
+            if args.emergency_recover {
+                let response = axion::gateway::helper::run_local_emergency_recover(&paths)?;
+                println!("{}", serde_json::to_string_pretty(&response)?);
+                return if response.ok {
+                    Ok(())
+                } else {
+                    Err(anyhow::anyhow!(
+                        "emergency recovery failed: {}",
+                        response.error.unwrap_or_default()
+                    ))
+                };
+            }
+            if args.restore_last_good {
+                let response = axion::gateway::helper::run_local_restore_last_good(&paths)?;
+                println!("{}", serde_json::to_string_pretty(&response)?);
+                return if response.ok {
+                    Ok(())
+                } else {
+                    Err(anyhow::anyhow!(
+                        "restore last-known-good failed: {}",
+                        response.error.unwrap_or_default()
+                    ))
+                };
+            }
+            if args.status {
+                let response = axion::gateway::helper::run_local_status(&paths)?;
+                println!("{}", serde_json::to_string_pretty(&response)?);
+                return Ok(());
+            }
+            if args.serve {
+                return axion::gateway::helper::run_serve(&paths);
+            }
+            Err(anyhow::anyhow!(
+                "gateway-helper requires --serve, --status, --watchdog, --emergency-recover or --restore-last-good"
+            ))
         }
     }
 }
@@ -325,6 +664,367 @@ fn load_config(path: &Path, explicit: bool) -> Result<Config> {
         Config::load_optional(path)
     };
     loaded.with_context(|| format!("load configuration {}", path.display()))
+}
+
+fn api_cli_call(
+    config: &Config,
+    api: Option<SocketAddr>,
+    token: Option<String>,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<Value> {
+    let addr = api_addr(config, api);
+    let token = token.or_else(|| config.api.token.clone());
+    let (status, body) = http_call(addr, method, path, token.as_deref(), body)?;
+    if !(200..300).contains(&status) {
+        bail!(
+            "Axion API returned HTTP {status}: {}",
+            api_error_message(&body)
+        );
+    }
+    if body.trim().is_empty() {
+        Ok(Value::Null)
+    } else {
+        serde_json::from_str(&body).context("parse API JSON response")
+    }
+}
+
+fn url_encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn build_query(pairs: &[(&str, Option<String>)]) -> String {
+    let mut parts = Vec::new();
+    for (key, value) in pairs {
+        if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
+            parts.push(format!("{key}={}", url_encode(value)));
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parts.join("&"))
+    }
+}
+
+fn run_gateway(command: GatewayCommand, path: &Path) -> Result<()> {
+    let config = load_config(path, path.exists())?;
+    let (api, token, method, endpoint, body) = match command {
+        GatewayCommand::Status { api, token } => {
+            (api, token, "GET", "/api/v1/gateway".to_string(), None)
+        }
+        GatewayCommand::Preview { api, token, spec } => {
+            let body = if let Some(file) = spec {
+                let text = std::fs::read_to_string(&file)
+                    .with_context(|| format!("read candidate spec {}", file.display()))?;
+                let value: Value =
+                    serde_json::from_str(&text).context("parse candidate spec JSON")?;
+                serde_json::to_string(&serde_json::json!({ "spec": value }))?
+            } else {
+                "{}".to_string()
+            };
+            (
+                api,
+                token,
+                "POST",
+                "/api/v1/gateway/preview".to_string(),
+                Some(body),
+            )
+        }
+        GatewayCommand::Apply {
+            api,
+            token,
+            base_revision,
+            timeout_seconds,
+        } => {
+            let body = serde_json::to_string(&serde_json::json!({
+                "base_revision": base_revision,
+                "timeout_seconds": timeout_seconds,
+            }))?;
+            (
+                api,
+                token,
+                "POST",
+                "/api/v1/gateway/apply".to_string(),
+                Some(body),
+            )
+        }
+        GatewayCommand::Confirm {
+            api,
+            token,
+            revision,
+            confirmation_token,
+        } => {
+            let body = serde_json::to_string(&serde_json::json!({
+                "revision": revision,
+                "token": confirmation_token,
+            }))?;
+            (
+                api,
+                token,
+                "POST",
+                "/api/v1/gateway/confirm".to_string(),
+                Some(body),
+            )
+        }
+        GatewayCommand::Rollback { api, token } => (
+            api,
+            token,
+            "POST",
+            "/api/v1/gateway/rollback".to_string(),
+            Some("{}".to_string()),
+        ),
+        GatewayCommand::RestoreLastGood { api, token } => (
+            api,
+            token,
+            "POST",
+            "/api/v1/gateway/restore-last-good".to_string(),
+            Some("{}".to_string()),
+        ),
+        GatewayCommand::Counters { api, token } => (
+            api,
+            token,
+            "GET",
+            "/api/v1/gateway/counters".to_string(),
+            None,
+        ),
+        GatewayCommand::Connections {
+            api,
+            token,
+            src,
+            dst,
+            port,
+            protocol,
+            state,
+            limit,
+        } => {
+            let query = build_query(&[
+                ("src", src),
+                ("dst", dst),
+                ("port", port.map(|v| v.to_string())),
+                ("protocol", protocol),
+                ("state", state),
+                ("limit", Some(limit.to_string())),
+            ]);
+            (
+                api,
+                token,
+                "GET",
+                format!("/api/v1/gateway/connections{query}"),
+                None,
+            )
+        }
+    };
+    let value = api_cli_call(&config, api, token, method, &endpoint, body.as_deref())?;
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+
+fn run_history(command: HistoryCommand, path: &Path) -> Result<()> {
+    let config = load_config(path, path.exists())?;
+    let (api, token, method, endpoint, body) = match command {
+        HistoryCommand::Stats { api, token } => {
+            (api, token, "GET", "/api/v1/history/stats".to_string(), None)
+        }
+        HistoryCommand::Query {
+            api,
+            token,
+            from_ms,
+            to_ms,
+            device,
+            address,
+            src,
+            dst,
+            port,
+            protocol,
+            rule,
+            verdict,
+            blocked,
+            source,
+            zone,
+            interface,
+            cursor,
+            limit,
+        } => {
+            let query = build_query(&[
+                ("from_ms", from_ms.map(|v| v.to_string())),
+                ("to_ms", to_ms.map(|v| v.to_string())),
+                ("device", device),
+                ("address", address),
+                ("src", src),
+                ("dst", dst),
+                ("port", port.map(|v| v.to_string())),
+                ("protocol", protocol),
+                ("rule", rule),
+                ("verdict", verdict),
+                ("blocked", blocked.map(|v| v.to_string())),
+                ("traffic_source", source),
+                ("zone", zone),
+                ("interface", interface),
+                ("cursor", cursor),
+                ("limit", Some(limit.to_string())),
+            ]);
+            (api, token, "GET", format!("/api/v1/history{query}"), None)
+        }
+        HistoryCommand::Daily {
+            api,
+            token,
+            from_ms,
+            to_ms,
+        } => {
+            let query = build_query(&[
+                ("from_ms", from_ms.map(|v| v.to_string())),
+                ("to_ms", to_ms.map(|v| v.to_string())),
+            ]);
+            (
+                api,
+                token,
+                "GET",
+                format!("/api/v1/history/daily{query}"),
+                None,
+            )
+        }
+        HistoryCommand::Purge {
+            api,
+            token,
+            all,
+            before_ms,
+        } => {
+            let body = serde_json::to_string(&serde_json::json!({
+                "all": all,
+                "before_ms": before_ms,
+            }))?;
+            (
+                api,
+                token,
+                "POST",
+                "/api/v1/history/purge".to_string(),
+                Some(body),
+            )
+        }
+        HistoryCommand::Retention {
+            api,
+            token,
+            max_age_days,
+            max_bytes_mb,
+        } => {
+            let body = serde_json::to_string(&serde_json::json!({
+                "max_age_days": max_age_days,
+                "max_bytes_mb": max_bytes_mb,
+            }))?;
+            (
+                api,
+                token,
+                "POST",
+                "/api/v1/history/retention".to_string(),
+                Some(body),
+            )
+        }
+    };
+    let value = api_cli_call(&config, api, token, method, &endpoint, body.as_deref())?;
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+
+fn run_devices(command: DevicesCommand, path: &Path) -> Result<()> {
+    let config = load_config(path, path.exists())?;
+    let (api, token, method, endpoint, body) = match command {
+        DevicesCommand::List {
+            api,
+            token,
+            zone,
+            group,
+            status,
+            q,
+        } => {
+            let query = build_query(&[
+                ("zone", zone),
+                ("group", group),
+                ("status", status),
+                ("q", q),
+            ]);
+            (api, token, "GET", format!("/api/v1/devices{query}"), None)
+        }
+        DevicesCommand::Show {
+            api,
+            token,
+            device_id,
+        } => (
+            api,
+            token,
+            "GET",
+            format!("/api/v1/devices/{}", url_encode(&device_id)),
+            None,
+        ),
+        DevicesCommand::Edit {
+            api,
+            token,
+            device_id,
+            name,
+            group,
+            policy_action,
+            clear_policy,
+        } => {
+            let mut body = serde_json::Map::new();
+            if let Some(name) = name {
+                body.insert("name".to_string(), json!(name));
+            }
+            if let Some(group) = group {
+                body.insert("group".to_string(), json!(group));
+            }
+            if let Some(action) = policy_action {
+                body.insert(
+                    "policy".to_string(),
+                    json!({ "action": action, "armed": false }),
+                );
+            }
+            if clear_policy {
+                body.insert("clear_policy".to_string(), json!(true));
+            }
+            (
+                api,
+                token,
+                "PUT",
+                format!("/api/v1/devices/{}", url_encode(&device_id)),
+                Some(Value::Object(body).to_string()),
+            )
+        }
+        DevicesCommand::Arm {
+            api,
+            token,
+            device_id,
+            disarm,
+        } => (
+            api,
+            token,
+            "POST",
+            format!("/api/v1/devices/{}/policy/arm", url_encode(&device_id)),
+            Some(json!({ "armed": !disarm }).to_string()),
+        ),
+        DevicesCommand::Undo {
+            api,
+            token,
+            device_id,
+        } => (
+            api,
+            token,
+            "POST",
+            format!("/api/v1/devices/{}/undo", url_encode(&device_id)),
+            Some("{}".to_string()),
+        ),
+    };
+    let value = api_cli_call(&config, api, token, method, &endpoint, body.as_deref())?;
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
 }
 
 fn run_doctor(config: Config, path: &Path, args: DoctorArgs) -> Result<()> {
@@ -644,6 +1344,8 @@ async fn run_start(
             }
             _ = maintenance.tick() => {
                 engine.maintenance();
+                runtime.sync_gateway_state_if_due();
+                runtime.maintenance_auxiliary();
                 if runtime.capture_finished() {
                     tracing::info!("capture source finished; shutting down");
                     break;
@@ -1123,6 +1825,7 @@ async fn run_inspect_serve(
         "pcap-file",
     )?;
     engine.set_replay_clock(true);
+    engine.set_traffic_source("replay");
     let mut reader = PcapReader::open(&args.pcap)
         .with_context(|| format!("open pcap {}", args.pcap.display()))?;
     let mut records = 0u64;

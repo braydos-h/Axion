@@ -26,6 +26,8 @@ const NFQNL_COPY_PACKET: u8 = 2;
 const NFQA_PACKET_HDR: u16 = 1;
 const NFQA_VERDICT_HDR: u16 = 2;
 const NFQA_TIMESTAMP: u16 = 4;
+const NFQA_IFINDEX_INDEV: u16 = 5;
+const NFQA_IFINDEX_OUTDEV: u16 = 6;
 const NFQA_PAYLOAD: u16 = 10;
 const NFQA_CFG_CMD: u16 = 1;
 const NFQA_CFG_PARAMS: u16 = 2;
@@ -66,6 +68,8 @@ pub struct QueuePacket {
     pub timestamp: Option<SystemTime>,
     pub hook: u8,
     pub hw_protocol: u16,
+    pub in_dev: Option<u32>,
+    pub out_dev: Option<u32>,
 }
 
 pub struct NfQueue {
@@ -426,6 +430,8 @@ fn parse_packet(msg: &[u8]) -> Option<QueuePacket> {
     let mut timestamp = None;
     let mut hook = 0;
     let mut hw_protocol = 0;
+    let mut in_dev = None;
+    let mut out_dev = None;
     while attrs.len() >= 4 {
         let alen = u16::from_ne_bytes([attrs[0], attrs[1]]) as usize;
         let atype = u16::from_ne_bytes([attrs[2], attrs[3]]) & 0x3fff;
@@ -446,6 +452,12 @@ fn parse_packet(msg: &[u8]) -> Option<QueuePacket> {
                 timestamp =
                     UNIX_EPOCH.checked_add(Duration::new(sec, (usec.min(999_999) * 1000) as u32));
             }
+            NFQA_IFINDEX_INDEV if value.len() >= 4 => {
+                in_dev = Some(u32::from_be_bytes([value[0], value[1], value[2], value[3]]));
+            }
+            NFQA_IFINDEX_OUTDEV if value.len() >= 4 => {
+                out_dev = Some(u32::from_be_bytes([value[0], value[1], value[2], value[3]]));
+            }
             NFQA_PAYLOAD => payload = Some(value.to_vec()),
             _ => {}
         }
@@ -464,6 +476,8 @@ fn parse_packet(msg: &[u8]) -> Option<QueuePacket> {
         timestamp,
         hook,
         hw_protocol,
+        in_dev,
+        out_dev,
     })
 }
 
@@ -548,6 +562,8 @@ mod tests {
                 timestamp: None,
                 hook: 0,
                 hw_protocol: 0,
+                in_dev: None,
+                out_dev: None,
             }]),
             receive_error: Some(io::Error::from_raw_os_error(libc::ENOBUFS)),
             fail_open: true,

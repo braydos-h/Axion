@@ -11,6 +11,14 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/axion/axion.toml";
 
+pub mod gateway;
+pub use gateway::{
+    DevicesConfig, FirewallRuleConfig, GatewayConfig, GatewayDpiConfig, GatewayGroupsConfig,
+    HistoryConfig, HostPolicyConfig, InterfaceBindingConfig, MasqueradeConfig, NatConfig,
+    PortForwardConfig, RateLimitConfig, RejectKind, RuleDirection, SnatConfig, ZoneConfig,
+    ZoneKind, ZonePolicyConfig,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -71,6 +79,12 @@ pub struct Config {
     pub wireguard: WireGuardConfig,
     pub integrations: IntegrationsConfig,
     pub updates: UpdatesConfig,
+    /// Opt-in stateful gateway configuration (zones, firewall, NAT, DPI hook).
+    pub gateway: GatewayConfig,
+    /// Opt-in searchable traffic history persistence.
+    pub history: HistoryConfig,
+    /// Opt-in passive device evidence collection.
+    pub devices: DevicesConfig,
     pub rules: Vec<RuleConfig>,
     /// Explicit, time-bound endpoint enrollment/deny policies. Kept separate
     /// from protocol detection: denying a verified endpoint earns no
@@ -272,16 +286,23 @@ impl Default for TelemetryConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct FirewallConfig {
     pub queue_num: u16,
+    /// Contiguous NFQUEUE count starting at `queue_num` (1 preserves the
+    /// existing single-queue behavior; max 64 and bounded memory).
+    pub queue_count: u16,
     pub queue_max_len: u32,
     /// Packets processed per NFQUEUE receive iteration. Verdicts are batched.
     pub batch_size: usize,
-    /// If userspace dies or the queue is full, accept packets instead of
-    /// black-holing them. This is also mirrored to NFQA_CFG_F_FAIL_OPEN.
+    /// Kernel queue fail-open flag (NFQA_CFG_F_FAIL_OPEN) when userspace dies
+    /// or the queue is full. Independent of the nftables `bypass` flag and the
+    /// parser-error policy below.
     pub fail_open: bool,
+    /// Axion parser-error decision for malformed/unsupported L3 payloads.
+    /// `None` inherits `fail_open` for backwards compatibility.
+    pub parser_fail_open: Option<bool>,
     /// Management/services that must never be blocked by Axion.
     pub bypass_tcp_ports: Vec<u16>,
     pub bypass_cidrs: Vec<String>,
@@ -294,13 +315,27 @@ impl Default for FirewallConfig {
     fn default() -> Self {
         Self {
             queue_num: 0,
+            queue_count: 1,
             queue_max_len: 1024,
             batch_size: 64,
             fail_open: true,
+            parser_fail_open: None,
             bypass_tcp_ports: vec![22, 8787],
             bypass_cidrs: vec!["127.0.0.0/8".to_string(), "::1/128".to_string()],
             reject_emulation: "drop".to_string(),
         }
+    }
+}
+
+impl FirewallConfig {
+    pub fn effective_parser_fail_open(&self) -> bool {
+        self.parser_fail_open.unwrap_or(self.fail_open)
+    }
+
+    /// Last queue number (inclusive) covered by this configuration.
+    pub fn queue_end(&self) -> u16 {
+        self.queue_num
+            .saturating_add(self.queue_count.max(1).saturating_sub(1))
     }
 }
 
@@ -1064,6 +1099,37 @@ impl Config {
                 "must be in [1, 1000000]",
             );
         }
+        if self.firewall.queue_count < 1 || self.firewall.queue_count > 64 {
+            push(
+                &mut issues,
+                "firewall.queue_count",
+                "must be in [1, 64] (contiguous queues starting at queue_num)",
+            );
+        } else {
+            let end = self.firewall.queue_num as u32 + self.firewall.queue_count as u32 - 1;
+            if end > 65_535 {
+                push(
+                    &mut issues,
+                    "firewall.queue_count",
+                    "queue_num + queue_count - 1 must not exceed 65535",
+                );
+            }
+            let slots = self.firewall.queue_count as u64 * self.firewall.queue_max_len as u64;
+            if slots > gateway::MAX_TOTAL_QUEUE_SLOTS {
+                push(
+                    &mut issues,
+                    "firewall.queue_count",
+                    format!(
+                        "queue_count * queue_max_len ({slots}) exceeds the bounded queue slot budget ({})",
+                        gateway::MAX_TOTAL_QUEUE_SLOTS
+                    ),
+                );
+            }
+        }
+        self.gateway
+            .validate_into(&self.firewall.bypass_tcp_ports, &mut issues);
+        self.history.validate_into(&mut issues);
+        self.devices.validate_into(&mut issues);
         for (field, cidrs) in [
             ("policy.allowlist_cidrs", &self.policy.allowlist_cidrs),
             ("policy.blocklist_cidrs", &self.policy.blocklist_cidrs),
@@ -1493,5 +1559,197 @@ transports = [""]"#,
                 .any(|issue| issue.field == "updates.check_interval_hours"));
         }
         assert!(Config::validate_toml("[updates]\nunknown = true\n").is_err());
+    }
+
+    #[test]
+    fn multi_queue_config_validation_bounds_contiguous_range_and_memory() {
+        assert_eq!(Config::default().firewall.queue_count, 1);
+        assert_eq!(Config::default().firewall.queue_end(), 0);
+        assert!(Config::validate_toml("[firewall]\nqueue_num = 10\nqueue_count = 4\n").is_ok());
+        let cfg = Config::validate_toml("[firewall]\nqueue_num = 10\nqueue_count = 4\n").unwrap();
+        assert_eq!(cfg.firewall.queue_end(), 13);
+        for bad in [
+            "[firewall]\nqueue_count = 0\n",
+            "[firewall]\nqueue_count = 65\n",
+            "[firewall]\nqueue_num = 65535\nqueue_count = 2\n",
+            "[firewall]\nqueue_count = 64\nqueue_max_len = 100000\n",
+        ] {
+            let err = Config::validate_toml(bad).unwrap_err();
+            assert!(
+                err.iter()
+                    .any(|issue| issue.field == "firewall.queue_count"),
+                "expected queue_count error for {bad}: {err:?}"
+            );
+        }
+        let parser =
+            Config::validate_toml("[firewall]\nparser_fail_open = false\nfail_open = true\n")
+                .unwrap();
+        assert!(!parser.firewall.effective_parser_fail_open());
+        assert!(parser.firewall.fail_open);
+    }
+
+    #[test]
+    fn gateway_configuration_validates_zones_bindings_rules_nat_and_groups() {
+        let good = r#"
+            [gateway]
+            enabled = true
+            [[gateway.interfaces]]
+            name = "lan0"
+            zone = "lan"
+            addresses = ["192.168.10.1/24"]
+            [[gateway.interfaces]]
+            name = "wan0"
+            zone = "wan"
+            addresses = ["198.51.100.2/24"]
+            [[gateway.zone_policies]]
+            from = "lan"
+            to = "wan"
+            action = "allow"
+            [[gateway.rules]]
+            id = "web"
+            action = "allow"
+            direction = "forward"
+            src_zones = ["lan"]
+            dst_zones = ["wan"]
+            protocols = ["tcp"]
+            dst_ports = ["@web"]
+            [gateway.groups.ports]
+            web = ["80", "443", "8000-8100"]
+            [gateway.nat]
+            enabled = true
+            [[gateway.nat.port_forwards]]
+            id = "fwd"
+            protocol = "tcp"
+            external_interface = "wan0"
+            external_port = "8080-8081"
+            internal_address = "192.168.10.20"
+            internal_port = "8080-8081"
+        "#;
+        assert!(Config::validate_toml(good).is_ok());
+
+        let duplicate_interface = r#"
+            [[gateway.interfaces]]
+            name = "lan0"
+            zone = "lan"
+            [[gateway.interfaces]]
+            name = "lan0"
+            zone = "guest"
+        "#;
+        let err = Config::validate_toml(duplicate_interface).unwrap_err();
+        assert!(err
+            .iter()
+            .any(|i| i.message.contains("assigned more than once")));
+
+        let overlapping = r#"
+            [[gateway.interfaces]]
+            name = "lan0"
+            zone = "lan"
+            addresses = ["192.168.1.1/24"]
+            [[gateway.interfaces]]
+            name = "guest0"
+            zone = "guest"
+            addresses = ["192.168.1.2/24"]
+        "#;
+        let err = Config::validate_toml(overlapping).unwrap_err();
+        assert!(err
+            .iter()
+            .any(|i| i.message.contains("overlapping networks")));
+
+        let bad_zone_ref = r#"
+            [[gateway.zone_policies]]
+            from = "lan"
+            to = "does-not-exist"
+            action = "allow"
+        "#;
+        assert!(Config::validate_toml(bad_zone_ref).is_err());
+
+        let bad_group = r#"
+            [[gateway.rules]]
+            id = "bad"
+            action = "drop"
+            src_addresses = ["@missing"]
+        "#;
+        assert!(Config::validate_toml(bad_group).is_err());
+
+        let bad_nat = r#"
+            [gateway.nat]
+            enabled = true
+            [[gateway.nat.port_forwards]]
+            id = "fwd"
+            protocol = "tcp"
+            external_interface = "wan0"
+            external_port = "8080"
+            internal_address = "192.168.10.20"
+            internal_port = "80-81"
+        "#;
+        let err = Config::validate_toml(bad_nat).unwrap_err();
+        assert!(err
+            .iter()
+            .any(|i| i.message.contains("must match internal range length")));
+
+        let mgmt_conflict = r#"
+            [gateway.nat]
+            enabled = true
+            [[gateway.nat.port_forwards]]
+            id = "ssh"
+            protocol = "tcp"
+            external_interface = "wan0"
+            external_port = "22"
+            internal_address = "192.168.10.20"
+        "#;
+        assert!(Config::validate_toml(mgmt_conflict).is_err());
+
+        let overlap_listener = r#"
+            [gateway.nat]
+            enabled = true
+            [[gateway.nat.port_forwards]]
+            id = "a"
+            protocol = "tcp"
+            external_interface = "wan0"
+            external_port = "8000-8010"
+            internal_address = "192.168.10.20"
+            [[gateway.nat.port_forwards]]
+            id = "b"
+            protocol = "tcp"
+            external_interface = "wan0"
+            external_port = "8005"
+            internal_address = "192.168.10.21"
+        "#;
+        assert!(Config::validate_toml(overlap_listener).is_err());
+
+        let v6_nat = r#"
+            [gateway.nat]
+            enabled = true
+            [[gateway.nat.snat]]
+            id = "v6"
+            source_cidrs = ["2001:db8::/64"]
+            out_zone = "wan"
+            to_address = "2001:db8::1"
+        "#;
+        let err = Config::validate_toml(v6_nat).unwrap_err();
+        assert!(err.iter().any(|i| i.message.contains("IPv4 only")));
+    }
+
+    #[test]
+    fn history_devices_and_queue_gateway_defaults_are_opt_in() {
+        let default = Config::from_toml("").unwrap();
+        assert!(!default.history.enabled);
+        assert!(!default.devices.enabled);
+        assert!(!default.gateway.enabled);
+        assert_eq!(default.history.path, "traffic-history.sqlite3");
+        for bad in [
+            "[history]\npath = \"../escape.sqlite\"\n",
+            "[history]\nmax_age_days = 0\n",
+            "[history]\nchannel_capacity = 1\n",
+            "[devices]\nmax_devices = 1\n",
+            "[devices]\nstale_after_seconds = 5\n",
+            "[gateway]\nconfirm_timeout_seconds = 1\n",
+            "[gateway]\ntable = \"axion_dpi\"\n",
+        ] {
+            assert!(
+                Config::validate_toml(bad).is_err(),
+                "expected invalid: {bad}"
+            );
+        }
     }
 }

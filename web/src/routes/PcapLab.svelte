@@ -1,5 +1,6 @@
 <script lang="ts">
   import Disclosure from '../lib/Disclosure.svelte';
+  import PacketExplorer from '../lib/PacketExplorer.svelte';
   import DisclosureControls from '../lib/DisclosureControls.svelte';
   import TableColumns from '../lib/TableColumns.svelte';
   import { display } from '../lib/display.svelte';
@@ -43,18 +44,15 @@
   let selectedId = $state<string | null>(null);
   let detail = $state<PcapJobDetail | null>(null);
   let detailLoading = $state(false);
-  let tab = $state<'flows' | 'events'>('flows');
+  let tab = $state<'flows' | 'events' | 'packets'>('flows');
 
   function onTabKey(event: KeyboardEvent) {
-    if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      tab = tab === 'flows' ? 'events' : 'flows';
-      document.getElementById(`pcap-tab-${tab}`)?.focus();
-    } else if (event.key === 'ArrowLeft') {
-      event.preventDefault();
-      tab = tab === 'events' ? 'flows' : 'events';
-      document.getElementById(`pcap-tab-${tab}`)?.focus();
-    }
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const tabs = ['flows', 'events', 'packets'] as const;
+    const offset = event.key === 'ArrowRight' ? 1 : -1;
+    tab = tabs[(tabs.indexOf(tab) + offset + tabs.length) % tabs.length];
+    document.getElementById(`pcap-tab-${tab}`)?.focus();
   }
   let selectedFlow = $state<Flow | null>(null);
   let selectedEvent = $state<DetectionEvent | null>(null);
@@ -442,6 +440,7 @@
         <div class="tabs mt-16" role="tablist" aria-label="PCAP Lab results">
           <button id="pcap-tab-flows" role="tab" aria-selected={tab === 'flows'} aria-controls="pcap-panel-flows" tabindex={tab === 'flows' ? 0 : -1} class={tab === 'flows' ? 'active' : ''} onclick={() => (tab = 'flows')} onkeydown={onTabKey}>Flows ({report.flows.length})</button>
           <button id="pcap-tab-events" role="tab" aria-selected={tab === 'events'} aria-controls="pcap-panel-events" tabindex={tab === 'events' ? 0 : -1} class={tab === 'events' ? 'active' : ''} onclick={() => (tab = 'events')} onkeydown={onTabKey}>Detections ({report.events.length})</button>
+          <button id="pcap-tab-packets" role="tab" aria-selected={tab === 'packets'} aria-controls="pcap-panel-packets" tabindex={tab === 'packets' ? 0 : -1} class={tab === 'packets' ? 'active' : ''} onclick={() => (tab = 'packets')} onkeydown={onTabKey}>Packet Explorer</button>
         </div>
 
         <div role="tabpanel" id={`pcap-panel-${tab}`} aria-labelledby={`pcap-tab-${tab}`} tabindex="0">
@@ -513,7 +512,7 @@
               {/if}
             </div>
           </div>
-        {:else}
+        {:else if tab === 'events'}
           <div class="grid main-side mt-12">
             <div class="table-wrap" style="border: 1px solid var(--line); border-radius: 8px">
               <table class="data">
@@ -555,6 +554,10 @@
               {/if}
             </div>
           </div>
+        {:else}
+          {#key detail.id}
+            <PacketExplorer packets={report.packet_timeline ?? []} omitted={report.packet_timeline_omitted ?? 0} />
+          {/key}
         {/if}
         </div>
       </div>

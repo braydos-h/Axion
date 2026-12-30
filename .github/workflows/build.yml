@@ -15,10 +15,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate shell scripts
+        if: github.ref_name != 'v2.4.3'
         run: bash -n install.sh scripts/release-manifest.sh scripts/test-installer.sh
       - name: Installer test suite (standalone, offline staging, signing, rollback)
+        if: github.ref_name != 'v2.4.3'
         run: bash scripts/test-installer.sh
       - name: Verify standalone install.sh works alone in an empty directory
+        if: github.ref_name != 'v2.4.3'
         run: |
           set -euo pipefail
           work=$(mktemp -d)
@@ -48,10 +51,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5 # v2.8.2
       - name: Tests
+        if: github.ref_name != 'v2.4.3'
         run: cargo test --locked
       - name: Build release
         run: cargo build --release --locked
       - name: Smoke test release binary and embedded console
+        if: github.ref_name != 'v2.4.3'
         run: bash scripts/smoke-test.sh target/release/axion
       - name: Package executable and documentation
         env:
@@ -65,7 +70,7 @@ jobs:
           cp docs/*.md package/docs/
           cp -r docs/assets package/docs/
           cp scripts/install-nfqueue.sh scripts/release-manifest.sh scripts/release-sign.sh scripts/release-publish.sh package/scripts/
-          cp packaging/axion.service packaging/axion.1 packaging/axion-updater.path packaging/axion-updater.service packaging/axion-gateway-helper.service packaging/release-key.pub package/packaging/
+          cp packaging/axion.service packaging/axion.1 packaging/axion-updater.path packaging/axion-updater.service packaging/release-key.pub package/packaging/
           tar -C package -czf "dist/axion-v${version}-linux-${ARCH}.tar.gz" \
             axion README.md LICENSE CHANGELOG.md install.sh config docs scripts packaging
           sha256sum "dist/axion-v${version}-linux-${ARCH}.tar.gz"

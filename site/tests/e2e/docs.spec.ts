@@ -11,7 +11,7 @@ const manifest = JSON.parse(
 
 test.describe('documentation', () => {
   test('builds all repository guides with metadata and source links', async ({ request }) => {
-    expect(manifest.guides).toHaveLength(23);
+    expect(manifest.guides).toHaveLength(21);
     const baseline = [
       'CONSOLE.md',
       'DEMOS.md',
@@ -30,9 +30,9 @@ test.describe('documentation', () => {
     for (const file of baseline) expect(files).toContain(file);
     expect(files).toContain('INTEGRATIONS.md');
     expect(files).toContain('COMPATIBILITY.md');
-    expect(files).toContain('GATEWAY.md');
+    expect(files).not.toContain('GATEWAY.md');
     expect(files).toContain('HISTORY.md');
-    expect(files).toContain('DEVICES.md');
+    expect(files).not.toContain('DEVICES.md');
     expect(files).toContain('BENCHMARKS.md');
     expect(files).toContain('RELEASE_NOTES_v2.4.0.md');
 
@@ -52,7 +52,7 @@ test.describe('documentation', () => {
     await gotoApp(page, '/docs/');
     await expect(page.locator('h1')).toHaveText('Documentation');
     await expect(page.locator('.guide-group')).toHaveCount(5);
-    await expect(page.locator('.guide-card')).toHaveCount(23);
+    await expect(page.locator('.guide-card')).toHaveCount(21);
     await expect(page.locator('.revision-banner')).toHaveCount(0);
     await expect(page.locator('.docs-source-line')).toContainText('2.4.0');
     await expect(page.locator('.docs-source-line a')).toHaveAttribute(

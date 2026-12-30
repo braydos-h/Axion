@@ -28,8 +28,6 @@ use crate::updates::{UpdateOptions, UpdateService};
 
 mod alerts;
 pub mod auth;
-mod devices;
-mod gateway;
 mod history;
 mod integrations;
 mod pcap;
@@ -249,9 +247,7 @@ fn router(state: ApiState, body_limit: usize) -> Router {
         .merge(policy::router())
         .merge(pcap::router())
         .merge(system::router())
-        .merge(gateway::router())
         .merge(history::router())
-        .merge(devices::router())
         .merge(updates::router())
         .merge(alerts::router())
         .merge(wireguard::router())
@@ -971,7 +967,6 @@ fn is_read_only_post(path: &str) -> bool {
         "/api/v1/config/validate"
             | "/api/v1/rules/lint"
             | "/api/v1/rules/simulate"
-            | "/api/v1/gateway/preview"
             | "/api/v1/readiness/test"
     )
 }

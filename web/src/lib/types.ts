@@ -345,6 +345,9 @@ export interface ActionTransition {
 export interface Flow {
   id: number;
   findings?: Finding[];
+  traffic_source?: string;
+  interface?: string | null;
+  zone?: string | null;
   datagrams_retained?: number;
   datagrams_dropped?: number;
   datagrams_truncated?: number;
@@ -596,10 +599,70 @@ export interface PcapJobSummary {
   detections: number | null;
 }
 
+export interface PacketFinding {
+  protocol: string;
+  evidence_strength: string;
+  confidence: number;
+  handshake_stage: string;
+  reason_codes: string[];
+  limitation: string;
+  auto_action_eligible: boolean;
+}
+
+export interface PacketField {
+  layer: string;
+  name: string;
+  value: string;
+  offset: number;
+  length: number;
+  interpretation: string;
+  parser_status: string;
+  evidence_source: string;
+}
+
+export interface TcpInspection {
+  contiguous_bytes: number;
+  pending_bytes: number;
+  truncated: boolean;
+  expected_sequence: number | null;
+  base_sequence: number | null;
+}
+
+export interface PacketReassembly {
+  client: TcpInspection;
+  server: TcpInspection;
+  segment_observation: string;
+}
+
+export interface PacketObservation {
+  ordinal: number;
+  relative_ms: number | null;
+  captured_bytes: number;
+  original_bytes: number;
+  link_type: string;
+  status: string;
+  truncated: boolean;
+  source: string | null;
+  destination: string | null;
+  transport: string | null;
+  tcp_flags: number | null;
+  fields?: PacketField[];
+  direction?: string | null;
+  tcp_reassembly?: PacketReassembly | null;
+  flow_id: number | null;
+  protocols: string[];
+  confidence: number | null;
+  findings: PacketFinding[];
+  decision: string;
+  matched_rule: string | null;
+}
+
 export interface InspectReport {
   pcap: string;
   records: number;
   link_types: string[];
+  packet_timeline?: PacketObservation[];
+  packet_timeline_omitted?: number;
   metrics: Metrics;
   flows: Flow[];
   events: DetectionEvent[];
@@ -879,7 +942,6 @@ export interface ObservedScope {
   interface: string;
   backend: string;
   capture_source: string;
-  gateway: boolean;
   include_outgoing: boolean;
   promiscuous: boolean;
   directions: string[];

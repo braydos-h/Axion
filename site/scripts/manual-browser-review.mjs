@@ -125,7 +125,7 @@ for (const viewport of [
   await context.close();
 }
 
-// Docs index and guide: 23 guides, groups, revision, TOC, source link, pager, code.
+// Docs index and guide: 21 guides, groups, revision, TOC, source link, pager, code.
 for (const viewport of [
   { width: 1440, height: 1030 },
   { width: 390, height: 844 }
@@ -138,7 +138,7 @@ for (const viewport of [
   const pickerVisible = await page.locator('#docs-guide-picker').isVisible().catch(() => false);
   const revisions = ['Start and investigate', 'Understand traffic', 'Operate', 'Integrate and contribute'].every((group) => text.includes(group));
   const translation = await page.locator('a[href*="/tree/main/docs"]').count();
-  check(`docs index ${tag}: 23 guides grouped with source link`, guideCards === 23 && revisions && /main@[0-9a-f]+(\s|\+|$)/.test(text) && /2\.4\.0/.test(text) && translation > 0, `${guideCards} guide cards`);
+  check(`docs index ${tag}: 21 guides grouped with source link`, guideCards === 21 && revisions && /main@[0-9a-f]+(\s|\+|$)/.test(text) && /2\.4\.0/.test(text) && translation > 0, `${guideCards} guide cards`);
   check(`docs index ${tag}: ${viewport.width <= 760 ? 'mobile picker visible' : 'sidebar guide navigation'}`, viewport.width <= 760 ? pickerVisible : /All guides/.test(text));
   check(`docs index ${tag}: no horizontal overflow`, overflow.overflow <= 0, `overflow=${overflow.overflow}`);
   await context.close();
@@ -537,8 +537,8 @@ console.log('\n=== Section D: assistive-technology accessibility tree (Chromium 
   const ax = await page.locator('main').ariaSnapshot();
   const search = await page.locator('#docs-search').ariaSnapshot();
   check(
-    'AX Docs: search combobox and 23 guide links exposed',
-    /combobox "Search documentation"/.test(search) && (ax.match(/link /g) ?? []).length >= 23 && ax.includes('heading "Documentation"'),
+    'AX Docs: search combobox and 21 guide links exposed',
+    /combobox "Search documentation"/.test(search) && (ax.match(/link /g) ?? []).length >= 21 && ax.includes('heading "Documentation"'),
     `${(ax.match(/- link /g) ?? []).length} links`
   );
   await context.close();

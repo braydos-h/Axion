@@ -522,27 +522,22 @@ and policy remain centralised.
 - No payload-byte retention: flows store metadata, evidence and bounded
   handshake prefixes for classification, not a replayable packet store.
 
-## Gateway, history, devices and multi-queue modules
+## History and multi-queue modules
 
 ```text
 src/
-├── config/gateway.rs      typed Gateway/History/Devices config + validation
-├── gateway/
-│   ├── interfaces.rs      live getifaddrs/sysfs interface+zone binding model
-│   ├── compiler.rs        pure deterministic nftables compiler/preview/diff/counters
-│   └── helper.rs          root Unix-socket helper: lock/journal/watchdog/snapshot/confirm/rollback/startup/counters/conntrack
+├── config/history.rs      typed History config + validation
 ├── history/               SQLite WAL persistence writer, migrations, allowlist projection, queries/retention/purge
-├── devices/               passive neighbor/flow/Pi-hole inventory, identity/suspension, persisted edits/undo/policy rules
-├── firewall/              multi-queue NfQueue workers, stats/histograms, bind-all/unwind, runtime queue transitions
+├── firewall/              multi-queue NfQueue workers, stats/histograms, bind-all/unwind
 ├── engine + flow          FlowContext (traffic source/interface/zone) and exactly-once finalization listeners
-└── api/                   gateway.rs, history.rs, devices.rs versioned endpoints + console pages
+└── api/                   history.rs versioned endpoints + console page
 ```
 
-Managed gateway transactions are coordinated by `Runtime` (helper requests,
-NFQUEUE worker bind/transition/reconciliation and startup recovery before
-data-path enablement), while `axion gateway-helper` alone has kernel mutation
-privilege. Flow finalization emits each record once to nonblocking history and
-device listeners outside table locks. Multi-queue workers share the existing
+Flow finalization emits each record once to nonblocking history
+listeners outside table locks. Multi-queue workers share the existing
 Engine flow table; each queue has an ordered socket/verdict worker with bounded
-stats. See [GATEWAY.md](GATEWAY.md), [HISTORY.md](HISTORY.md),
-[DEVICES.md](DEVICES.md), [BENCHMARKS.md](BENCHMARKS.md).
+stats. See [HISTORY.md](HISTORY.md), [BENCHMARKS.md](BENCHMARKS.md).
+
+## In-progress detection transparency
+
+The console derives visibility from existing bounded flow snapshots and the protocol catalog. The browser lab is an external loopback workload generator with independent origin records; it does not feed the packet path. Offline PCAP reports contain a bounded capture-order, metadata-only timeline projected from the real engine. See [Visibility](VISIBILITY.md), [Packet Explorer](PACKET-EXPLORER.md), and [browser lab](BROWSER-LAB.md) for scope and limitations.

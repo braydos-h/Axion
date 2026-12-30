@@ -165,32 +165,26 @@ expose `aria-pressed`.
 
 ### Overview
 
-The first screen answers three operational questions as cards before the
-detailed dashboard:
+A persistent status banner sits below the top bar on every screen. It combines a
+compact **Am I seeing traffic?** summary (traffic state, packets total and a
+last-packet tooltip) with live CPU, RSS, uptime, capture worker/source,
+configured/effective mode and auto-block/monitor thresholds.
+
+The first screen answers two operational questions as cards:
 
 1. **Am I seeing traffic?** - readiness state, packets total, last-packet age
    and capture interface/source, with a link to Capture scope and a "host not
-   forwarding" warning when applicable.
+   forwarding" warning when applicable. The card uses a compact layout.
 2. **What was detected?** - top protocols plus recent detections with flow
    number, label, target, action and confidence; each detection opens the flow
    Decision Trace.
-3. **What would happen if I enabled blocking?** - a windowed estimate from
-   `GET /api/v1/enforcement/impact` (`would_drop` of `sampled_flows` retained
-   flows over the 5-minute window, caveat, and a note when heuristic-only flows
-   would not auto-block without an explicit rule), plus the current effective
-   mode. The caveat says this is a windowed estimate over currently retained
-   flows, not a guarantee, and early packets/fragments may already pass before
-   classification. Links open Policies preview and Capture & Enforcement.
 
-The **visibility check and warnings** panel follows immediately below those
-cards. Running the harmless UDP probe places its result directly under the
-panel header (not below the fold), scrolls it into view and moves focus to it
-(respecting reduced motion). The panel also surfaces configured/effective/
-restart-pending mode, capture path/observed scope/gateway/backend/source,
-packets/last packet, drops/errors/saturation counters, readiness checks, next
-action, "What would happen if I enabled blocking?" summary and limitations.
-Every number is measured or derived from the running engine; the console labels
-simulated actions when enforcement is not active.
+The blocking-impact card, the visibility-check panel and the Pi-hole DNS
+integration panel are hidden on Overview. Readiness still feeds the traffic
+card, restart-pending notice and attention banners; policy preview remains in
+Policies and Pi-hole configuration remains in Integrations. Every number is
+measured or derived from the running engine; the console labels simulated
+actions when enforcement is not active.
 
 ### Flows and Decision Trace
 
@@ -629,28 +623,15 @@ route coverage.
 - All API requests are same-origin, credentials included, `no-store`, and go
   through one typed client that attaches the CSRF header when needed.
 
-## Gateway, History and Devices pages
+## History page
 
-- **Gateway:** status cards (configured/effective/helper/pending/drift),
-  interfaces/zones with unresolved/unassigned reporting, forwarding readiness,
-  management access preview, DPI queue plan, blockers/warnings, Preview/diff
-  (compiled script + management effect), guarded Apply transaction with
-  countdown and one-time confirmation token, Confirm (fresh management
-  connection required), Rollback/Restore last-known-good, per-rule counters and
-  filtered live conntrack table. Read-only visitors see status/preview/counters
-  but mutating buttons require authentication. Emergency local recovery command
-  is shown for out-of-band rescue.
 - **Traffic History:** disabled notice when opt-in is off; writer/availability,
   SQLite version/mode, backlog/loss/write-failure and disk cards; filters
-  (time, device, address, source/destination, port, protocol, rule, verdict,
+  (time, address, source/destination, port, protocol, rule, verdict,
   blocked, traffic source, zone/interface), cursor paging with Load next page,
   totals, daily totals table, retention controls and two-step purge (all or
   before cutoff) with authentication required for mutations.
-- **Devices:** opt-in disabled notice; status/zone/group/search filters and
-  counts; device table (name/ID, status, confidence, zone, addresses/MACs,
-  active flows, finalized traffic, policy); detail panel with observation
-  evidence, randomized-MAC flag, suspension reason, hostnames, link to filtered
-  Traffic History (`#/history?device=<id>`), rename/group/scoped-policy editor,
-  undo button, preview rule text and explicit Arm/Disarm button (disabled until
-  the gateway is active/confirmed; arming still requires the next Gateway
-  preview/apply+confirm).
+
+## In-progress research views
+
+Detection Accuracy imports supported reports locally and keeps policy metrics separate from unavailable flow-level measures. Visibility describes at most 1,000 retained flow snapshots and uses the live registry; PCAP Lab provides bounded metadata-only packet playback. These features are incomplete; see [Detection Accuracy](DETECTION-ACCURACY.md), [Visibility](VISIBILITY.md), and [Packet Explorer](PACKET-EXPLORER.md).

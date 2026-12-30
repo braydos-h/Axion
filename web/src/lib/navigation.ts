@@ -1,5 +1,6 @@
 import {
   BellRing,
+  Eye,
   BookOpen,
   Cable,
   CirclePlay,
@@ -10,10 +11,8 @@ import {
   Plug,
   RefreshCw,
   Server,
-  Shield,
   Siren,
   SlidersHorizontal,
-  Users,
   Waypoints,
 } from '@lucide/svelte';
 
@@ -36,14 +35,13 @@ export const navGroups: NavGroup[] = [
       { id: 'overview', label: 'Overview', description: 'Sensor health, traffic and recent activity', icon: LayoutDashboard },
       { id: 'flows', label: 'Flows', description: 'Search traffic and inspect why a verdict happened', icon: Network },
       { id: 'detections', label: 'Detections', description: 'Triage detection events and evidence', icon: Siren },
-      { id: 'devices', label: 'Devices', description: 'Passive device inventory, groups and scoped policies', icon: Users },
+      { id: 'visibility', label: 'Visibility', description: 'Explore observed encryption and evidence', icon: Eye },
       { id: 'history', label: 'Traffic History', description: 'Searchable persisted flows, totals, retention and purge', icon: Database },
     ],
   },
   {
     label: 'Control',
     items: [
-      { id: 'gateway', label: 'Gateway', description: 'Zones, stateful firewall, NAT, DPI queues and transactional recovery', icon: Shield },
       { id: 'policies', label: 'Policies', description: 'Edit, simulate, diff and apply rules', icon: SlidersHorizontal },
       { id: 'capture', label: 'Capture & Enforcement', description: 'Interfaces, queue health and the enforcement ladder', icon: Cable },
       { id: 'integrations', label: 'Integrations', description: 'Optional Pi-hole DNS visibility and flow correlation', icon: Plug },
@@ -77,9 +75,8 @@ export const pageMeta: Record<string, { title: string; description: string }> = 
   overview: { title: 'Overview', description: 'Live sensor state, traffic shape and recent evidence.' },
   flows: { title: 'Flows', description: 'Search observed flows and trace exactly why a verdict was reached.' },
   detections: { title: 'Detections', description: 'Triage events with the evidence, confidence and rule that produced them.' },
-  devices: { title: 'Devices', description: 'Passively observed devices with evidence, confidence, groups and scoped policies.' },
+  visibility: { title: 'Visibility', description: 'Observed encryption layers and evidence.' },
   history: { title: 'Traffic History', description: 'Searchable finalized flow history with bounded persistence, retention and purge.' },
-  gateway: { title: 'Gateway', description: 'Manage zones, stateful firewall policy, NAT, DPI queue integration and transactional rollback.' },
   policies: { title: 'Policies', description: 'Build rules, simulate against observed traffic and apply atomically.' },
   capture: { title: 'Capture & Enforcement', description: 'Control the data path and move deliberately from monitor to enforcement.' },
   integrations: { title: 'Integrations', description: 'Optional read-only Pi-hole DNS integration, analytics and flow correlation.' },

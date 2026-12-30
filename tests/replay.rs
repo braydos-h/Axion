@@ -206,3 +206,114 @@ fn mixed_ten_thousand_flow_replay_identical_at_different_speeds() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn packet_timeline_is_bounded_redacted_and_uses_only_observed_state() {
+    let dir = std::env::temp_dir().join(format!("axion-packet-timeline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("timeline.pcap");
+    let src = [192, 0, 2, 1];
+    let dst = [192, 0, 2, 2];
+    let syn = tcp_frame(src, dst, 5555, 80, 100, 0x02, b"");
+    let request = tcp_frame(
+        src, dst, 5555, 80, 101, 0x18,
+        b"GET /private?token=secretvalue HTTP/1.1\r\nHost: example.test\r\nAuthorization: Bearer secretvalue\r\n\r\n",
+    );
+    let mut records = vec![(1000, 0, syn), (1000, 1000, request)];
+    records.push((1000, 2000, vec![0; 5]));
+    for i in 3..1004 {
+        records.push((
+            1000,
+            i * 1000,
+            tcp_frame(src, dst, 5555, 80, 101, 0x10, b""),
+        ));
+    }
+    write_pcap(&path, &records);
+    let report = axion::inspect::inspect_path(&path, Config::default(), 100).unwrap();
+    assert_eq!(
+        report.packet_timeline.len(),
+        axion::inspect::MAX_PACKET_TIMELINE
+    );
+    assert_eq!(report.packet_timeline_omitted, 4);
+    assert!(
+        report.packet_timeline[0].protocols.is_empty(),
+        "SYN cannot contain a future HTTP finding"
+    );
+    assert!(report.packet_timeline[1]
+        .protocols
+        .iter()
+        .any(|p| p.contains("http")));
+    assert_eq!(report.packet_timeline[2].status, "malformed");
+    assert!(report.packet_timeline[2].truncated);
+    assert!(report.packet_timeline[2].fields.is_empty());
+    let tcp = &report.packet_timeline[1].fields;
+    assert_eq!(
+        tcp.iter()
+            .find(|field| field.layer == "TCP" && field.name == "Flags")
+            .unwrap()
+            .offset,
+        47
+    );
+    assert_eq!(
+        tcp.iter()
+            .find(|field| field.layer == "IPv4" && field.name == "Source")
+            .unwrap()
+            .offset,
+        26
+    );
+    let timeline = serde_json::to_string(&report.packet_timeline).unwrap();
+    assert!(!timeline.contains("secretvalue"));
+    assert!(!timeline.contains("Authorization"));
+    assert!(!timeline.contains("/private"));
+    let again = axion::inspect::inspect_path(&path, Config::default(), 100).unwrap();
+    assert_eq!(
+        timeline,
+        serde_json::to_string(&again.packet_timeline).unwrap()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn packet_timeline_reassembly_uses_only_sequence_evidence_so_far() {
+    let dir =
+        std::env::temp_dir().join(format!("axion-reassembly-timeline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sequence.pcap");
+    let src = [192, 0, 2, 1];
+    let dst = [192, 0, 2, 2];
+    let records = vec![
+        (1000, 0, tcp_frame(src, dst, 5555, 80, 100, 0x02, b"")),
+        (1000, 1000, tcp_frame(src, dst, 5555, 80, 104, 0x18, b"def")),
+        (1000, 2000, tcp_frame(src, dst, 5555, 80, 101, 0x18, b"abc")),
+        (1000, 3000, tcp_frame(src, dst, 5555, 80, 101, 0x18, b"abc")),
+        (1000, 4000, tcp_frame(src, dst, 5555, 80, 99, 0x18, b"xy")),
+    ];
+    write_pcap(&path, &records);
+    let report = axion::inspect::inspect_path(&path, Config::default(), 100).unwrap();
+    let timeline = &report.packet_timeline;
+    assert_eq!(timeline[0].direction, Some("client_to_server"));
+    let syn = timeline[0].tcp_reassembly.as_ref().unwrap();
+    assert_eq!(syn.segment_observation, "no_payload");
+    assert_eq!(syn.client.contiguous_bytes, 0);
+    assert_eq!(syn.client.pending_bytes, 0);
+    let gap = timeline[1].tcp_reassembly.as_ref().unwrap();
+    assert_eq!(gap.segment_observation, "gap_observed");
+    assert_eq!(gap.client.contiguous_bytes, 0);
+    assert_eq!(gap.client.pending_bytes, 3);
+    let fill = timeline[2].tcp_reassembly.as_ref().unwrap();
+    assert_eq!(fill.segment_observation, "contiguous_sequence");
+    assert_eq!(fill.client.contiguous_bytes, 6);
+    assert_eq!(fill.client.pending_bytes, 0);
+    let repeated = timeline[3].tcp_reassembly.as_ref().unwrap();
+    assert_eq!(repeated.segment_observation, "covered_sequence_range");
+    assert_eq!(repeated.client.contiguous_bytes, 6);
+    assert_eq!(
+        timeline[4]
+            .tcp_reassembly
+            .as_ref()
+            .unwrap()
+            .segment_observation,
+        "before_observed_stream"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

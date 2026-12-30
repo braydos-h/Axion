@@ -583,8 +583,7 @@
               <span class="muted small">Observed scope</span>
               <strong class="small">
                 {formatScopeDirections(readiness.observed_scope)} ·
-                {readiness.observed_scope.promiscuous ? ' promiscuous' : ' host-addressed'} ·
-                gateway {readiness.observed_scope.gateway ? 'forwarding' : 'not forwarding'}
+                {readiness.observed_scope.promiscuous ? ' promiscuous' : ' host-addressed'}
               </strong>
             </div>
             <div>
@@ -598,12 +597,6 @@
             <p class="mt-8">{readiness.next_action}</p>
           </div>
 
-          {#if !readiness.observed_scope.gateway && readiness.state !== 'api_only'}
-            <div class="notice warn">
-              <TriangleAlert size={15} />
-              <span>This host is not forwarding IPv4 packets (net.ipv4.ip_forward=0). Traffic between other hosts that never traverses this host cannot be observed; a remote VPS only sees traffic that passes through it.</span>
-            </div>
-          {/if}
           {#if readiness.warnings.length > 0}
             <div class="stack tight">
               {#each readiness.warnings as warning}
@@ -620,7 +613,6 @@
                 <dt>Directions</dt><dd>{formatScopeDirections(readiness.observed_scope)}</dd>
                 <dt>Outgoing</dt><dd>{readiness.observed_scope.include_outgoing ? 'included' : 'not included'}</dd>
                 <dt>Promiscuous</dt><dd>{readiness.observed_scope.promiscuous ? 'on' : 'off'}</dd>
-                <dt>Gateway</dt><dd>{readiness.observed_scope.gateway ? 'IPv4 forwarding enabled' : 'IPv4 forwarding disabled'}</dd>
                 <dt>WireGuard tunnel</dt><dd class="mono">{readiness.observed_scope.wireguard_tunnel ?? 'none'}</dd>
                 <dt>Packets / bytes</dt><dd class="mono">{readiness.packets_total.toLocaleString()} / {readiness.bytes_total.toLocaleString()}</dd>
                 <dt>Loss counters</dt><dd class="mono">cap {readiness.capture_drops} · queue {readiness.queue_drops} · err {readiness.enforcement_errors} · budget {readiness.budget_exhaustions}</dd>

@@ -37,7 +37,7 @@ use crate::flow::{FinalFlowListener, FinalFlowRecord, FlowSnapshot};
 use crate::util::{atomic_write_private, now_ms, random_hex};
 
 pub const MIN_SQLITE_VERSION: (u32, u32, u32) = (3, 51, 3);
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 pub const RETENTION_OVERRIDE_FILE: &str = "history-retention.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -67,7 +67,6 @@ pub struct HistoryRecord {
     pub zone: Option<String>,
     pub traffic_source: String,
     pub final_reason: String,
-    pub device_id: Option<String>,
     #[serde(default)]
     pub direction: String,
 }
@@ -115,14 +114,8 @@ impl HistoryRecord {
                 snapshot.traffic_source.clone()
             },
             final_reason: record.reason.clone(),
-            device_id: None,
             direction: "client_to_server".to_string(),
         }
-    }
-
-    pub fn with_device_id(mut self, device_id: Option<String>) -> Self {
-        self.device_id = device_id;
-        self
     }
 }
 
@@ -187,7 +180,6 @@ fn save_retention_override(state_dir: &Path, limits: &HistoryLimits) -> Result<(
 pub struct HistoryQuery {
     pub from_ms: Option<u64>,
     pub to_ms: Option<u64>,
-    pub device: Option<String>,
     pub address: Option<String>,
     pub src: Option<String>,
     pub dst: Option<String>,
@@ -448,6 +440,11 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 );
 "#;
 
+const MIGRATION_2: &str = r#"
+DROP INDEX IF EXISTS idx_flows_device;
+ALTER TABLE flows DROP COLUMN device_id;
+"#;
+
 pub fn open_history_connection(
     path: &Path,
     read_only_query: bool,
@@ -516,7 +513,7 @@ pub fn open_history_connection(
 }
 
 fn migrate(conn: &Connection) -> Result<(), String> {
-    let current: i64 = conn
+    let mut current: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|err| format!("read user_version: {err}"))?;
     if current > SCHEMA_VERSION {
@@ -536,8 +533,24 @@ fn migrate(conn: &Connection) -> Result<(), String> {
             [now_ms() as i64],
         )
         .map_err(|err| format!("record migration: {err}"))?;
-        conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"))
+        conn.execute_batch("PRAGMA user_version = 1; COMMIT;")
             .map_err(|err| format!("commit migration: {err}"))?;
+        current = 1;
+    }
+    if current < 2 {
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|err| format!("begin migration 2: {err}"))?;
+        if let Err(err) = conn.execute_batch(MIGRATION_2) {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(format!("apply migration 2: {err}"));
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_migrations(version, applied_ms) VALUES (2, ?1)",
+            [now_ms() as i64],
+        )
+        .map_err(|err| format!("record migration 2: {err}"))?;
+        conn.execute_batch("PRAGMA user_version = 2; COMMIT;")
+            .map_err(|err| format!("commit migration 2: {err}"))?;
     }
     Ok(())
 }
@@ -600,11 +613,6 @@ fn record_to_params(record: &HistoryRecord) -> Vec<Value> {
             .unwrap_or(Value::Null),
         Value::Text(record.traffic_source.clone()),
         Value::Text(record.final_reason.clone()),
-        record
-            .device_id
-            .as_ref()
-            .map(|v| Value::Text(v.clone()))
-            .unwrap_or(Value::Null),
         Value::Text(if record.direction.is_empty() {
             "client_to_server".to_string()
         } else {
@@ -629,8 +637,8 @@ fn insert_batch(conn: &mut Connection, records: &[HistoryRecord]) -> Result<(), 
                     upload_bytes, download_bytes, upload_packets, download_packets,
                     verdict, blocked, matched_rule, primary_protocol, protocols,
                     hostname, interface, zone, traffic_source, final_reason,
-                    device_id, direction
-                ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
+                    direction
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
             )
             .map_err(|err| format!("prepare insert: {err}"))?;
         for record in records {
@@ -1262,18 +1270,17 @@ impl HistoryService {
     pub fn listener(self: &Arc<Self>) -> FinalFlowListener {
         let service = Arc::clone(self);
         Arc::new(move |record: &FinalFlowRecord| {
-            service.record_final(record, None);
+            service.record_final(record);
         })
     }
 
     /// Nonblocking handoff from a finalization callback. Never blocks and
     /// never opens SQLite. Returns false when the record was dropped.
-    pub fn record_final(&self, record: &FinalFlowRecord, device_id: Option<String>) -> bool {
+    pub fn record_final(&self, record: &FinalFlowRecord) -> bool {
         if !self.enabled || self.shutdown.load(Ordering::Relaxed) {
             return false;
         }
-        let projected = HistoryRecord::from_final(&self.run_id, record, self.retain_hostnames)
-            .with_device_id(device_id);
+        let projected = HistoryRecord::from_final(&self.run_id, record, self.retain_hostnames);
         self.enqueue(projected)
     }
 
@@ -1549,15 +1556,6 @@ impl HistoryService {
             where_clauses.push("ended_ms <= ?".to_string());
             values.push(Value::Integer(to as i64));
         }
-        if let Some(device) = query
-            .device
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            where_clauses.push("device_id = ?".to_string());
-            values.push(Value::Text(device.to_string()));
-        }
         if let Some(address) = query
             .address
             .as_deref()
@@ -1696,7 +1694,7 @@ impl HistoryService {
             "SELECT run_id, flow_instance_id, started_ms, ended_ms, duration_ms, \
              src_ip, dst_ip, src_port, dst_port, protocol, upload_bytes, download_bytes, \
              upload_packets, download_packets, verdict, blocked, matched_rule, primary_protocol, \
-             protocols, hostname, interface, zone, traffic_source, final_reason, device_id, direction \
+             protocols, hostname, interface, zone, traffic_source, final_reason, direction \
              FROM flows WHERE {page_where} \
              ORDER BY ended_ms DESC, run_id ASC, flow_instance_id ASC LIMIT ?"
         );
@@ -1734,8 +1732,7 @@ impl HistoryService {
                     zone: row.get(21)?,
                     traffic_source: row.get(22)?,
                     final_reason: row.get(23)?,
-                    device_id: row.get(24)?,
-                    direction: row.get(25)?,
+                    direction: row.get(24)?,
                 })
             })
             .map_err(|err| format!("execute history query: {err}"))?;
@@ -2255,13 +2252,44 @@ mod tests {
     }
 
     #[test]
+    fn migration_from_v1_drops_device_column() {
+        let dir = temp_dir("migrate-v1");
+        let cfg = config(&dir);
+        let db_path = dir.join(&cfg.path);
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(MIGRATION_1).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations(version, applied_ms) VALUES (1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA user_version = 1;").unwrap();
+        drop(conn);
+        let (conn, _, _) = open_history_connection(&db_path, false).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let device_columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('flows') WHERE name = 'device_id'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(device_columns, 0);
+        drop(conn);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn disabled_history_is_inert() {
         let dir = temp_dir("disabled");
         let mut cfg = config(&dir);
         cfg.enabled = false;
         let service = HistoryService::start(&cfg, Some(&dir));
         assert!(!service.enabled());
-        assert!(!service.record_final(&final_record(1, 1000, "10.0.0.1", "10.0.0.2"), None));
+        assert!(!service.record_final(&final_record(1, 1000, "10.0.0.1", "10.0.0.2")));
         assert!(service.query(&HistoryQuery::default()).is_err());
         assert!(service.stats_snapshot().total_records == 0);
         let _ = fs::remove_dir_all(&dir);

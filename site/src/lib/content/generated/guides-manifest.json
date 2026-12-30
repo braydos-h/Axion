@@ -198,24 +198,6 @@
       "wordCount": 1980
     },
     {
-      "slug": "gateway",
-      "file": "GATEWAY.md",
-      "title": "Managed gateway: zones, stateful firewall, NAT and recovery",
-      "navLabel": "Managed gateway",
-      "group": "operate",
-      "order": 10,
-      "description": "The gateway is opt-in ([gateway] enabled = true). Passive Quick Monitor, pcap inspection, the demo, standalone NFQUEUE enforcement, WireGuard ingress and emergency d…",
-      "headingCount": 9,
-      "topHeadings": [
-        "Components",
-        "Interfaces and zones",
-        "nftables hook order and DPI integration",
-        "IPv4 NAT and port forwarding"
-      ],
-      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/GATEWAY.md",
-      "wordCount": 2318
-    },
-    {
       "slug": "history",
       "file": "HISTORY.md",
       "title": "Traffic history persistence",
@@ -232,23 +214,6 @@
       ],
       "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/HISTORY.md",
       "wordCount": 825
-    },
-    {
-      "slug": "devices",
-      "file": "DEVICES.md",
-      "title": "Passive device inventory",
-      "navLabel": "Devices",
-      "group": "operate",
-      "order": 12,
-      "description": "Device inventory is opt-in ([devices] enabled = true). Collection is usable in passive mode; it never performs active scanning. When disabled the API reports disable…",
-      "headingCount": 3,
-      "topHeadings": [
-        "Evidence sources",
-        "Identity rules (no silent merging)",
-        "Views, edits and scoped policy"
-      ],
-      "sourceUrl": "https://github.com/braydos-h/Axion/blob/main/docs/DEVICES.md",
-      "wordCount": 619
     },
     {
       "slug": "wireguard",

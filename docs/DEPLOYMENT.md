@@ -328,7 +328,7 @@ The user-facing path is the standalone one-file installer (see
 [RELEASING.md](RELEASING.md) and [UPGRADING.md](UPGRADING.md)):
 
 ```bash
-sudo bash ./install.sh                 # Quick Monitor on fresh hosts (resolves v2.4.0)
+sudo bash ./install.sh                 # Quick Monitor on fresh hosts (resolves v2.4.3)
 sudo bash ./install.sh --offline --binary ./axion   # local candidate before release
 sudo bash ./install.sh --profile api-only           # browser-setup bootstrap path
 ```
@@ -656,29 +656,7 @@ This runs offline pcap analysis, starts an API-only instance (`capture.backend =
 "none"`), verifies the embedded console/API, runs CLI status/rules, checks a
 SOCKS5 detection fixture, and shuts down cleanly.
 
-## Managed gateway helper
+## Traffic history storage
 
-The default `axion.service` remains passive with only `CAP_NET_RAW`. The opt-in
-gateway requires the separate narrow-scope root helper:
-
-```bash
-sudo install -m 0644 packaging/axion-gateway-helper.service \
-  /etc/systemd/system/axion-gateway-helper.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now axion-gateway-helper.service
-```
-
-The helper listens on `/run/axion-gateway/control.sock` (`root:axion`, `0660`)
-and stores root-only state (`0700`) in `/var/lib/axion-gateway`. It accepts only
-typed validated operations (no shell/raw rules/root paths). `KillMode=process`
-keeps the detached rollback watchdog alive if the helper service stops while a
-transaction is pending. Forwarding sysctl management is opt-in
-(`gateway.manage_forwarding = true` with `forward_ipv4/forward_ipv6`); prefer
-operator-provisioned forwarding and note that toggling Linux IPv4 `ip_forward`
-resets other IPv4 sysctls. Emergency recovery without API/daemon:
-`sudo axion gateway-helper --emergency-recover`; restore latest confirmed:
-`sudo axion gateway-helper --restore-last-good`; inspect:
-`sudo axion gateway-helper --status`. Install `[history]` SQLite path stays
-inside the service state directory; `devices.json` and retention override are
-owner-only. See [GATEWAY.md](GATEWAY.md), [HISTORY.md](HISTORY.md),
-[DEVICES.md](DEVICES.md).
+The opt-in `[history]` SQLite path stays inside the service state directory;
+the retention override is owner-only. See [HISTORY.md](HISTORY.md).

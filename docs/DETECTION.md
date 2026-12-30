@@ -489,3 +489,7 @@ Implement `axion::dpi::ProtocolDetector` and register it with
 Detectors must be bounded and return evidence. Registry metadata should be added
 for stable IDs so engine, UI, docs and tests don't drift. No external executable
 or plugin framework is involved.
+
+## Research views
+
+The Detection Accuracy view reports supported labelled policy matrices separately from unavailable flow classification and enforcement outcomes. The Visibility view reports observed encryption layers and evidence without treating confidence as probability. See [Detection Accuracy](DETECTION-ACCURACY.md) and [Visibility](VISIBILITY.md).

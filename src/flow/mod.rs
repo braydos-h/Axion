@@ -26,7 +26,7 @@ pub const MAX_UDP_DATAGRAMS: usize = 16;
 pub type FinalFlowListener = Arc<dyn Fn(&FinalFlowRecord) + Send + Sync>;
 
 /// Context attached to a flow from the first packet's capture source. Used by
-/// traffic history and device inventory without adding locks to packet parsing.
+/// traffic history without adding locks to packet parsing.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FlowContext {
     #[serde(default)]
@@ -699,6 +699,16 @@ pub struct FlowSnapshot {
     pub action_transitions: Vec<ActionTransition>,
 }
 
+/// Small reassembly counters, never packet data. A stream base can be unknown.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct TcpInspection {
+    pub contiguous_bytes: usize,
+    pub pending_bytes: usize,
+    pub truncated: bool,
+    pub expected_sequence: Option<u32>,
+    pub base_sequence: Option<u32>,
+}
+
 pub struct FlowEntry {
     pub state: Mutex<FlowState>,
     pub last_seen_ms: AtomicU64,
@@ -879,7 +889,7 @@ impl FlowTable {
             }
         }
         self.finalized_total.fetch_add(1, Ordering::Relaxed);
-        // Notify registered sinks (history/device inventory) with the exact
+        // Notify registered sinks (history) with the exact
         // final record exactly once, outside all table locks. Listeners only
         // do bounded/nonblocking handoff.
         let listeners = self.final_listeners.read().clone();
@@ -1094,6 +1104,31 @@ impl FlowTable {
             .iter()
             .map(|entry| entry.value().state.lock().snapshot(now))
             .collect()
+    }
+
+    /// Offline metadata snapshot of actual per-direction TCP reassembly state.
+    /// The caller only uses this for bounded, explicitly opened captures.
+    pub(crate) fn inspection_by_id(
+        &self,
+        id: u64,
+    ) -> Option<(FlowSnapshot, Option<[TcpInspection; 2]>)> {
+        let now = unix_ms();
+        for entry in self.flows.iter() {
+            let state = entry.value().state.lock();
+            if state.id == id {
+                let streams = (state.key.protocol == IpProtocol::TCP).then(|| {
+                    std::array::from_fn(|index| TcpInspection {
+                        contiguous_bytes: state.tcp[index].len(),
+                        pending_bytes: state.tcp[index].pending_bytes(),
+                        truncated: state.tcp[index].is_truncated(),
+                        expected_sequence: state.tcp[index].expected_sequence(),
+                        base_sequence: state.tcp[index].base_sequence(),
+                    })
+                });
+                return Some((state.snapshot(now), streams));
+            }
+        }
+        None
     }
 
     pub fn snapshot_by_id(&self, id: u64) -> Option<FlowSnapshot> {

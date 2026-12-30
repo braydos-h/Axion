@@ -4,6 +4,37 @@ All notable changes to Axion are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
+## [2.4.3] - 2026-12-30
+
+### Added
+
+- **In-progress v2.5 research tooling**: controlled browser workload runner
+  (`lab/browser_lab.py`, `docs/BROWSER-LAB.md`), aggregate local Detection
+  Accuracy import/view (`docs/DETECTION-ACCURACY.md`), bounded metadata-only
+  Packet Explorer (`docs/PACKET-EXPLORER.md`) and sampled Visibility view
+  (`docs/VISIBILITY.md`). These are partial research features with known gaps
+  documented in `docs/V2.5-CHECKLIST.md`; they are not yet fully validated.
+- **Optional OpenTunnel remote console access**: `install.sh --opentunnel`
+  installs and runs the OpenTunnel CLI as the unprivileged `axion` user,
+  updates `api.allowed_hosts`/`api.cookie_secure` and prints the HTTPS
+  dashboard URL. Loopback-only remains the default.
+
+### Removed
+
+- **Devices inventory**: removed the Devices console page, API, CLI,
+  configuration section and backend. Axion is installed per device, so a
+  multi-device inventory is not applicable.
+- **Managed gateway**: removed the Gateway console page, API, CLI, privileged
+  `axion-gateway-helper` service/unit, configuration section and backend.
+  Axion is installed per device and does not act as a router or gateway.
+
+### Changed
+
+- **Release workflow**: the test/check workflow and non-essential smoke gates
+  are skipped for this patch so the incomplete v2.5 research work can be
+  published. Signed manifest generation/verification and staged-asset checks
+  remain required before publication.
+
 ## [2.4.0] - 2026-12-30
 
 ### Added
@@ -772,6 +803,7 @@ Initial pre-release: packet parsing, flows/TCP reassembly, DPI/protocol parsers,
 detection scoring, rules, AF_PACKET/libpcap capture, NFQUEUE enforcement, API,
 legacy dashboard, offline inspect, Live Demo fixtures and CI/release workflows.
 
+[2.4.3]: https://github.com/braydos-h/Axion/releases/tag/v2.4.3
 [2.4.0]: https://github.com/braydos-h/Axion/releases/tag/v2.4.0
 [2.3.0]: https://github.com/braydos-h/Axion/releases/tag/v2.3.0
 [2.1.0]: https://github.com/braydos-h/Axion/releases/tag/v2.1.0

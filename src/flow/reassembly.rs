@@ -56,6 +56,17 @@ impl TcpReassembler {
         self.pending_bytes
     }
 
+    /// First sequence number not yet represented by the contiguous prefix.
+    /// Used for offline inspection metadata; it does not imply missing packets
+    /// were transmitted and remains unavailable before a stream base is known.
+    pub(crate) fn base_sequence(&self) -> Option<u32> {
+        self.isn
+    }
+
+    pub(crate) fn expected_sequence(&self) -> Option<u32> {
+        self.isn.map(|base| base.wrapping_add(self.next_off as u32))
+    }
+
     pub fn total_seen(&self) -> u64 {
         self.total_seen
     }

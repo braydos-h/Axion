@@ -23,7 +23,7 @@ const guideRecords = fs
 
 describe('documentation guide preparation', () => {
   it('includes every baseline guide plus current-checkout additions', () => {
-    expect(guides).toHaveLength(23);
+    expect(guides).toHaveLength(21);
     const files = guides.map((guide) => guide.file);
     for (const baseline of [
       'CONSOLE.md',
@@ -46,9 +46,9 @@ describe('documentation guide preparation', () => {
     expect(files).toContain('COMPATIBILITY.md');
     expect(files).toContain('RELEASE_NOTES_v1.2.0.md');
     expect(files).toContain('RELEASE_NOTES_v2.0.0.md');
-    expect(files).toContain('GATEWAY.md');
+    expect(files).not.toContain('GATEWAY.md');
     expect(files).toContain('HISTORY.md');
-    expect(files).toContain('DEVICES.md');
+    expect(files).not.toContain('DEVICES.md');
     expect(files).toContain('BENCHMARKS.md');
     expect(files).toContain('RELEASE_NOTES_v2.4.0.md');
     expect(files).toContain('RELEASE_NOTES_v2.3.0.md');
@@ -107,7 +107,7 @@ describe('documentation guide preparation', () => {
 
   it('renders sanitized HTML with anchored headings, safe links and preserved code/tables/images', () => {
     const prefix = basePath;
-    expect(guideRecords).toHaveLength(23);
+    expect(guideRecords).toHaveLength(21);
     for (const guide of guideRecords) {
       expect(guide.title.length).toBeGreaterThan(2);
       expect(guide.html.length).toBeGreaterThan(200);

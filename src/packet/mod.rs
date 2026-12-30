@@ -7,6 +7,9 @@
 #![forbid(unsafe_code)]
 
 mod ethernet;
+mod fields;
+pub(crate) use fields::decoded_fields;
+pub use fields::PacketField;
 mod fragment;
 mod ip;
 pub mod pcap;

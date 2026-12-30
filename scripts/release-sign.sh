@@ -128,12 +128,17 @@ if ! cmp -s "$PUBLIC_KEY" "$TMP/derived.pub"; then
   exit 1
 fi
 
-# Trust anchor 2: public key embedded in install.sh.
+# Trust anchor 2: public key embedded in install.sh. The embedded value is
+# base64-encoded DER (the PEM body); compare canonical DER for both keys.
 EMBEDDED_B64="$(sed -n 's/^EMBEDDED_RELEASE_PUBKEY_B64="\([^"]*\)"[[:space:]]*$/\1/p' "$INSTALLER" | awk 'NR == 1 { print; exit }')"
 [[ -n "$EMBEDDED_B64" ]] || die "could not read EMBEDDED_RELEASE_PUBKEY_B64 from $INSTALLER"
-printf '%s' "$EMBEDDED_B64" | base64 -d > "$TMP/embedded.pub" 2>/dev/null \
+printf '%s' "$EMBEDDED_B64" | base64 -d > "$TMP/embedded.der" 2>/dev/null \
   || die "embedded release key in $INSTALLER is not valid base64"
-if ! cmp -s "$TMP/embedded.pub" "$TMP/derived.pub"; then
+openssl pkey -pubin -inform DER -in "$TMP/embedded.der" -outform DER > "$TMP/embedded.norm.der" 2>/dev/null \
+  || die "embedded release key in $INSTALLER is not a valid public key"
+openssl pkey -pubin -in "$TMP/derived.pub" -outform DER > "$TMP/derived.der" 2>/dev/null \
+  || die "could not encode derived public key as DER"
+if ! cmp -s "$TMP/embedded.norm.der" "$TMP/derived.der"; then
   echo "release-sign.sh: signing key does not match the key embedded in $INSTALLER" >&2
   exit 1
 fi

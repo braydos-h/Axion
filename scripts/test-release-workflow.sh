@@ -43,8 +43,8 @@ PEM2="$(cat "$KEY2")"
 
 # Temporary trust fixtures. Copy install.sh and replace only the embedded key
 # line in the fixture; the committed file is never touched.
-B64_1="$(base64 -w0 < "$PUB1")"
-B64_2="$(base64 -w0 < "$PUB2")"
+B64_1="$(openssl pkey -pubin -in "$PUB1" -outform DER | base64 -w0)"
+B64_2="$(openssl pkey -pubin -in "$PUB2" -outform DER | base64 -w0)"
 FIXTURE_INSTALLER="$WORK/install.sh"
 sed "s|^EMBEDDED_RELEASE_PUBKEY_B64=.*|EMBEDDED_RELEASE_PUBKEY_B64=\"$B64_1\"|" "$ROOT/install.sh" > "$FIXTURE_INSTALLER"
 grep -qF "EMBEDDED_RELEASE_PUBKEY_B64=\"$B64_1\"" "$FIXTURE_INSTALLER"

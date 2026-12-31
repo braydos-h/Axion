@@ -19,3 +19,11 @@ The current dashboard does not yet implement historical encryption, classificati
 ![Visibility at 1366 × 768](assets/visibility-v25-1366x768.png)
 
 The screenshot uses a synthetic fixture. A [1920 × 1080 view](assets/visibility-v25-1920x1080.png) is also available.
+
+The Snapshot trends panel records at most 60 in-memory samples while the page is open, refreshed every 30 seconds unless live updates are paused. It reports unknown encryption, deterministic-or-structural observation and observed encrypted layers against each snapshot’s own sampled-flow denominator. Snapshots overlap and are not additional independent flows. They do not reconstruct older historical evidence and are discarded when the page is closed.
+
+## Current console screenshot
+
+![Visibility with a synthetic fixture at 1366 × 768](assets/visibility-synthetic-1366x768.png)
+
+A [1920 × 1080 view](assets/visibility-synthetic-1920x1080.png) is also available.

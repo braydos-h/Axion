@@ -9,7 +9,7 @@ no packet was dropped by this offline job.
 
 The capture-order timeline records parser status, source and destination,
 transport, TCP flags, captured/original lengths, flow ID, current protocols,
-current finding metadata and current policy disposition immediately after each
+current finding metadata, policy reason codes, matched finding metadata, and current policy disposition immediately after each
 packet is processed. It never uses the flow's final classification to fill
 in an earlier packet. This is a metadata projection, not a packet-byte store.
 Findings retain their registry evidence strength, stage, reason codes,
@@ -19,9 +19,9 @@ at that point; they do not establish that traffic is benign.
 
 Playback includes stepping, restart, play/pause, timeline scrubbing, speed
 selection and jumps to the first retained finding or matched rule. For a
-missing timestamp the display uses a 500 ms playback interval. Intervals are
+missing timestamp or one earlier than the first packet, the relative time is unavailable and playback uses a 500 ms interval. Intervals are
 clamped to 25–5,000 ms for usability, so playback is not a timing benchmark.
-A matched rule is not necessarily the first policy evaluation. Packet search, capture-order/length sorting, and 25-row pagination keep the rendered list bounded; presentation mode and
+A matched rule is not necessarily the first policy evaluation. The recorded policy explanation comes from the flow snapshot at that packet; it does not reconstruct a rule-by-rule trace. Packet search, capture-order/length sorting, and 25-row pagination keep the rendered list bounded; presentation mode and
 fullscreen increase readability. Selection uses native keyboard controls.
 
 At most the first 1,000 packets are retained, with the number omitted shown
@@ -30,9 +30,8 @@ bounds the timeline (each packet retains up to 16 findings and reason codes)
 and the existing job manager limits concurrency, job count and retention.
 The underlying capture is deleted after the job. No bytes, raw payloads,
 HTTP targets or credential-bearing fields are added to the report. The
-existing authenticated PCAP job detail API returns the additive
-`packet_timeline` and `packet_timeline_omitted` fields; normal management API
-access controls and same-origin protections apply.
+existing PCAP job detail API returns the additive
+`packet_timeline` and `packet_timeline_omitted` fields; configured management API access controls and same-origin protections apply. A deployment with no configured token can permit read-only API access; this timeline never exposes raw bytes.
 
 ## Decoded fields and redacted byte map
 
@@ -41,9 +40,7 @@ and ICMP groups show parser-derived values, capture-record-relative offsets,
 field lengths, interpretation and parser status. IPv6 extension headers are
 skipped when locating the transport header; unsupported or malformed packet
 layouts provide no guessed offsets. Selecting a field highlights its range in a
-keyboard-navigable, 128-byte maximum byte map. Both hexadecimal and ASCII
-positions are masked: no original byte values are sent to the API, stored in
-the report, or displayed. This is an offset map, not a true packet hex viewer.
+keyboard-navigable, 128-byte maximum byte map. An explicit allowlist of exact fixed-width, already-decoded header values is projected into hexadecimal and ASCII; all other positions remain masked. These projections are derived values, not bytes read from the capture. No original byte values are sent to the API or stored in the report, so this is not a true packet hex viewer.
 Truncation and omitted preview bytes are explicitly indicated. The raw
 Ethernet hardware addresses, packet data and application content are excluded
 from these new fields. IPv4/IPv6 addresses and ports follow the pre-existing
@@ -99,3 +96,5 @@ packet projection excludes application content.
 ![Packet Explorer at 1920 × 1080](assets/packet-explorer-1920x1080.png)
 
 ![Packet Explorer at 1366 × 768](assets/packet-explorer-1366x768.png)
+
+The byte map reconstructs only an explicit allowlist of fixed-width header values from already-decoded fields. These projected hex and ASCII values are not raw captured bytes. Unsupported fields, payload, missing values and overlapping conflicts stay masked; this does not implement a selectively redacted raw-byte viewer.

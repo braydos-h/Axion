@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { PacketField, PacketObservation } from './types';
+  import { projectedHeaderBytes, projectedAscii } from './packetBytes';
 
   let { packets, omitted }: { packets: PacketObservation[]; omitted: number } = $props();
   let selected = $state(0);
@@ -23,6 +24,7 @@
   let ordered = $derived(sort === 'reverse' ? [...filtered].reverse() : sort === 'length' ? [...filtered].sort((a, b) => b.captured_bytes - a.captured_bytes || a.ordinal - b.ordinal) : filtered);
   let visible = $derived(ordered.slice(page * pageSize, (page + 1) * pageSize));
   let groups = $derived([...new Set((current?.fields ?? []).map(f => f.layer))]);
+  let projected = $derived(projectedHeaderBytes(current?.fields ?? [], current?.captured_bytes ?? 0));
   let byteRows = $derived(Array.from({ length: Math.ceil(Math.min(current?.captured_bytes ?? 0, 128) / 16) }, (_, index) => index * 16));
   let flowTimeline = $derived(current?.flow_id == null ? [] : packets.filter(p => p.flow_id === current.flow_id && p.ordinal <= current.ordinal).slice(-25));
   function timelineLabel(packet: PacketObservation): string {
@@ -118,6 +120,9 @@
         {#if current}
           <h3>Packet {current.ordinal}</h3>
           <dl class="kv mt-8"><dt>Parser</dt><dd>{current.status} · {current.link_type}{current.truncated ? ' · truncated' : ''}</dd><dt>Flow</dt><dd>{current.flow_id ?? 'unavailable'}</dd><dt>Length</dt><dd>{current.captured_bytes} captured / {current.original_bytes} original bytes</dd><dt>TCP flags</dt><dd>{current.tcp_flags === null ? 'unavailable' : `0x${current.tcp_flags.toString(16).padStart(2, '0')}`}</dd><dt>Direction</dt><dd>{current.direction?.replaceAll('_', ' ') ?? 'unavailable'}</dd><dt>Classification</dt><dd>{current.protocols.join(', ') || 'insufficient evidence'}</dd><dt>Policy decision</dt><dd>{current.decision} · {current.matched_rule ?? 'default'} · simulated</dd></dl>
+          <h4 class="mt-12">Recorded policy explanation</h4>
+          <p class="small">Reason codes: {current.decision_reason_codes?.join(', ') || 'unavailable'}.</p>
+          <p class="small">Matched finding: {current.matched_protocol ?? 'none recorded'}{current.matched_confidence != null ? ` · score ${current.matched_confidence.toFixed(2)}` : ''}.</p>
           {#each current.findings as finding}
             <details class="mt-8"><summary>{finding.protocol} · {finding.evidence_strength} · score {finding.confidence.toFixed(2)}</summary><p>Stage: {finding.handshake_stage}. Reasons: {finding.reason_codes.join(', ') || 'none recorded'}.</p><p>{finding.limitation}</p><p>Automatic action eligible: {finding.auto_action_eligible ? 'yes' : 'no'}.</p></details>
           {/each}
@@ -140,21 +145,21 @@
           {:else}<p class="muted small">No decoded header fields are available for this packet.</p>{/each}
           {#if selectedField}<p role="status" class="small">{selectedField.interpretation} · {selectedField.parser_status} · {selectedField.evidence_source}. Bytes {selectedField.offset}–{selectedField.offset + selectedField.length - 1}.</p>{/if}
           <details class="mt-12"><summary>Redacted byte map</summary>
-            <p class="small muted">All byte and ASCII values are masked. Select a decoded field or use arrow keys to navigate offsets. Up to the first 128 captured bytes are shown; bytes are never delivered to this console.</p>
+            <p class="small muted">Values shown in hexadecimal and ASCII are projections reconstructed from explicitly allowlisted decoded header fields, not raw captured bytes. All other values are masked. Select a field or use arrow keys to navigate; this bounded map covers at most 128 offsets.</p>
             <div class="byte-map" aria-label="Redacted packet byte offsets">
               {#each byteRows as row}
                 <div class="byte-row"><span class="mono offset">{row.toString(16).padStart(4, '0')}</span>
                   {#each Array.from({length: Math.min(16, current.captured_bytes - row)}, (_, i) => row + i) as offset}
-                    <button id={`packet-byte-${offset}`} class:selected-byte={selectedByte === offset} class:field-byte={!!selectedField && offset >= selectedField.offset && offset < selectedField.offset + selectedField.length} aria-label={`Byte offset ${offset}, redacted`} aria-pressed={selectedByte === offset} onclick={() => chooseByte(offset)} onkeydown={(e) => moveByte(e, offset)}>••</button>
+                    <button id={`packet-byte-${offset}`} class:selected-byte={selectedByte === offset} class:field-byte={!!selectedField && offset >= selectedField.offset && offset < selectedField.offset + selectedField.length} aria-label={`Byte offset ${offset}, ${projected[offset] === null ? 'redacted' : 'projected'}`} aria-pressed={selectedByte === offset} onclick={() => chooseByte(offset)} onkeydown={(e) => moveByte(e, offset)}>{projected[offset] === null ? '••' : projected[offset].toString(16).padStart(2, '0')}</button>
                   {/each}
-                  <span class="mono muted" aria-label="ASCII values redacted">{'•'.repeat(Math.min(16, current.captured_bytes - row))}</span>
+                  <span class="mono muted" aria-label="ASCII projections and redactions">{projected.slice(row, row + 16).map(projectedAscii).join('')}</span>
                 </div>
               {/each}
             </div>
             {#if current.captured_bytes > 128}<p class="small muted">{current.captured_bytes - 128} additional captured bytes omitted from this bounded view.</p>{/if}
             {#if current.truncated}<p class="small warn">This packet is truncated; missing bytes are unavailable.</p>{/if}
           </details>
-          <p class="muted small mt-8">Reassembly progression and decision traces are unavailable in this metadata-only timeline. Encrypted and unsupported regions are masked like all payload data.</p>
+          <p class="muted small mt-8">Full rule-by-rule Decision Trace is unavailable in this metadata-only timeline. Encrypted and unsupported regions are masked like all payload data.</p>
         {/if}
       </div>
     </div>

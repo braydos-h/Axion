@@ -45,6 +45,10 @@ pub struct PacketObservation {
     pub findings: Vec<PacketFinding>,
     pub decision: String,
     pub matched_rule: Option<String>,
+    /// The finding actually matched by policy; never a flow-level score.
+    pub matched_protocol: Option<String>,
+    pub matched_confidence: Option<f32>,
+    pub decision_reason_codes: Vec<String>,
 }
 
 /// Offline-only, post-packet reassembly counters and a conservative observation.
@@ -241,12 +245,13 @@ fn packet_observation(
 ) -> PacketObservation {
     let mut observation = PacketObservation {
         ordinal,
-        relative_ms: first.zip(record.timestamp).map(|(start, timestamp)| {
+        // A backward timestamp cannot be represented by this unsigned API
+        // field. Report it as unavailable rather than inventing zero latency.
+        relative_ms: first.zip(record.timestamp).and_then(|(start, timestamp)| {
             timestamp
                 .duration_since(start)
-                .unwrap_or_default()
-                .as_millis()
-                .min(u64::MAX as u128) as u64
+                .ok()
+                .map(|elapsed| elapsed.as_millis().min(u64::MAX as u128) as u64)
         }),
         captured_bytes: record.data.len(),
         original_bytes: record.original_len,
@@ -266,6 +271,9 @@ fn packet_observation(
         findings: Vec::new(),
         decision: result.action.to_string(),
         matched_rule: result.matched_rule.clone(),
+        matched_protocol: None,
+        matched_confidence: None,
+        decision_reason_codes: Vec::new(),
     };
     let mut packet_source = None;
     let mut tcp_segment = None;
@@ -333,6 +341,9 @@ fn packet_observation(
             });
             previous_streams.insert(id, streams);
         }
+        observation.matched_protocol = flow.matched_protocol.clone();
+        observation.matched_confidence = flow.matched_confidence;
+        observation.decision_reason_codes = flow.reason_codes.iter().take(16).cloned().collect();
         observation.protocols = flow.detected_protocols.into_iter().take(16).collect();
         observation.confidence = (!observation.protocols.is_empty()).then_some(flow.confidence);
         observation.findings = flow

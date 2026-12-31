@@ -42,6 +42,8 @@ class CorrelationTests(unittest.TestCase):
             row, = capture.correlate(record, fake, {'flows': [flow]}, 'run')
             self.assertEqual(row['expected_protocol'], 'tls')  # independent server, not Axion
             self.assertEqual(row['observed_protocols'], ['http1'])
+            self.assertIsNone(row['classification_confidence'])
+            self.assertIsNone(row['finding_evidence_strength'])
             self.assertEqual(row['actual_enforcement_status'], 'not_measured')
             self.assertIsNone(row['actual_policy_decision'])
             self.assertEqual(row['policy_decision_source'], 'offline_simulated')
@@ -56,6 +58,26 @@ class CorrelationTests(unittest.TestCase):
             incomplete, = capture.correlate(record, fake, {'flows': [flow]}, 'run')
             self.assertEqual(incomplete['capture_completeness'], 'partial')
             self.assertIsNotNone(incomplete['exclusion_reason'])
+            missing, = capture.correlate(record, None, {'flows': []}, 'run')
+            self.assertEqual(missing['capture_completeness'], 'unavailable')
+            self.assertIsNone(missing['observed_protocols'])
+
+    @unittest.skipUnless(__import__('os').name == 'posix', 'POSIX test executable required')
+    def test_replay_output_is_bounded_and_truncation_fails_closed(self):
+        import os
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            executable = pathlib.Path(tmp) / 'fake-axion'
+            pcap = pathlib.Path(tmp) / 'capture.pcap'
+            pcap.write_bytes(b'test')
+            executable.write_text('#!/usr/bin/env python3\nprint("x" * 2048)\n')
+            executable.chmod(0o700)
+            with patch.object(capture, 'MAX_REPORT_BYTES', 1024):
+                with self.assertRaisesRegex(ValueError, 'exceeds'):
+                    capture.analyze(pcap, executable, 5)
+            executable.write_text('#!/usr/bin/env python3\nprint(\'{"metrics":{"reassembly_truncations":1}}\')\n')
+            with self.assertRaisesRegex(ValueError, 'truncated'):
+                capture.analyze(pcap, executable, 5)
 
     def test_unsupported_ethernet_frames_do_not_create_tuples(self):
         self.assertIsNone(capture.tcp_tuple(b''))

@@ -317,3 +317,55 @@ fn packet_timeline_reassembly_uses_only_sequence_evidence_so_far() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn packet_decision_explanation_reflects_only_findings_seen_so_far() {
+    let dir = std::env::temp_dir().join(format!("axion-packet-decision-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("decisions.pcap");
+    let src = [192, 0, 2, 1];
+    let dst = [198, 51, 100, 2];
+    let mut request = vec![5, 1, 0, 5, 1, 0, 3, 11];
+    request.extend_from_slice(b"example.com");
+    request.extend_from_slice(&443u16.to_be_bytes());
+    write_pcap(
+        &path,
+        &[
+            (1000, 0, tcp_frame(src, dst, 5555, 1080, 100, 0x02, b"")),
+            (
+                1000,
+                1000,
+                tcp_frame(src, dst, 5555, 1080, 101, 0x18, &request),
+            ),
+        ],
+    );
+    let report = axion::inspect::inspect_path(&path, Config::default(), 100).unwrap();
+    let before = &report.packet_timeline[0];
+    let after = &report.packet_timeline[1];
+    assert!(before.matched_protocol.is_none());
+    assert!(!before
+        .decision_reason_codes
+        .iter()
+        .any(|code| code == "builtin_auto_block"));
+    assert_eq!(after.matched_protocol.as_deref(), Some("socks5"));
+    assert!(after.matched_confidence.is_some());
+    assert!(after
+        .decision_reason_codes
+        .iter()
+        .any(|code| code == "builtin_auto_block"));
+    assert_eq!(after.decision, "drop");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn packet_timestamp_before_capture_origin_is_unavailable_not_zero() {
+    let dir = std::env::temp_dir().join(format!("axion-packet-clock-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("backwards.pcap");
+    let frame = tcp_frame([192, 0, 2, 1], [198, 51, 100, 2], 5555, 80, 100, 0x02, b"");
+    write_pcap(&path, &[(1000, 0, frame.clone()), (999, 0, frame)]);
+    let report = axion::inspect::inspect_path(&path, Config::default(), 100).unwrap();
+    assert_eq!(report.packet_timeline[0].relative_ms, Some(0));
+    assert_eq!(report.packet_timeline[1].relative_ms, None);
+    std::fs::remove_dir_all(dir).unwrap();
+}

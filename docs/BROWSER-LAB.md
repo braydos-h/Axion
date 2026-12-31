@@ -36,10 +36,8 @@ source commit. Scoring tests expected outer TLS versus observed outer TLS;
 HTTP/2 negotiated inside TLS is not credited as a visible application finding.
 Repeated captures of one connection are not new independent samples.
 
-The local origins support HTTP/1.1, HTTP/2 with independently verified `h2` ALPN and stream IDs, TLS 1.2 and TLS 1.3. HTTP/3,
-media, cache and normal background activity are excluded with a
-specific reason. In particular request routing isolates browser requests to
-loopback and disables Playwright's HTTP cache. Other workloads include normal
+The local origins support HTTP/1.1, HTTP/2 with independently verified `h2` ALPN and stream IDs, TLS 1.2 and TLS 1.3, local generated audio/video playback and a browser cache scenario in the verified isolated namespace. HTTP/3 and normal background activity are excluded with a
+specific reason. Playwright routing restricts normal scenarios to loopback. For the cache scenario, routing is disabled because it disables browser caching; the dedicated launcher verifies a different network-namespace descriptor and a loopback-only interface list before using OS isolation. It also compares `/proc/1/ns/net` when accessible. Without this evidence, caching is unsupported. Other workloads include normal
 navigation, WebSocket echo, SSE, a large browser download, upload, tabs, persistent requests,
 generated images, JSON, compression and redirects. Chromium background
 networking is disabled; no assertion is made about normal background behavior.
@@ -55,9 +53,9 @@ source .venv-browser/bin/activate
 pip install -r lab/requirements-browser.txt
 python -m playwright install chromium firefox webkit
 # Optional capture in a new unprivileged namespace: only its loopback is changed.
-unshare --user --map-root-user --net -- sh -c 'ip link set lo up && python lab/browser_lab.py --cohort development --size smoke --browsers chromium --concurrency 1 --capture'
-python lab/browser_lab.py --cohort held_out --size standard --seed 2027
-python lab/browser_lab.py --cohort held_out --size extended --seed 2028 --concurrency 2
+python lab/browser_isolated.py --cohort development --size smoke --browsers chromium --concurrency 1 --capture
+python lab/browser_isolated.py --cohort held_out --size standard --seed 2027 --capture
+python lab/browser_isolated.py --cohort held_out --size extended --seed 2028 --concurrency 2 --capture
 ```
 
 The size profiles schedule 20, 100, 1,000 and 10,000 sessions, including
@@ -116,3 +114,40 @@ capture was partial and excluded from protocol scoring. This is a small
 controlled development smoke run, not a held-out accuracy estimate. No real
 policy or enforcement result was measured. The binary was replayed with the
 explicit offline-only loopback-bypass override described above.
+
+The namespace launcher holds an open descriptor to its parent network
+namespace and passes it to the child. The child verifies that descriptor differs
+from its own network namespace, that its only network interface is `lo`, and,
+when accessible, that `/proc/1/ns/net` is different too. It fails closed on
+uncertainty. It brings up only the newly created namespace's loopback. The
+launcher does not modify host routing or firewall rules. The operator should use
+the launcher rather than supplying a namespace descriptor directly. In WSL,
+access to `/proc/1/ns/net` may be denied; the inherited descriptor supplies the
+independent parent comparison in that case.
+
+`classification_time_ms` is a difference between Axion replay timestamps built
+from userspace `time.time_ns()` sampled after AF_PACKET receive. It includes
+capture scheduling and queueing and is neither parser execution time nor a
+precise network latency benchmark. No capture bytes are retained. A missing
+outer-protocol finding does not borrow confidence from an unrelated finding.
+
+## Held-out run grouped by run ID
+
+`lab/reports/browser-correlation-small-verified-wsl-20261230/` records a separate
+100-session Chromium 134.0.6998.35 run using seed 2028 and Axion 2.4.3. Of 100
+scheduled sessions, 90 completed; five HTTP/3 and five normal-background cases
+were unsupported. HTTP/2, local audio/video playback and isolated browser-cache
+scenarios each completed five sessions. Server-side ALPN and HTTP/2 stream IDs,
+browser playback plus origin bytes, and browser resource timing plus one origin
+request independently support those workload outcomes.
+
+There were 108 server-confirmed connections, 103 with unique Axion matches;
+15 satisfied the strict flow eligibility rules and all 15 contained their
+independently expected outer protocol. The other 93 were excluded: 88 partial
+TCP captures and five unavailable replay analyses. This selective sample does
+not establish overall accuracy or a false-positive rate. The same controlled
+workloads and browser version are used across runs; grouping by run ID does not
+establish generalization to other workloads or browsers. There were no actual
+policy or enforcement measurements. See `PROVENANCE.md` within the report for
+the corrected unknown worktree status, measured-binary digest and limits of the
+single resource observation.

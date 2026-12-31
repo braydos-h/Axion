@@ -634,4 +634,4 @@ route coverage.
 
 ## In-progress research views
 
-Detection Accuracy imports supported reports locally and keeps policy metrics separate from unavailable flow-level measures. Visibility describes at most 1,000 retained flow snapshots and uses the live registry; PCAP Lab provides bounded metadata-only packet playback. These features are incomplete; see [Detection Accuracy](DETECTION-ACCURACY.md), [Visibility](VISIBILITY.md), and [Packet Explorer](PACKET-EXPLORER.md).
+Detection Accuracy imports supported reports locally and evaluates eligible independently labelled outer-protocol observations separately from simulated policy and unavailable actual enforcement. Visibility describes at most 1,000 retained flow snapshots and uses the live registry; PCAP Lab provides bounded metadata-only packet playback. These features are incomplete; see [Detection Accuracy](DETECTION-ACCURACY.md), [Visibility](VISIBILITY.md), and [Packet Explorer](PACKET-EXPLORER.md).

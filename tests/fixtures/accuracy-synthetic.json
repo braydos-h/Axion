@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "axion-browser-evaluation",
+  "run_id": "synthetic-ui-test",
+  "cohort": "development",
+  "dataset_origin": "synthetic-ui-test",
+  "total_sessions": 1,
+  "completed_sessions": 1,
+  "excluded_sessions": 0,
+  "offline_loopback_override": true,
+  "sessions": [
+    {
+      "run_id": "synthetic-ui-test",
+      "session_id": "synthetic-1",
+      "sequence": 0,
+      "scenario_id": "http1",
+      "browser": "chromium",
+      "browser_version": "test",
+      "axion_version": "test",
+      "status": "completed",
+      "server_confirmed_outcome": true,
+      "requests": [
+        {
+          "session_id": "synthetic-1",
+          "connection_id": "127.0.0.1:10001",
+          "server_port": 35047,
+          "http_version": "HTTP/1.1",
+          "tls_version": null,
+          "status": 200
+        }
+      ],
+      "flows": [
+        {
+          "flow_id": "1",
+          "source_capture_id": "synthetic-capture",
+          "duplicate_group": "synthetic-ui-test:127.0.0.1:10001:35047",
+          "correlation_status": "matched",
+          "expected_protocol": "http1",
+          "observed_protocols": [
+            "http1"
+          ],
+          "capture_completeness": "complete",
+          "expected_policy_outcome": "allow",
+          "simulated_policy_decision": "allow",
+          "policy_decision_source": "offline_simulated",
+          "finding_evidence_strength": "deterministic_parser",
+          "classification_confidence": 0.97,
+          "classification_time_ms": 1,
+          "exclusion_reason": null
+        }
+      ]
+    }
+  ]
+}

@@ -36,9 +36,20 @@ for (const removedRoute of [
   "Alerts.svelte",
   "History.svelte",
   "Updates.svelte",
+  "DetectionAccuracy.svelte",
 ]) {
   if (fs.existsSync(path.join(web, "src/routes", removedRoute))) {
     errors.push(`removed console page still exists: web/src/routes/${removedRoute}`);
+  }
+}
+for (const removedUtility of [
+  "accuracy.ts",
+  "accuracy.test.ts",
+  "quality.ts",
+  "quality.test.ts",
+]) {
+  if (fs.existsSync(path.join(web, "src/lib", removedUtility))) {
+    errors.push(`removed console utility still exists: web/src/lib/${removedUtility}`);
   }
 }
 
@@ -83,7 +94,6 @@ for (const marker of [
   "/api/v1/system/doctor",
   "/api/v1/setup/apply",
   "PCAP Lab",
-  "Detection Accuracy",
   "Policies",
   "Visibility",
 ]) {
@@ -132,6 +142,8 @@ for (const removed of [
   "/api/v1/endpoint-policies",
   "/api/v1/devices",
   "/api/v1/gateway",
+  "Detection Accuracy",
+  "axion-accuracy-aggregate",
 ]) {
   if (source.includes(removed)) errors.push(`console source still contains removed feature: ${removed}`);
   if (bundle.includes(removed)) errors.push(`console bundle still contains removed feature: ${removed}`);

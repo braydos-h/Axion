@@ -244,9 +244,8 @@ Do not treat heuristic labels as cryptographic identification:
 - Backups and audit state persist in the owner-only state directory (`0700`).
   The sample systemd unit creates `/var/lib/axion` via `StateDirectory=axion`
   (mode 0700); installer snapshots are root-only under
-  `/var/lib/axion-install-backups`. Detection-quality/accuracy imports and
-  false-positive feedback stay in browser memory/local storage; they are never
-  uploaded or used as ground truth.
+  `/var/lib/axion-install-backups`. Local false-positive feedback stays in
+  browser memory/local storage; it is never uploaded or used as ground truth.
 
 ## Reporting vulnerabilities
 

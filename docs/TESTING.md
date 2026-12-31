@@ -87,7 +87,7 @@ installed. The CI privileged job runs after the checks job in
 | Quality | `tests/detection_quality.rs` | labelled fixtures checked by exact protocol/stage/built-in-monitor disposition (must monitor / must not monitor, no blocking labels), no-secret/redaction, TLS pairing, CONNECT auth challenge, tuple reuse, multi-datagram DNS, opaque TCP/segmented/UDP protocol-neutral controls (port-independent, no VMess/Shadowsocks attribution, never built-in monitored), segmented plaintext VLESS reassembly, finalized-flow replay determinism |
 | Installer | `scripts/test-installer.sh` | staged `install.sh` Quick Monitor/api-only profiles, detection-only config/unit, token permissions, config preservation/force-config, status/repair/uninstall/purge |
 | Console static/bundle | `tests/web-ui.cjs` | committed asset presence, no legacy dashboard files/removed pages, console source/API route markers, no removed feature strings, CSP/no inline scripts/external assets |
-| Console unit/typecheck | `web/src/lib/*.test.ts`, `npm run check` | format/finding/readiness/setup/quality/feedback/VPS/config-change-risk helpers, accuracy/visibility/packet projections, rule reorder/expiry serialization, setup token/capability helpers, Svelte/TS diagnostics |
+| Console unit/typecheck | `web/src/lib/*.test.ts`, `npm run check` | format/finding/readiness/setup/feedback/VPS/config-change-risk helpers, visibility/packet projections, rule reorder/expiry serialization, setup token/capability helpers, Svelte/TS diagnostics |
 | Privileged | `tests/live_capture.rs` | real AF_PACKET/libpcap passive capture on loopback; strict `AXION_REQUIRE_PRIVILEGED_TESTS=1` fails rather than skips |
 
 There is no enforcement test suite, demo playback suite, WireGuard or
@@ -132,7 +132,7 @@ reference process failure fails the run.
 
 Keep full reports private because they can include flow identifiers and
 protocol values. Use `compatibility.json` or `--format sanitized` for aggregate
-reporting and console import. CI uploads sanitized artifacts. The runner reports
+reporting. CI uploads sanitized artifacts. The runner reports
 regressions and has no automatic baseline writer. See
 [COMPATIBILITY.md](COMPATIBILITY.md) for recorded reference versions and field
 outcomes.

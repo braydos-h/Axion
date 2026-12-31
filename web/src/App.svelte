@@ -30,7 +30,6 @@
   import Overview from './routes/Overview.svelte';
   import Flows from './routes/Flows.svelte';
   import Detections from './routes/Detections.svelte';
-  import DetectionAccuracy from './routes/DetectionAccuracy.svelte';
   import Visibility from './routes/Visibility.svelte';
   import Policies from './routes/Policies.svelte';
   import Capture from './routes/Capture.svelte';
@@ -43,7 +42,6 @@
     overview: Overview,
     flows: Flows,
     detections: Detections,
-    accuracy: DetectionAccuracy,
     visibility: Visibility,
     policies: Policies,
     capture: Capture,

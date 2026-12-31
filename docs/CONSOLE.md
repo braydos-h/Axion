@@ -200,21 +200,6 @@ entries, and **Export JSON** the local feedback list (including
 `local_only: true`). Confirming only changes the local note; it never changes
 server policy, model or ground truth.
 
-### Detection Accuracy
-
-The **Detection Accuracy** page imports supported local evaluation reports
-(browser-lab `browser-summary.json` or a historic laboratory summary). Import
-and analysis happen locally in operator browser memory. Files over 64 MiB,
-malformed reports, duplicate session IDs, inconsistent totals and invalid
-confidence values are rejected. The page separates eligible independently
-verified outer-protocol observations from excluded/partial observations and
-reports binary policy-decision previews separately; actual live enforcement is
-not measured. JSON and CSV exports contain aggregate counters only. Up to ten
-reports can be compared only when run IDs, versions, dataset origin/cohort and
-eligible composition constraints match. See
-[DETECTION-ACCURACY.md](DETECTION-ACCURACY.md) for metrics, Wilson intervals
-and limitations.
-
 ### Visibility
 
 The **Visibility** page reads `/api/v1/flows` and `/api/v1/catalog`, computing a
@@ -398,16 +383,15 @@ CI typechecks, runs unit tests and rebuilds the bundle to verify that
 - No external CDNs or hosted assets.
 - The console never prints/persists management tokens, proxy credentials, SOCKS
   user IDs, VLESS identifiers, Trojan secrets, cookies, auth headers, full URL
-  queries or raw payloads; imports stay local.
+  queries or raw payloads; local feedback stays in browser storage.
 - Charts are accessible SVG with labels, tooltips and a table data fallback.
 - All API requests are same-origin, credentials included, `no-store`, and go
   through one typed client that attaches the CSRF header when needed.
 
 ## Research and transparency views
 
-Detection Accuracy imports supported reports locally and evaluates eligible
-independently labelled outer-protocol observations separately from simulated
-policy previews. Visibility describes at most 1,000 retained flow snapshots and
-uses the live registry; PCAP Lab provides bounded metadata-only packet playback.
-See [DETECTION-ACCURACY.md](DETECTION-ACCURACY.md),
-[VISIBILITY.md](VISIBILITY.md) and [PACKET-EXPLORER.md](PACKET-EXPLORER.md).
+Visibility describes at most 1,000 retained flow snapshots and uses the live
+registry; PCAP Lab provides bounded metadata-only packet playback. Offline
+accuracy evaluation methodology and limitations remain documented separately.
+See [VISIBILITY.md](VISIBILITY.md), [PACKET-EXPLORER.md](PACKET-EXPLORER.md)
+and [DETECTION-ACCURACY.md](DETECTION-ACCURACY.md).

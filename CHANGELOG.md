@@ -29,8 +29,8 @@ installer reports 2.5.0. No published release is claimed.
   `/etc/axion/axion.token`, systemd unit with only `CAP_NET_RAW`, installer
   snapshots under `/var/lib/axion-install-backups/`, and `--status`,
   `--repair`, `--uninstall [--purge]`.
-- Detection Accuracy, Visibility and Packet Explorer remain as local/bounded
-  transparency views over retained flows, catalog and offline PCAP reports.
+- Visibility and Packet Explorer remain as local/bounded transparency views over
+  retained flows, catalog and offline PCAP reports.
 
 ### Changed
 
@@ -41,9 +41,8 @@ installer reports 2.5.0. No published release is claimed.
   sections are rejected.
 - CLI reduced to `start`, `status`, `rules list|reload|validate`,
   `inspect --pcap ...`, `config example|check`, `doctor` and `readiness`.
-- Console reduced to Overview, Flows, Detections, Detection Accuracy,
-  Visibility, Policies (label-only), Capture (monitor-only), PCAP Lab,
-  Reference, System and Setup.
+- Console reduced to Overview, Flows, Detections, Visibility, Policies
+  (label-only), Capture (monitor-only), PCAP Lab, Reference, System and Setup.
 - README and documentation rewritten for the detection-only scope; obsolete
   feature/release/planning docs and demo screenshot removed.
 - Scripts reduced to fixture generation, smoke test, installer test and the
@@ -68,6 +67,10 @@ installer reports 2.5.0. No published release is claimed.
   policies; removed config env vars and `.env.example` entries.
 - `examples/inline_bench.rs`, inline benchmark harness/script and related
   documentation; Criterion packet/reassembly benchmarks remain.
+- Detection Accuracy console page: removed its Svelte route, navigation and
+  command-palette entry, frontend-only report importer/aggregator utilities and
+  their tests, and outdated screenshots. Offline accuracy evaluation
+  methodology, detection-quality tests, benchmarks and research records remain.
 
 ## Historical summary
 

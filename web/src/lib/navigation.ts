@@ -1,7 +1,6 @@
 import {
   BookOpen,
   Cable,
-  ChartNoAxesCombined,
   Eye,
   FlaskConical,
   LayoutDashboard,
@@ -30,7 +29,6 @@ export const navGroups: NavGroup[] = [
       { id: 'overview', label: 'Overview', description: 'Sensor health, traffic and recent activity', icon: LayoutDashboard },
       { id: 'flows', label: 'Flows', description: 'Search traffic and inspect why a label was applied', icon: Network },
       { id: 'detections', label: 'Detections', description: 'Triage detection events and evidence', icon: Siren },
-      { id: 'accuracy', label: 'Detection Accuracy', description: 'Review independent laboratory evaluations', icon: ChartNoAxesCombined },
       { id: 'visibility', label: 'Visibility', description: 'Explore observed encryption and evidence', icon: Eye },
     ],
   },
@@ -65,7 +63,6 @@ export const pageMeta: Record<string, { title: string; description: string }> = 
   overview: { title: 'Overview', description: 'Live sensor state, traffic shape and recent evidence.' },
   flows: { title: 'Flows', description: 'Search observed flows and trace why a label was applied.' },
   detections: { title: 'Detections', description: 'Triage events with the evidence, confidence and rule that produced them.' },
-  accuracy: { title: 'Detection Accuracy', description: 'Independent laboratory evaluation and uncertainty.' },
   visibility: { title: 'Visibility', description: 'Observed encryption layers and evidence.' },
   policies: { title: 'Policies', description: 'Build label-only rules, simulate against observed traffic and apply atomically.' },
   capture: { title: 'Capture', description: 'Control passive capture and inspect the observation path.' },

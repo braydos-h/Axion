@@ -97,7 +97,7 @@ print(match.group(1))
 SMOKEPY
 )"
 curl -fsS "http://127.0.0.1:$PORT/$BUNDLE" > "$TMP/console.js"
-if grep -Eq 'Demo Lab|WireGuard|Pi-hole|Traffic History' "$TMP/console.js"; then
+if grep -Eq 'Demo Lab|Detection Accuracy|WireGuard|Pi-hole|Traffic History' "$TMP/console.js"; then
   echo "[smoke] embedded console still contains removed features" >&2
   exit 1
 fi

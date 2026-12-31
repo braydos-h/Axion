@@ -75,10 +75,9 @@ protocol coverage remain outstanding.
 To inspect the delivered offline subset, run `cargo build --release --locked`,
 start the console, choose PCAP Lab, analyze a synthetic capture and open Packet
 Explorer. It shows the first bounded capture-order metadata snapshots with
-label-only policy outcomes. Import a supported evaluation summary (for example
-the retained sanitized aggregate) in Detection Accuracy to review eligible
-observations and exclusions, and open Visibility to inspect retained flow
-evidence. Details and omissions are documented in
-[Packet Explorer](../PACKET-EXPLORER.md),
-[Detection Accuracy](../DETECTION-ACCURACY.md) and
+label-only policy outcomes. Open Visibility to inspect retained flow evidence.
+Offline evaluation methodology and the retained sanitized aggregate are
+documented in [Offline accuracy evaluation](../DETECTION-ACCURACY.md) and
+[research methodology](../RESEARCH-METHODOLOGY.md); details and omissions are
+documented in [Packet Explorer](../PACKET-EXPLORER.md) and
 [Visibility](../VISIBILITY.md).

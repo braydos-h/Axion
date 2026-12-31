@@ -51,9 +51,9 @@ for file in scripts/*.sh; do bash -n "$file"; shellcheck "$file"; done
 bash scripts/test-installer.sh
 ```
 
-Installer development: `install.sh` is standalone (no embedded release
-archives or keys, no network downloads). Test local changes without touching
-the host:
+Installer development: `install.sh` installs Axion from local artifacts or a
+Cargo build. The optional OpenTunnel setup can download its CLI separately.
+Test the default passive installation without touching the host:
 
 ```bash
 bash ./install.sh --offline --binary target/release/axion \

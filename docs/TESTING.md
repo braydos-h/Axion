@@ -34,7 +34,9 @@ bundle contains no removed pages/features, checks `/api/status` and
 `/api/v1/overview` report `mode: "detect"` with no enforcement fields, confirms
 tokenless mutations return `403`, exercises CLI `status`/`rules list`, checks a
 SOCKS5 detection fixture reports `monitor` without a `blocked` field, and shuts
-down cleanly.
+down cleanly. When running it from an extracted release archive, first run
+`python3 scripts/make-fixtures.py` from the archive root to generate the
+synthetic captures.
 
 `scripts/test-installer.sh` stages installs with `--destdir` and never modifies
 the host: syntax/`--version`/`--help`, `--dry-run` writes nothing, staged
@@ -42,9 +44,10 @@ Quick Monitor install writes binary/config/token/man, config has no removed
 sections/keys, token matches config with `0600`, unit grants only
 `CAP_NET_RAW` (no `CAP_NET_ADMIN`), reinstall preserves existing config,
 `--force-config` replaces, `--status` reports detection-only, `--repair`,
-`--uninstall` keeps config, `--uninstall --purge` removes config/state, the
-removed `api-only`/`bootstrap` setup profile is absent from `--help` and rejected,
-and generated configs contain no `setup_wizard` field.
+`--uninstall` keeps config, and `--uninstall --purge` removes config/state.
+OpenTunnel checks cover CLI options, argument validation, dry-run planning,
+status and staged cleanup. Provisioning a live HTTPS route requires systemd
+and access to the OpenTunnel service.
 
 ## Privileged tests
 

@@ -3,12 +3,11 @@
 ## Threat model
 
 Axion consumes hostile packet data and exposes an optional local management API
-and operator console. It is passive and detection-only: it does not execute
-captured payloads, resolve names, alter traffic, configure firewalls or make
-outbound network calls. The main risks are parser memory safety/DoS,
-unauthorized policy/config changes, credential disclosure through config/log/
-diagnostic responses, installer asset tampering, and browser-based localhost
-attacks (DNS rebinding/CSRF).
+and operator console. Packet capture and inspection are passive. The optional
+readiness visibility check sends a bounded UDP probe. The main risks are
+parser memory safety and denial of service, unauthorized config changes,
+credential disclosure through diagnostics, installer asset tampering and
+browser-based attacks against localhost (DNS rebinding and CSRF).
 
 Passive capture sees traffic present on the configured interface, including
 internet-origin traffic that reaches it. A loopback management bind only limits
@@ -18,12 +17,14 @@ mirrors it.
 
 ## Installer and local artifacts
 
-- `install.sh` is standalone with no embedded release archive, release key or
-  network download path. It installs a local `--binary`, local `--archive`, or a
-  binary built locally from source with Cargo. There is no signed-manifest
-  publication workflow in this tree and no `--update`/`--rollback` command.
-  Verify the provenance/integrity of any archive or binary you pass via your
-  own trusted channel.
+- `install.sh` installs Axion from a local `--binary`, a local `--archive`,
+  or a Cargo build of the checkout. Verify the release installer and archive
+  against the published `SHA256SUMS` before running the installer.
+- Optional OpenTunnel setup verifies downloaded CLI archives against
+  OpenTunnel's published checksums, runs the tunnel as the unprivileged
+  `axion` user and enables secure session cookies. Provisioning opens an
+  external HTTPS route to the loopback console. Keep the management token
+  and route URL private. See [deployment](DEPLOYMENT.md#optional-opentunnel-remote-console).
 - Quick Monitor writes the generated management token only to
   `/etc/axion/axion.toml` (`0640 root:axion`) and a root-only operator copy
   `/etc/axion/axion.token` (`0600 root:root`). It never prints, logs, puts
@@ -38,12 +39,12 @@ mirrors it.
   directory.
 - `--uninstall --purge` removes config, runtime state and user/group only with
   explicit confirmation/`--yes`, and first writes a root-only `0600` backup
-  archive under `/root/` containing `/etc/axion` and `/var/lib/axion`; purge
+  archive under `/root/` containing `/etc/axion`, `/var/lib/axion` and any
+  OpenTunnel identity in `/var/lib/axion-opentunnel`. Purge
   refuses to proceed if that backup cannot be created. Uninstall without purge
   keeps config/state.
 - The packaged unit runs `axion --config /etc/axion/axion.toml start` as the
-  dedicated `axion` user and grants only `CAP_NET_RAW`. It never grants
-  `CAP_NET_ADMIN` and never installs nftables/NFQUEUE rules or packages.
+  dedicated `axion` user and grants only `CAP_NET_RAW` for passive capture.
 
 ## Parser and memory safety
 
@@ -249,10 +250,10 @@ possible, the exact commit, configuration (redacted), kernel and privileges.
 - Console config editing requires `/etc/axion` writable by the service user;
   the packaged unit includes `ReadWritePaths=/etc/axion` by default. Remove it
   (and keep `/etc/axion` root-owned `0750`) for read-only deployments where
-  configuration is managed externally; browser setup/console saves then fail.
+  configuration is managed externally; console saves then fail.
 - Passive capture is only as complete as the selected interface/mirror and the
   bounded queues; capture drops and truncation counters are visible, and
   readiness reports degraded visibility.
-- Installer builds/installs local artifacts only; there is no signed release
-  manifest verification workflow in this detection-only tree. Verify local
-  binaries/archives through your own trusted channel.
+- Published SHA256 checksums verify downloaded asset integrity. Distribution
+  authenticity relies on obtaining the assets and checksums from the project's
+  official release page.

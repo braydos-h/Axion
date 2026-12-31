@@ -12,12 +12,12 @@
 
 ## Quick install
 
-Install Axion v2.5.1 on Linux (x86-64 or ARM64) using the published installer,
+Install Axion v2.5.2 on Linux (x86-64 or ARM64) using the published installer,
 binary archive and SHA256 checksums. Run the following in Bash.
 
 ```bash
 (
-  set -e
+  set -euo pipefail
   case "$(uname -m)" in
     x86_64) arch=x86_64 ;;
     aarch64|arm64) arch=aarch64 ;;
@@ -26,7 +26,7 @@ binary archive and SHA256 checksums. Run the following in Bash.
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
   cd "$work"
-  version=2.5.1
+  version=2.5.2
   base="https://github.com/braydos-h/Axion/releases/download/v${version}"
   archive="axion-v${version}-linux-${arch}.tar.gz"
   for asset in install.sh "$archive" SHA256SUMS; do
@@ -35,7 +35,7 @@ binary archive and SHA256 checksums. Run the following in Bash.
   for asset in install.sh "$archive"; do
     awk -v asset="$asset" '$2 == asset { print }' SHA256SUMS | sha256sum --check -
   done
-  sudo bash install.sh --offline --archive "$archive"
+  sudo bash install.sh --offline --archive "$archive" --yes
 )
 ```
 
@@ -44,6 +44,12 @@ and binds the console to `127.0.0.1:8787`. It enables and starts the service
 when systemd is available. Read the generated management token with
 `sudo cat /etc/axion/axion.token`. For a remote sensor, use the SSH forwarding
 command printed by the installer.
+
+On a systemd host, you can opt in to an authenticated OpenTunnel HTTPS route.
+Replace the final command inside the Quick install block with
+`sudo bash install.sh --archive "$archive" --opentunnel --yes`. OpenTunnel
+requires network access to provision and serve the route.
+See [OpenTunnel setup](docs/DEPLOYMENT.md#optional-opentunnel-remote-console).
 
 ## What Axion does
 
@@ -86,7 +92,7 @@ For offline installation, transfer the verified installer and matching
 archive together, then run:
 
 ```bash
-sudo bash install.sh --offline --archive ./axion-v2.5.1-linux-x86_64.tar.gz --yes
+sudo bash install.sh --offline --archive ./axion-v2.5.2-linux-x86_64.tar.gz --yes
 # Or use a local prebuilt executable.
 sudo bash install.sh --offline --binary ./axion --interface eth0 --yes
 ```

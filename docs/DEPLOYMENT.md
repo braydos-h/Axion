@@ -124,13 +124,12 @@ cargo build --release --locked
 sudo ./install.sh --binary target/release/axion --interface eth0 --yes
 
 # Local archive/binary, no network
-sudo ./install.sh --offline --archive ./axion-v2.5.1-linux-x86_64.tar.gz --interface eth0 --yes
+sudo ./install.sh --offline --archive ./axion-v2.5.2-linux-x86_64.tar.gz --interface eth0 --yes
 sudo ./install.sh --offline --binary ./axion --interface eth0 --yes
 ```
 
-The options below apply to the installer in this checkout. For a release
-installer, run `bash install.sh --help` to see its options. The published
-v2.5.1 installer predates the optional OpenTunnel setup.
+The options below apply to the [v2.5.2 release installer](https://github.com/braydos-h/Axion/releases/tag/v2.5.2).
+Run `bash install.sh --help` to see the options for your copy.
 
 ```text
 --binary FILE        Install this prebuilt axion binary.
@@ -207,24 +206,26 @@ snapshots.
 
 ### Optional OpenTunnel remote console
 
-With the installer from this checkout, pass `--opentunnel` to expose the authenticated loopback console through an
-[OpenTunnel](https://github.com/anomalyco/opentunnel) HTTPS route:
+Pass `--opentunnel` with the v2.5.2 installer to expose the authenticated
+loopback console through an [OpenTunnel](https://github.com/anomalyco/opentunnel)
+HTTPS route:
 
 ```bash
-sudo ./install.sh --binary ./axion --interface eth0 --opentunnel --yes
-# Optional readable route label; default is a random unguessable name:
-sudo ./install.sh --binary ./axion --interface eth0 --opentunnel --opentunnel-name api --yes
+sudo bash install.sh --archive ./axion-v2.5.2-linux-x86_64.tar.gz --opentunnel --yes
+# Add --opentunnel-name api for a readable label. The default is a random label.
 ```
 
 The installer verifies the downloaded OpenTunnel CLI against the project's
 published `SHA256SUMS`, installs it under `/usr/local/lib/axion/opentunnel`,
 runs it as the unprivileged `axion` user under `axion-opentunnel.service`, adds
 the assigned `*.opentunnel.xyz` hostname to `api.allowed_hosts`, sets
-`api.cookie_secure = true`, validates the config, restarts the running Axion service, and prints
-the HTTPS URL. The management token is still required; keep both the URL and
+`api.cookie_secure = true`, validates the config, restarts Axion if running,
+and prints the HTTPS URL. The management token is still required; keep both the URL and
 token private. Route names are the only secret in an OpenTunnel URL, so prefer
 the default random name unless a readable one is required. Use
-`--opentunnel-bin FILE` to skip the CLI download. Provisioning and serving the
+`--opentunnel-bin FILE` to supply a local CLI. The installer reuses a previously
+installed CLI when no local file is supplied. `--opentunnel-version` selects
+the version when a download is needed. Provisioning and serving the
 route still require network access to OpenTunnel even when `--offline` is
 used to supply the local binaries. This option requires a live systemd host
 and a config with `api.token`. Use it on the target host with systemd enabled.

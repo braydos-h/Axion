@@ -1,5 +1,5 @@
-//! Embedded deterministic sample captures used by Demo Lab, PCAP Lab and
-//! policy simulation. These are the same synthetic fixtures replayed by demos.
+//! Embedded deterministic sample captures used by PCAP Lab and policy
+//! simulation.
 
 use serde::Serialize;
 

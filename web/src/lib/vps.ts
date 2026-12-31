@@ -11,8 +11,6 @@ export interface VpsProfileInput {
   maxFragmentSets?: number | null;
   historySeconds?: number | null;
   captureDrops?: number | null;
-  queueDrops?: number | null;
-  enforcementErrors?: number | null;
   budgetExhaustions?: number | null;
   parserTruncations?: number | null;
   reassemblyTruncations?: number | null;
@@ -59,14 +57,10 @@ export function buildVpsProfile(input: VpsProfileInput): VpsProfile {
 
   const degradedReasons: string[] = [];
   const captureDrops = input.captureDrops ?? 0;
-  const queueDrops = input.queueDrops ?? 0;
-  const enforcementErrors = input.enforcementErrors ?? 0;
   const budgetExhaustions = input.budgetExhaustions ?? 0;
   const parserTruncations = input.parserTruncations ?? 0;
   const reassemblyTruncations = input.reassemblyTruncations ?? 0;
   if (captureDrops > 0) degradedReasons.push(`${captureDrops} capture drop(s)`);
-  if (queueDrops > 0) degradedReasons.push(`${queueDrops} queue drop(s)`);
-  if (enforcementErrors > 0) degradedReasons.push(`${enforcementErrors} enforcement error(s)`);
   if (budgetExhaustions > 0) degradedReasons.push(`${budgetExhaustions} budget exhaustion(s)`);
   if (parserTruncations > 0) degradedReasons.push(`${parserTruncations} parser truncation(s)`);
   if (reassemblyTruncations > 0) degradedReasons.push(`${reassemblyTruncations} reassembly truncation(s)`);
@@ -110,7 +104,7 @@ export function buildVpsProfile(input: VpsProfileInput): VpsProfile {
   }
   if (degradedVisibility) {
     notes.push(
-      'Degraded visibility: dropped or truncated samples mean classifications and policy previews can miss traffic. Reduce load, narrow capture scope, or raise bounded limits deliberately.',
+      'Degraded visibility: dropped or truncated samples mean classifications and rule simulations can miss traffic. Reduce load, narrow capture scope, or raise bounded limits deliberately.',
     );
   }
 

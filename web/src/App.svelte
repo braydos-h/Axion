@@ -22,7 +22,6 @@
   import { session, theme } from './lib/session.svelte';
   import { status } from './lib/status.svelte';
   import { formatBytes, formatDuration, formatNumber, formatTime, timeAgo } from './lib/format';
-  import { configuredEffectiveLabel } from './lib/readiness';
   import { displayModes, type DisplayMode } from './lib/display';
   import { display } from './lib/display.svelte';
   import Login from './lib/Login.svelte';
@@ -35,16 +34,10 @@
   import Visibility from './routes/Visibility.svelte';
   import Policies from './routes/Policies.svelte';
   import Capture from './routes/Capture.svelte';
-  import Integrations from './routes/Integrations.svelte';
-  import WireGuard from './routes/WireGuard.svelte';
   import PcapLab from './routes/PcapLab.svelte';
-  import Alerts from './routes/Alerts.svelte';
   import System from './routes/System.svelte';
-  import Updates from './routes/Updates.svelte';
-  import DemoLab from './routes/DemoLab.svelte';
   import Reference from './routes/Reference.svelte';
   import Setup from './routes/Setup.svelte';
-  import History from './routes/History.svelte';
 
   const routes: Record<string, any> = {
     overview: Overview,
@@ -52,16 +45,10 @@
     detections: Detections,
     accuracy: DetectionAccuracy,
     visibility: Visibility,
-    history: History,
     policies: Policies,
     capture: Capture,
-    integrations: Integrations,
-    wireguard: WireGuard,
     pcap: PcapLab,
-    alerts: Alerts,
     system: System,
-    updates: Updates,
-    demos: DemoLab,
     reference: Reference,
   };
 
@@ -69,7 +56,6 @@
   let sidebarOpen = $state(false);
   let sidebarEl: HTMLElement | undefined = $state();
   let menuButton: HTMLButtonElement | undefined = $state();
-  let nowTick = $state(Date.now());
 
   async function openSidebar() {
     sidebarOpen = true;
@@ -105,11 +91,9 @@
         router.navigate('reference');
       }
     };
-    const tick = window.setInterval(() => (nowTick = Date.now()), 5000);
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
-      window.clearInterval(tick);
       status.stop();
     };
   });
@@ -121,41 +105,10 @@
     }
   });
 
-  $effect(() => {
-    if (session.ready && session.demoOnly) {
-      const path = router.route.path;
-      if (path !== 'demos' && path !== 'reference') {
-        router.navigate('demos', undefined, true);
-      }
-    }
-  });
-
   const path = $derived(router.route.path);
   const Current = $derived(routes[path] ?? Overview);
   const meta = $derived(pageMeta[path] ?? pageMeta.overview);
   const statusData = $derived(status.data);
-  const visibleGroups = $derived(
-    navGroups
-      .map((group) => ({
-        ...group,
-        items: group.items.filter((item) => {
-          if (session.demoOnly) return item.id === 'demos' || item.id === 'reference';
-          if (!session.demoEnabled && item.id === 'demos') return false;
-          return true;
-        }),
-      }))
-      .filter((group) => group.items.length > 0),
-  );
-
-  const modeBadge = $derived.by(() => {
-    if (session.demoOnly) return { text: 'Demo', cls: 'demo' };
-    if (!statusData) return { text: 'Connecting', cls: '' };
-    if (statusData.enforcement_active) return { text: 'Enforce · active', cls: 'danger' };
-    if (statusData.mode === 'enforce' && statusData.dry_run) return { text: 'Enforce · dry run', cls: 'warn' };
-    if (statusData.mode === 'enforce') return { text: 'Enforce · not active', cls: 'warn' };
-    return { text: 'Monitor', cls: 'accent' };
-  });
-
   const liveText = $derived.by(() => {
     if (status.paused) return 'Live updates paused';
     if (status.connected) return `Live · ${timeAgo(status.lastUpdate)}`;
@@ -165,36 +118,18 @@
 
   const telemetry = $derived(statusData?.metrics ?? null);
   const trafficState = $derived.by(() => {
-    if (session.demoOnly) return { label: 'Demo', cls: 'demo' };
     if (!statusData) return { label: 'Connecting', cls: '' };
     if (statusData.capture?.last_error) return { label: 'Capture error', cls: 'danger' };
-    if (statusData.enforcement_active) return { label: 'Enforcing', cls: 'danger' };
-    if ((statusData.mode_effective ?? statusData.mode) === 'enforce') {
-      return (statusData.dry_run_effective ?? statusData.dry_run)
-        ? { label: 'Inline dry run', cls: 'info' }
-        : { label: 'Enforce ready', cls: 'warn' };
-    }
+    if (!statusData.capture?.running) return { label: 'Capture stopped', cls: 'warn' };
     if ((telemetry?.packets_total ?? 0) === 0) return { label: 'Waiting for traffic', cls: 'warn' };
     const loss =
       (telemetry?.capture_drops ?? 0) +
-      (telemetry?.queue_drops ?? 0) +
-      (telemetry?.enforcement_errors ?? 0) +
       (telemetry?.budget_exhaustions ?? 0) +
       (telemetry?.parser_truncations ?? 0) +
       (telemetry?.reassembly_truncations ?? 0);
     if (loss > 0) return { label: 'Degraded', cls: 'warn' };
     return { label: 'Monitoring', cls: 'ok' };
   });
-  const modeComparison = $derived(
-    statusData
-      ? configuredEffectiveLabel(
-          statusData.mode_configured ?? statusData.mode,
-          statusData.mode_effective ?? statusData.mode,
-          statusData.dry_run_configured ?? statusData.dry_run ?? false,
-          statusData.dry_run_effective ?? statusData.dry_run ?? false,
-        )
-      : '—',
-  );
   const trafficTitle = $derived.by(() => {
     if (status.paused) return 'Live updates paused';
     if (!statusData) return 'Waiting for sensor status';
@@ -233,18 +168,12 @@
         </span>
         <span>
           <span class="brand-name">AXION</span>
-          <span class="brand-sub" style="display: block">Network evidence console</span>
+          <span class="brand-sub" style="display: block">Detection-only network DPI</span>
         </span>
       </a>
 
-      {#if session.demoOnly}
-        <div class="notice warn small">
-          <strong>Demo-only server.</strong> Only isolated fixture replay is available here.
-        </div>
-      {/if}
-
       <nav class="stack" style="gap: 8px">
-        {#each visibleGroups as group (group.label)}
+        {#each navGroups as group (group.label)}
           <div class="nav-group">
             <div class="nav-label">{group.label}</div>
             {#each group.items as item (item.id)}
@@ -269,7 +198,7 @@
           <span>Axion {session.version ? `v${session.version}` : ''}</span>
           <a href="https://github.com/braydos-h/Axion" target="_blank" rel="noreferrer">Docs ↗</a>
         </div>
-        <span>Metadata-only live inspection. Encrypted payloads stay opaque.</span>
+        <span>Passive metadata-only inspection. Encrypted payloads stay opaque.</span>
       </div>
     </aside>
 
@@ -305,8 +234,8 @@
             <Command size={15} /> <span class="muted">Jump…</span>
             <span class="code-inline">⌘K</span>
           </button>
-          <span class="badge {modeBadge.cls}">{modeBadge.text}</span>
-          {#if session.readOnly && !session.demoOnly}
+          <span class="badge accent">Detection only</span>
+          {#if session.readOnly}
             <span class="badge warn" title="No management token is configured; mutations are disabled">
               <Lock size={11} /> Read-only
             </span>
@@ -354,14 +283,13 @@
             <span class="status-line"><MemoryStick size={13} /> RSS {formatBytes(telemetry?.memory_bytes)}</span>
             <span class="status-line"><Clock size={13} /> Uptime {formatDuration(statusData.uptime_seconds)}</span>
             <span class="status-line"><Wifi size={13} /> {statusData.capture_workers} workers · {statusData.capture_source || '—'}</span>
-            <span class="status-line">Mode {modeComparison}</span>
-            <span class="status-line">thresholds {statusData.auto_block_confidence.toFixed(2)} auto-block / {statusData.monitor_confidence.toFixed(2)} monitor</span>
+            <span class="status-line">Monitor threshold {statusData.monitor_confidence.toFixed(2)}</span>
           </div>
         </div>
       {/if}
 
       <main class="page" class:compact-display={display.mode === 'compact'} id="main-content">
-        {#if session.readOnly && !session.demoOnly}
+        {#if session.readOnly}
           <div class="notice warn" style="margin-bottom: 16px">
             <Lock size={15} />
             <div>
@@ -378,6 +306,7 @@
       </main>
     </div>
   </div>
-  <CommandPalette bind:open={paletteOpen} />
-  <ToastHost />
 {/if}
+
+<CommandPalette bind:open={paletteOpen} />
+<ToastHost />

@@ -1,7 +1,7 @@
 //! Native Linux AF_PACKET capture with recvmmsg batching.
 //!
 //! Requires CAP_NET_RAW (or root). This is a passive, tap-style backend: it
-//! observes frames and cannot enforce policy. Inline enforcement uses NFQUEUE.
+//! observes frames passively without altering traffic.
 
 use std::ffi::CString;
 use std::io;
@@ -92,7 +92,7 @@ impl AfPacketSource {
             };
             if rc < 0 {
                 return Err(io::Error::other(format!(
-                    "cannot enforce incoming-only AF_PACKET capture: {}",
+                    "incoming-only AF_PACKET capture is not supported: {}",
                     io::Error::last_os_error()
                 )));
             }

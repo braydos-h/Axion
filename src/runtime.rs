@@ -1,31 +1,25 @@
-//! Shared runtime control plane: capture/enforcement supervision, mutable
+//! Shared runtime control plane: passive capture supervision, mutable
 //! configuration, backups, audit, logs and offline analysis jobs.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use anyhow::{bail, Context, Result};
 use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::sync::broadcast;
 
-use crate::alerts::AlertManager;
 use crate::audit::AuditLog;
 use crate::capture::CapturePipeline;
-use crate::config::{Config, FirewallConfig, Mode, ValidationIssue};
+use crate::config::{Config, ValidationIssue};
 use crate::engine::Engine;
-use crate::firewall::{self, nfqueue::NfQueue, EnforcementHandle};
-use crate::history::HistoryService;
-use crate::integrations::IntegrationManager;
 use crate::logbuf::LogBuffer;
 use crate::pcap_jobs::PcapManager;
 use crate::util::{atomic_write_private, now_ms, random_hex};
-use crate::wireguard::{runtime_settings_changed, WireGuardManager};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CaptureState {
@@ -35,22 +29,6 @@ pub struct CaptureState {
     pub drops: u64,
     pub finished: bool,
     pub last_error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct EnforcementState {
-    pub available: bool,
-    pub running: bool,
-    pub queue_num: u16,
-    pub queue_count: u16,
-    pub queue_end: u16,
-    pub fail_open: bool,
-    pub parser_fail_open: bool,
-    pub mode: String,
-    pub dry_run: bool,
-    pub active: bool,
-    pub healthy: bool,
-    pub queues: Vec<firewall::QueueStatsSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -117,12 +95,7 @@ pub struct Runtime {
     pub logs: Arc<LogBuffer>,
     pub audit: Arc<AuditLog>,
     pub pcap: Arc<PcapManager>,
-    pub alerts: Arc<AlertManager>,
-    pub integrations: Arc<IntegrationManager>,
-    pub wireguard: Arc<WireGuardManager>,
-    pub history: Arc<HistoryService>,
     capture: Mutex<Option<CapturePipeline>>,
-    enforcement: Mutex<Option<EnforcementHandle>>,
     config_lock: Mutex<()>,
     stream_tx: broadcast::Sender<()>,
 }
@@ -146,25 +119,12 @@ impl Runtime {
         });
         let audit = AuditLog::new(state_dir.as_deref(), 1_024);
         let pcap = PcapManager::new(state_dir.as_deref())?;
-        let alerts = AlertManager::new(state_dir.as_deref());
-        engine.telemetry().events.set_observer(alerts.clone());
-        let integrations = IntegrationManager::new(&engine.config().integrations.pihole);
-        let wireguard = Arc::new(WireGuardManager::new(state_dir.clone()));
         let initial_config = engine.config();
-        let history = HistoryService::start(&initial_config.history, state_dir.as_deref());
-        let zone_map = interface_zone_map(&initial_config);
-        engine.set_interface_zones(zone_map);
         engine.set_traffic_source(if initial_config.capture.pcap_file.is_some() {
             "replay"
         } else {
             "live"
         });
-        let history_sink = Arc::clone(&history);
-        engine.flows().add_final_listener(Arc::new(move |record| {
-            if history_sink.enabled() {
-                history_sink.record_final(record);
-            }
-        }));
         let writable = config_path_is_writable(&config_path);
         let (stream_tx, _) = broadcast::channel(32);
         let boot_id = format!("{}-{}", now_ms(), std::process::id());
@@ -178,12 +138,7 @@ impl Runtime {
             logs,
             audit,
             pcap,
-            alerts,
-            integrations,
-            wireguard,
-            history,
             capture: Mutex::new(None),
-            enforcement: Mutex::new(None),
             config_lock: Mutex::new(()),
             stream_tx,
         }))
@@ -197,36 +152,18 @@ impl Runtime {
         let _ = self.stream_tx.send(());
     }
 
-    /// Start the backend selected by the effective configuration.
-    pub fn start_initial(&self, inline: bool) -> Result<()> {
+    /// Start the capture backend selected by the effective configuration.
+    pub fn start_initial(&self) -> Result<()> {
         let config = self.engine.config();
-        self.engine.set_dry_run(config.general.dry_run);
-        if inline {
-            self.start_enforcement_with(&config)?;
-            if config.wireguard.enabled {
-                if let Err(err) = self.start_wireguard() {
-                    self.stop_enforcement();
-                    return Err(err).with_context(|| "start WireGuard ingress");
-                }
-            }
-            self.engine.set_mode(config.general.mode)?;
-        } else {
-            if config.wireguard.enabled {
-                self.start_wireguard()
-                    .with_context(|| "start WireGuard ingress")?;
-            }
-            let capture_running = self.capture_state().running;
-            if !capture_running
-                && !self.enforcement_attached()
-                && (config.capture.backend != crate::config::CaptureBackend::None
-                    || config.capture.pcap_file.is_some())
-            {
-                self.start_capture_with(&config)?;
-            } else if !capture_running && !self.enforcement_attached() {
-                self.engine.set_capture_info("none", 0);
-                self.engine.set_backend("none");
-            }
-            self.engine.set_mode(config.general.mode)?;
+        let capture_running = self.capture_state().running;
+        if !capture_running
+            && (config.capture.backend != crate::config::CaptureBackend::None
+                || config.capture.pcap_file.is_some())
+        {
+            self.start_capture_with(&config)?;
+        } else if !capture_running {
+            self.engine.set_capture_info("none", 0);
+            self.engine.set_backend("none");
         }
         Ok(())
     }
@@ -237,24 +174,16 @@ impl Runtime {
     }
 
     fn start_capture_with(&self, config: &Config) -> Result<()> {
-        if self.enforcement.lock().is_some() {
-            bail!("stop inline enforcement before starting passive capture");
-        }
         let mut slot = self.capture.lock();
         if slot.is_some() {
             bail!("capture is already running");
         }
-        // While an Axion-managed WireGuard interface is running, capture the
-        // decrypted inner packets on that interface instead of the configured
-        // external interface. A pcap replay cannot observe live tunnel traffic.
-        let effective =
-            capture_config_for_wireguard(config, self.wireguard.active_interface().as_deref());
-        let replay = effective.capture.pcap_file.is_some();
+        let replay = config.capture.pcap_file.is_some();
         self.engine.set_replay_clock(replay);
         let pipeline_result = if replay {
-            CapturePipeline::start_replay(Arc::clone(&self.engine), &effective)
+            CapturePipeline::start_replay(Arc::clone(&self.engine), config)
         } else {
-            CapturePipeline::start(Arc::clone(&self.engine), &effective)
+            CapturePipeline::start(Arc::clone(&self.engine), config)
         };
         let pipeline = match pipeline_result {
             Ok(pipeline) => pipeline,
@@ -269,7 +198,7 @@ impl Runtime {
         self.engine
             .set_backend(backend_from_source(pipeline.source_name()));
         self.engine
-            .set_default_interface(Some(effective.capture.interface.clone()));
+            .set_default_interface(Some(config.capture.interface.clone()));
         *slot = Some(pipeline);
         drop(slot);
         self.notify();
@@ -284,9 +213,7 @@ impl Runtime {
             self.engine.set_replay_clock(false);
             self.engine.set_default_interface(None);
             self.engine.set_capture_info("none", 0);
-            if self.enforcement.lock().is_none() {
-                self.engine.set_backend("none");
-            }
+            self.engine.set_backend("none");
         }
         drop(slot);
         if existed {
@@ -299,73 +226,6 @@ impl Runtime {
         self.stop_capture();
         let config = self.engine.config();
         self.start_capture_with(&config)
-    }
-
-    /// Start the configured kernel WireGuard ingress and, in passive mode,
-    /// switch capture to the WireGuard interface so decrypted traffic reaches
-    /// the DPI pipeline. Inline NFQUEUE mode keeps its existing packet path.
-    pub fn start_wireguard(&self) -> Result<()> {
-        let config = self.engine.config();
-        let enforcement_attached = self.enforcement_attached();
-        let want_capture = config.wireguard.capture_traffic && !enforcement_attached;
-        let had_capture = self.capture_state().running;
-        self.wireguard
-            .start(&config.wireguard)
-            .with_context(|| "start WireGuard ingress (CAP_NET_ADMIN/root may be required)")?;
-        if want_capture {
-            self.stop_capture();
-            if let Err(err) = self.start_capture_with(&config) {
-                let _ = self.wireguard.stop();
-                if had_capture {
-                    let _ = self.start_capture_with(&config);
-                }
-                self.notify();
-                return Err(err).with_context(|| "start capture on WireGuard interface");
-            }
-        }
-        self.notify();
-        Ok(())
-    }
-
-    /// Stop the WireGuard ingress. If passive capture had followed the
-    /// WireGuard interface, it is stopped and restored to the configured
-    /// interface when capture is enabled there. Returns whether it was running.
-    pub fn stop_wireguard(&self) -> Result<bool> {
-        let active_interface = self.wireguard.active_interface();
-        let capture_on_wg = active_interface.as_deref().is_some_and(|interface| {
-            self.capture_state()
-                .source
-                .rsplit(':')
-                .next()
-                .is_some_and(|name| name == interface)
-        });
-        let stop_result = self.wireguard.stop();
-        let mut restore_error = None;
-        if capture_on_wg && !self.enforcement_attached() {
-            self.stop_capture();
-            let config = self.engine.config();
-            if config.capture.backend != crate::config::CaptureBackend::None
-                || config.capture.pcap_file.is_some()
-            {
-                if let Err(err) = self.start_capture_with(&config) {
-                    tracing::warn!(error = %format!("{err:#}"), "could not restore capture after WireGuard stop");
-                    restore_error = Some(err);
-                }
-            }
-        }
-        self.notify();
-        match (stop_result, restore_error) {
-            (Err(err), _) => Err(anyhow::Error::new(err)),
-            (Ok(stopped), Some(err)) => Err(err.context(format!(
-                "WireGuard was stopped (running: {stopped}) but capture could not be restored"
-            ))),
-            (Ok(stopped), None) => Ok(stopped),
-        }
-    }
-
-    pub fn restart_wireguard(&self) -> Result<()> {
-        self.stop_wireguard()?;
-        self.start_wireguard()
     }
 
     pub fn capture_state(&self) -> CaptureState {
@@ -397,205 +257,13 @@ impl Runtime {
             .is_some_and(|pipeline| pipeline.finished())
     }
 
-    pub fn start_enforcement(&self) -> Result<()> {
-        let config = self.engine.config();
-        self.start_enforcement_with(&config)
-    }
-
-    fn start_enforcement_with(&self, config: &Config) -> Result<()> {
-        self.start_enforcement_with_firewall(&config.firewall)
-    }
-
-    /// Bind all contiguous NFQUEUE sockets before activating the rule/worker
-    /// path. On any partial bind failure all already-opened queues are
-    /// unbound and previous capture is preserved. Never leaves a partially
-    /// attached multi-queue handle.
-    pub fn start_enforcement_with_firewall(&self, firewall: &FirewallConfig) -> Result<()> {
-        if self.enforcement.lock().is_some() {
-            bail!("inline enforcement queue is already attached");
-        }
-        if firewall.queue_count == 0 || firewall.queue_count > 64 {
-            bail!("firewall.queue_count must be in [1, 64]");
-        }
-        let queue_end = firewall.queue_num as u32 + firewall.queue_count as u32 - 1;
-        if queue_end > 65_535 {
-            bail!("queue range overflows 65535");
-        }
-        let slots = firewall.queue_count as u64 * firewall.queue_max_len as u64;
-        if slots > crate::config::MAX_TOTAL_QUEUE_SLOTS {
-            bail!(
-                "queue resource overcommit: {} queues x {} slots exceeds bounded budget",
-                firewall.queue_count,
-                firewall.queue_max_len
-            );
-        }
-        let mut queues: Vec<NfQueue> = Vec::with_capacity(firewall.queue_count as usize);
-        for offset in 0..firewall.queue_count {
-            let queue_num = firewall.queue_num + offset;
-            match NfQueue::open(
-                queue_num,
-                firewall.queue_max_len,
-                65_535,
-                firewall.fail_open,
-            ) {
-                Ok(queue) => queues.push(queue),
-                Err(err) => {
-                    for mut opened in queues {
-                        opened.unbind();
-                    }
-                    return Err(err).with_context(|| {
-                        format!(
-                            "could not bind NFQUEUE {queue_num} (range {}..={}; need CAP_NET_ADMIN/root and nfnetlink_queue). \
-                             Install queue rules such as: nft add rule inet filter forward tcp dport 443 queue num {}",
-                            firewall.queue_num,
-                            queue_end,
-                            firewall.queue_num
-                        )
-                    });
-                }
-            }
-        }
-        // Inline and passive capture are mutually exclusive data paths. Stop
-        // capture only after every queue bound successfully; restore it if
-        // worker startup fails.
-        let had_capture = self.capture_state().running;
-        self.stop_capture();
-        let mut slot = self.enforcement.lock();
-        if slot.is_some() {
-            for mut queue in queues {
-                queue.unbind();
-            }
-            if had_capture {
-                let config = self.engine.config();
-                let _ = self.start_capture_with(&config);
-            }
-            bail!("inline enforcement queue is already attached");
-        }
-        let handle = match firewall::spawn_multi(
-            Arc::clone(&self.engine),
-            queues,
-            Arc::new(AtomicBool::new(false)),
-            firewall.batch_size,
-            firewall.effective_parser_fail_open(),
-            firewall.queue_max_len,
-        ) {
-            Ok(handle) => handle,
-            Err(err) => {
-                drop(slot);
-                if had_capture {
-                    let config = self.engine.config();
-                    let _ = self.start_capture_with(&config);
-                }
-                return Err(err).context("spawn NFQUEUE verdict workers");
-            }
-        };
-        let queue_num = handle.queue_num();
-        let queue_count = handle.queue_count();
-        let queue_end = handle.queue_end();
-        self.engine.set_can_enforce(true);
-        self.engine.set_backend("nfqueue");
-        let source = if queue_count == 1 {
-            format!("nfqueue:queue{queue_num}")
-        } else {
-            format!("nfqueue:queues{queue_num}-{queue_end}")
-        };
-        self.engine.set_capture_info(source, queue_count as usize);
-        *slot = Some(handle);
-        drop(slot);
-        self.notify();
-        Ok(())
-    }
-
-    pub fn stop_enforcement(&self) -> bool {
-        let mut slot = self.enforcement.lock();
-        let existed = slot.is_some();
-        if let Some(handle) = slot.take() {
-            handle.stop();
-            self.engine.set_can_enforce(false);
-            self.engine.set_backend("none");
-            self.engine.set_capture_info("none", 0);
-            if self.engine.mode() == Mode::Enforce {
-                let _ = self.engine.set_mode(Mode::Monitor);
-            }
-        }
-        drop(slot);
-        if existed {
-            self.notify();
-        }
-        existed
-    }
-
-    pub fn restart_enforcement(&self) -> Result<()> {
-        let was_enforce = self.engine.mode() == Mode::Enforce;
-        self.stop_enforcement();
-        self.start_enforcement()?;
-        if was_enforce {
-            self.engine.set_mode(Mode::Enforce)?;
-        }
-        Ok(())
-    }
-
-    pub fn enforcement_running(&self) -> bool {
-        self.enforcement
-            .lock()
-            .as_ref()
-            .is_some_and(EnforcementHandle::is_running)
-    }
-
-    pub fn enforcement_attached(&self) -> bool {
-        self.enforcement.lock().is_some()
-    }
-
-    pub fn enforcement_state(&self) -> EnforcementState {
-        let config = self.engine.config();
-        let handle = self.enforcement.lock();
-        let (queue_num, queue_count, queues, healthy) = match handle.as_ref() {
-            Some(handle) => {
-                let stats = handle.stats();
-                let healthy = handle.is_running();
-                (handle.queue_num(), handle.queue_count(), stats, healthy)
-            }
-            None => (
-                config.firewall.queue_num,
-                config.firewall.queue_count,
-                Vec::new(),
-                false,
-            ),
-        };
-        EnforcementState {
-            available: self.engine.can_enforce(),
-            running: handle
-                .as_ref()
-                .map(EnforcementHandle::is_running)
-                .unwrap_or(false),
-            queue_num,
-            queue_count,
-            queue_end: queue_num.saturating_add(queue_count.saturating_sub(1)),
-            fail_open: config.firewall.fail_open,
-            parser_fail_open: config.firewall.effective_parser_fail_open(),
-            mode: self.engine.mode().to_string(),
-            dry_run: self.engine.dry_run(),
-            active: self.engine.enforcement_active(),
-            healthy,
-            queues,
-        }
-    }
-
     pub fn shutdown(&self) {
-        self.stop_enforcement();
         self.stop_capture();
-        // Clean up the Axion-owned interface/NAT directly; do not restore
-        // capture while shutting down.
-        if let Err(err) = self.wireguard.stop() {
-            tracing::warn!(error = %err, "could not stop WireGuard ingress during shutdown");
-        }
-        self.history.shutdown(Duration::from_secs(3));
-        self.integrations.shutdown();
     }
 
-    pub fn update_interface_context(&self, config: &Config) {
-        let map = interface_zone_map(config);
-        self.engine.set_interface_zones(map);
+    pub fn update_interface_context(&self, _config: &Config) {
+        self.engine
+            .set_interface_zones(std::collections::BTreeMap::new());
     }
 
     pub fn config_revision(&self) -> u64 {
@@ -608,20 +276,11 @@ impl Runtime {
         let _guard = self.config_lock.lock();
         let old_config = self.engine.config();
         let config = Config::load(&self.config_path)?;
-        if config.general.mode == Mode::Enforce && !self.engine.can_enforce() {
-            bail!("enforce mode requires an active NFQUEUE backend");
-        }
-        if let Err(message) = self.wireguard.validate_config(&config.wireguard) {
-            bail!("invalid wireguard configuration: {message}");
-        }
         let count = self
             .engine
             .rules()
             .replace_config(Arc::new(config.clone()))?;
         self.update_interface_context(&config);
-        self.integrations.reconfigure(&config.integrations.pihole);
-        self.engine.set_dry_run(config.general.dry_run);
-        self.engine.set_mode(config.general.mode)?;
         let pending = restart_required(&old_config, &config);
         if !pending.is_empty() {
             tracing::warn!(
@@ -648,7 +307,6 @@ impl Runtime {
         if config.api.token.is_some() {
             config.api.token = Some("[redacted]".to_string());
         }
-        config.integrations.pihole.password = None;
         config
     }
 
@@ -660,12 +318,6 @@ impl Runtime {
         remote: Option<String>,
     ) -> std::result::Result<ConfigApplyOutcome, ConfigApplyError> {
         let candidate = Config::validate_toml(text).map_err(ConfigApplyError::Invalid)?;
-        if candidate.general.mode == Mode::Enforce && !self.engine.can_enforce() {
-            return Err(ConfigApplyError::Invalid(vec![ValidationIssue {
-                field: "general.mode".to_string(),
-                message: "enforce mode requires an active NFQUEUE backend; start inline mode or use monitor".to_string(),
-            }]));
-        }
         // Compile rules before touching the on-disk file.
         crate::rules::Rules::from_config(&candidate).map_err(|err| {
             ConfigApplyError::Invalid(vec![ValidationIssue {
@@ -673,12 +325,6 @@ impl Runtime {
                 message: format!("{err:#}"),
             }])
         })?;
-        if let Err(message) = self.wireguard.validate_config(&candidate.wireguard) {
-            return Err(ConfigApplyError::Invalid(vec![ValidationIssue {
-                field: "wireguard".to_string(),
-                message,
-            }]));
-        }
 
         let _guard = self.config_lock.lock();
         let current_version = self.config_revision();
@@ -694,8 +340,6 @@ impl Runtime {
         let old_config = self.engine.config();
         let old_raw = fs::read_to_string(&self.config_path).ok();
         let old_existed = self.config_path.exists();
-        let old_dry_run = self.engine.dry_run();
-        let old_mode = self.engine.mode();
         let backup = self
             .backup_current_config(current_version)
             .map_err(|err| ConfigApplyError::Io(format!("{err:#}")))?;
@@ -720,24 +364,6 @@ impl Runtime {
             return Err(ConfigApplyError::Runtime(format!("{err:#}")));
         }
         self.update_interface_context(&candidate);
-        self.integrations
-            .reconfigure(&candidate.integrations.pihole);
-        self.engine.set_dry_run(candidate.general.dry_run);
-        if let Err(err) = self.engine.set_mode(candidate.general.mode) {
-            // Roll back both the in-memory snapshot and the file if mode
-            // activation fails after the write.
-            restore_file();
-            let _ = self
-                .engine
-                .rules()
-                .replace_config(Arc::new((*old_config).clone()));
-            self.update_interface_context(&old_config);
-            self.integrations
-                .reconfigure(&old_config.integrations.pihole);
-            self.engine.set_dry_run(old_dry_run);
-            let _ = self.engine.set_mode(old_mode);
-            return Err(ConfigApplyError::Runtime(format!("{err:#}")));
-        }
         let restart_required = restart_required(&old_config, &candidate);
         self.audit.record(
             actor,
@@ -784,8 +410,8 @@ impl Runtime {
         let preserved_mode = fs::metadata(&self.config_path)
             .map(|meta| meta.permissions().mode() & 0o777)
             .unwrap_or(0o600);
-        // Config files may contain api.token or a Pi-hole password. Never
-        // widen a secret-bearing config to group/world-readable permissions.
+        // Config files may contain api.token. Never widen a secret-bearing
+        // config to group/world-readable permissions.
         let mode = config_file_mode(text, preserved_mode);
         if let Ok(meta) = fs::symlink_metadata(&self.config_path) {
             if meta.file_type().is_symlink() {
@@ -896,11 +522,7 @@ impl Runtime {
 
 fn config_file_mode(text: &str, preserved_mode: u32) -> u32 {
     match toml::from_str::<Config>(text) {
-        Ok(config)
-            if config.api.token.is_none() && config.integrations.pihole.password.is_none() =>
-        {
-            preserved_mode
-        }
+        Ok(config) if config.api.token.is_none() => preserved_mode,
         _ => 0o600,
     }
 }
@@ -909,17 +531,6 @@ fn restart_required(old: &Config, new: &Config) -> Vec<String> {
     let mut out = Vec::new();
     if toml_value(old, "capture") != toml_value(new, "capture") {
         out.push("capture".to_string());
-    }
-    if toml_value(old, "firewall") != toml_value(new, "firewall") {
-        out.push("enforcement".to_string());
-    }
-    if old.history != new.history {
-        out.push("history".to_string());
-    }
-    if runtime_settings_changed(&old.wireguard, &new.wireguard)
-        || old.wireguard.enabled != new.wireguard.enabled
-    {
-        out.push("wireguard".to_string());
     }
     if toml_value(old, "api") != toml_value(new, "api") {
         out.push("api".to_string());
@@ -987,30 +598,6 @@ pub fn config_path_is_writable(path: &Path) -> bool {
         }
         Err(_) => false,
     }
-}
-
-/// Apply the WireGuard capture override for a running Axion-managed tunnel.
-/// Passive capture observes decrypted packets on the tunnel interface; a pcap
-/// file replay cannot observe live tunnel traffic so it is replaced with a
-/// live backend.
-fn capture_config_for_wireguard(config: &Config, active_interface: Option<&str>) -> Config {
-    let mut effective = config.clone();
-    if let (Some(interface), true) = (active_interface, effective.wireguard.capture_traffic) {
-        effective.capture.interface = interface.to_string();
-        effective.capture.pcap_file = None;
-        if effective.capture.backend == crate::config::CaptureBackend::None {
-            effective.capture.backend = crate::config::CaptureBackend::Auto;
-        }
-    }
-    effective
-}
-
-fn interface_zone_map(config: &Config) -> std::collections::BTreeMap<String, String> {
-    let mut map = std::collections::BTreeMap::new();
-    if config.wireguard.enabled {
-        map.insert(config.wireguard.interface.clone(), "vpn".to_string());
-    }
-    map
 }
 
 fn backend_from_source(source: &str) -> &'static str {
@@ -1087,13 +674,6 @@ mod tests {
             config_file_mode(r#"api = { "to\u006ben" = "fixture-token" }"#, 0o644),
             0o600
         );
-        assert_eq!(
-            config_file_mode(
-                r#"integrations.pihole = { "pass\u0077ord" = "fixture-password" }"#,
-                0o644
-            ),
-            0o600
-        );
         assert_eq!(config_file_mode("[api", 0o644), 0o600);
     }
 
@@ -1101,7 +681,7 @@ mod tests {
         let config = Arc::new(config.clone());
         let telemetry = Arc::new(Telemetry::new(10, 1000, 64));
         let rules = RuleStore::new(path.to_path_buf(), &config).unwrap();
-        let engine = Engine::new(Arc::clone(&config), rules, telemetry, false, "none").unwrap();
+        let engine = Engine::new(Arc::clone(&config), rules, telemetry, "none").unwrap();
         Runtime::new(
             engine,
             path.to_path_buf(),
@@ -1109,105 +689,6 @@ mod tests {
             Arc::new(LogBuffer::new(64)),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn wireguard_capture_override_targets_tunnel_and_replaces_offline_replay() {
-        let mut config = Config::default();
-        config.capture.interface = "eth0".to_string();
-        config.capture.backend = crate::config::CaptureBackend::None;
-        config.capture.pcap_file = Some("/tmp/capture.pcap".into());
-        config.wireguard.capture_traffic = true;
-
-        let effective = capture_config_for_wireguard(&config, Some("axion-wg"));
-        assert_eq!(effective.capture.interface, "axion-wg");
-        assert!(effective.capture.pcap_file.is_none());
-        assert_eq!(
-            effective.capture.backend,
-            crate::config::CaptureBackend::Auto
-        );
-
-        config.capture.backend = crate::config::CaptureBackend::AfPacket;
-        let effective = capture_config_for_wireguard(&config, Some("axion-wg"));
-        assert_eq!(
-            effective.capture.backend,
-            crate::config::CaptureBackend::AfPacket
-        );
-        assert!(effective.capture.pcap_file.is_none());
-
-        config.wireguard.capture_traffic = false;
-        let untouched = capture_config_for_wireguard(&config, Some("axion-wg"));
-        assert_eq!(untouched.capture.interface, "eth0");
-        assert_eq!(
-            untouched.capture.backend,
-            crate::config::CaptureBackend::AfPacket
-        );
-
-        config.wireguard.capture_traffic = true;
-        let inactive = capture_config_for_wireguard(&config, None);
-        assert_eq!(inactive.capture.interface, "eth0");
-        assert_eq!(inactive.capture.pcap_file, config.capture.pcap_file);
-        // No active interface leaves the configured source untouched.
-        assert_eq!(
-            inactive.capture.backend,
-            crate::config::CaptureBackend::AfPacket
-        );
-    }
-
-    #[test]
-    fn config_apply_reports_wireguard_changes_as_restart_required() {
-        let dir = std::env::temp_dir().join(format!("axion-rt-wg-{}", random_hex(4)));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("axion.toml");
-        let mut config = Config::default();
-        config.api.enabled = false;
-        config.capture.backend = crate::config::CaptureBackend::None;
-        let initial = config.to_toml().unwrap();
-        assert!(initial.contains("[wireguard]"));
-        fs::write(&path, &initial).unwrap();
-        let runtime = runtime_for(&config, &path);
-        let updated = initial.replace("listen_port = 51820", "listen_port = 51821");
-        let outcome = runtime
-            .apply_config_text(&updated, Some(1), "test", None)
-            .unwrap();
-        assert!(outcome.restart_required.contains(&"wireguard".to_string()));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn config_apply_rejects_wireguard_subnet_that_orphans_peers() {
-        let dir = std::env::temp_dir().join(format!("axion-rt-wg-peer-{}", random_hex(4)));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("axion.toml");
-        let mut config = Config::default();
-        config.api.enabled = false;
-        config.capture.backend = crate::config::CaptureBackend::None;
-        let initial = config.to_toml().unwrap();
-        fs::write(&path, &initial).unwrap();
-        let runtime = runtime_for(&config, &path);
-        runtime
-            .wireguard
-            .add_peer(&config.wireguard, "laptop", Some("10.66.0.9"))
-            .unwrap();
-        let updated = initial.replace("address = \"10.66.0.1/24\"", "address = \"10.77.0.1/24\"");
-        assert_ne!(updated, initial);
-        let err = runtime
-            .apply_config_text(&updated, Some(1), "test", None)
-            .unwrap_err();
-        match err {
-            ConfigApplyError::Invalid(issues) => {
-                assert!(
-                    issues
-                        .iter()
-                        .any(|issue| issue.field == "wireguard"
-                            && issue.message.contains("10.66.0.9"))
-                );
-            }
-            other => panic!("expected validation failure, got {other:?}"),
-        }
-        assert_eq!(fs::read_to_string(&path).unwrap(), initial);
-        assert_eq!(runtime.engine.config().wireguard.address, "10.66.0.1/24");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

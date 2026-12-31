@@ -1,107 +1,72 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
-    Cable,
     CheckCircle2,
-    Copy,
     Play,
     RefreshCw,
     RotateCcw,
-    ShieldAlert,
+    ShieldCheck,
     Square,
-    Siren,
     TriangleAlert,
-    Wifi,
   } from '@lucide/svelte';
   import { apiFetch, session } from '../lib/session.svelte';
   import { status } from '../lib/status.svelte';
   import { toasts } from '../lib/toasts.svelte';
-  import Modal from '../lib/Modal.svelte';
   import type {
+    CaptureConfig,
     CaptureState,
     DoctorCheck,
-    EnforcementState,
+    HostCapabilities,
     InterfaceInfo,
+    Readiness,
+    ReadinessTestResult,
   } from '../lib/types';
-  import { formatDateTime, formatDuration, formatNumber, titleCase } from '../lib/format';
+  import { formatLastPacket, formatScopeDirections, readinessStateMeta, visibilityResultView } from '../lib/readiness';
+  import { backendLabel } from '../lib/setup';
+  import { formatBytes, formatNumber } from '../lib/format';
 
   interface CapturePayload {
     state: CaptureState;
-    config: Record<string, any>;
+    config: CaptureConfig;
     backend: string;
     interfaces: InterfaceInfo[];
-    wireguard?: {
-      enabled: boolean;
-      running: boolean;
-      capture_traffic: boolean;
-      interface: string | null;
-      capture_active: boolean;
-    };
-  }
-  interface EnforcementPayload {
-    state: EnforcementState;
-    queue_bound: boolean;
-    bound_queues: number[];
-    firewall: Record<string, any>;
-    backend: string;
-    capture: CaptureState;
   }
   interface DoctorPayload {
     checks: DoctorCheck[];
     interfaces: InterfaceInfo[];
-    capabilities: {
-      uid: number;
-      euid: number;
-      is_root: boolean;
-      cap_net_raw: boolean;
-      cap_net_admin: boolean;
-      libpcap_present: boolean;
-      nft_present: boolean;
-      nfqueue_proc_present: boolean;
-    };
+    capabilities: HostCapabilities;
     capture: CaptureState;
-    enforcement: EnforcementState;
-  }
-  interface Impact {
-    window_ms: number;
-    sampled_flows: number;
-    would_drop: number;
-    by_rule: Record<string, number>;
-    heuristic_generation: number;
-    mode: string;
-    dry_run: boolean;
-    enforcement_active: boolean;
-    caveat: string;
   }
 
   let capture = $state<CapturePayload | null>(null);
-  let enforcement = $state<EnforcementPayload | null>(null);
   let doctor = $state<DoctorPayload | null>(null);
-  let impact = $state<Impact | null>(null);
+  let readiness = $state<Readiness | null>(null);
   let loading = $state(true);
   let error = $state<string | null>(null);
   let busy = $state<string | null>(null);
-  let confirm = $state<'enforce' | 'disarm' | 'stop-enforcement' | 'dry-run-off' | null>(null);
   let selectedInterface = $state('');
   let selectedBackend = $state('auto');
+  let selectedPromiscuous = $state(true);
   let selectionInitialized = $state(false);
+  let visibilityChecking = $state(false);
+  let visibilityResult = $state<ReadinessTestResult | null>(null);
+  let visibilityError = $state<string | null>(null);
 
   async function load(silent = false) {
     if (!silent) loading = true;
     try {
-      const [cap, enf, doc, imp] = await Promise.all([
+      const [cap, doc, ready] = await Promise.all([
         apiFetch<CapturePayload>('/api/v1/capture'),
-        apiFetch<EnforcementPayload>('/api/v1/enforcement'),
         apiFetch<DoctorPayload>('/api/v1/system/doctor'),
-        apiFetch<Impact>('/api/v1/enforcement/impact'),
+        apiFetch<Readiness>('/api/v1/readiness'),
       ]);
       capture = cap;
-      enforcement = enf;
       doctor = doc;
-      impact = imp;
+      readiness = ready;
       if (!selectionInitialized) {
         selectedInterface = String(cap.config.interface ?? '');
         selectedBackend = String(cap.config.backend ?? 'auto');
+        selectedPromiscuous = Boolean(cap.config.promiscuous);
         selectionInitialized = true;
       }
       error = null;
@@ -135,31 +100,16 @@
     }
   }
 
-  function setMode(mode: 'monitor' | 'enforce') {
-    return run('mode', () => apiFetch('/api/v1/enforcement/mode', { method: 'POST', body: JSON.stringify({ mode }) }), `Mode set to ${mode}`);
+  function startCapture() {
+    return run('start', () => apiFetch('/api/v1/capture/start', { method: 'POST' }), 'Passive capture started');
   }
 
-  function toggleDryRun() {
-    if (!enforcement) return;
-    if (enforcement.state.dry_run && enforcement.state.mode === 'enforce') {
-      // Turning dry-run off while mode is already enforce arms packet drops.
-      confirm = 'dry-run-off';
-      return;
-    }
-    const enabled = !enforcement.state.dry_run;
-    return run(
-      'dry-run',
-      () => apiFetch('/api/v1/enforcement/dry-run', { method: 'POST', body: JSON.stringify({ enabled }) }),
-      enabled ? 'Dry-run enabled: policy evaluated, packets accepted' : 'Dry-run disabled',
-    );
+  function stopCapture() {
+    return run('stop', () => apiFetch('/api/v1/capture/stop', { method: 'POST' }), 'Passive capture stopped');
   }
 
-  function disarmDryRun() {
-    return run(
-      'dry-run',
-      () => apiFetch('/api/v1/enforcement/dry-run', { method: 'POST', body: JSON.stringify({ enabled: false }) }),
-      'Dry-run disabled: enforcement is now active',
-    );
+  function restartCapture() {
+    return run('restart', () => apiFetch('/api/v1/capture/restart', { method: 'POST' }), 'Passive capture restarted');
   }
 
   async function configureCapture() {
@@ -172,73 +122,46 @@
           body: JSON.stringify({
             interface: selectedInterface,
             backend: selectedBackend,
+            promiscuous: selectedPromiscuous,
             restart: capture!.state.running,
           }),
         }),
-      capture.state.running ? 'Capture configuration applied and restarted' : 'Capture configuration saved; start capture to apply',
+      capture.state.running
+        ? 'Capture configuration applied and restarted'
+        : 'Capture configuration saved; start capture to apply',
     );
   }
 
-  async function copyText(text: string, label: string) {
+  async function runVisibilityCheck() {
+    if (visibilityChecking) return;
+    visibilityChecking = true;
+    visibilityError = null;
+    visibilityResult = null;
     try {
-      await navigator.clipboard.writeText(text);
-      toasts.ok(`${label} copied`);
-    } catch {
-      toasts.error('Clipboard is unavailable');
+      visibilityResult = await apiFetch<ReadinessTestResult>('/api/v1/readiness/test', { method: 'POST' });
+    } catch (err) {
+      visibilityError = err instanceof Error ? err.message : 'Visibility check could not run';
+    } finally {
+      visibilityChecking = false;
     }
+    await load(true);
   }
 
-  async function confirmAction() {
-    const action = confirm;
-    confirm = null;
-    if (!action) return;
-    if (action === 'enforce') {
-      await setMode('enforce');
-    } else if (action === 'disarm') {
-      await run(
-        'disarm',
-        () => apiFetch('/api/v1/enforcement/disarm', { method: 'POST' }),
-        'Enforcement disarmed: monitor mode, dry-run enabled',
-      );
-    } else if (action === 'stop-enforcement') {
-      await run('stop-enf', () => apiFetch('/api/v1/enforcement/stop', { method: 'POST' }), 'NFQUEUE enforcement stopped');
-    } else if (action === 'dry-run-off') {
-      await disarmDryRun();
-    }
-  }
-
+  const canManage = $derived(session.canManage);
+  const interfaces = $derived(capture?.interfaces ?? doctor?.interfaces ?? []);
   const failures = $derived((doctor?.checks ?? []).filter((check) => check.status === 'fail').length);
   const warnings = $derived((doctor?.checks ?? []).filter((check) => check.status === 'warn').length);
-  const step = $derived.by(() => {
-    if (enforcement?.state.active) return 4;
-    if (enforcement?.state.running && (enforcement?.state.dry_run || enforcement?.state.mode === 'monitor')) return 3;
-    if (capture?.state.running || enforcement?.state.running) return 2;
-    return 1;
-  });
-  const nftExample = $derived(
-    `nft add rule inet filter forward tcp dport 443 queue num ${enforcement?.state.queue_num ?? 0}`,
-  );
-  const canManage = $derived(session.canManage);
-  const enforceDisabledReason = $derived.by(() => {
-    if (!canManage) return 'Unlock management to change enforcement state.';
-    if (!enforcement) return 'Loading…';
-    if (!enforcement.state.running) return 'Start inline NFQUEUE first.';
-    return '';
-  });
+  const stateMeta = $derived(readiness ? readinessStateMeta(readiness.state) : null);
+  const visibilityView = $derived(visibilityResultView(visibilityResult));
 </script>
 
 <div class="page-header">
   <div>
-    <h2>Capture &amp; Enforcement</h2>
-    <p>Control the data path and move deliberately from observation to enforcement. Preflight checks never change your firewall; they show exactly what is missing.</p>
+    <h2>Capture</h2>
+    <p>Configure passive capture and verify that packets reach the detection engine. Capture observes traffic and never alters it.</p>
   </div>
   <div class="page-actions">
     <button class="btn" onclick={() => void load()} disabled={loading}><RefreshCw size={14} /> Refresh</button>
-    {#if enforcement && (enforcement.state.mode === 'enforce' || enforcement.state.active)}
-      <button class="btn danger" onclick={() => (confirm = 'disarm')} disabled={!canManage || !!busy}>
-        <Siren size={14} /> Emergency disarm
-      </button>
-    {/if}
   </div>
 </div>
 
@@ -246,74 +169,13 @@
   <div class="notice danger" style="margin-bottom: 14px"><span class="grow">{error}</span><button class="btn small" onclick={() => void load()}>Retry</button></div>
 {/if}
 {#if !canManage}
-  <div class="notice info" style="margin-bottom: 14px"><TriangleAlert size={15} /><span>This console is read-only. Preflight and status work; start/stop, mode changes and configuration require a management token.</span></div>
+  <div class="notice info" style="margin-bottom: 14px"><TriangleAlert size={15} /><span>This console is read-only. Status and checks work; start/stop and configuration require a management token.</span></div>
 {/if}
 
 {#if loading && !capture}
   <div class="panel"><div class="panel-body"><div class="skeleton" style="height: 240px"></div></div></div>
-{:else if enforcement && capture && doctor}
-  <section class="panel">
-    <div class="panel-head">
-      <div>
-        <h3>Enforcement ladder</h3>
-        <div class="sub">Validate the host → observe traffic → dry-run the policy → enforce with confirmation.</div>
-      </div>
-      <span class="badge {enforcement.state.active ? 'danger' : enforcement.state.dry_run ? 'warn' : 'accent'}">
-        {enforcement.state.active ? 'Enforcing' : enforcement.state.dry_run ? 'Dry run' : enforcement.state.mode === 'enforce' ? 'Enforce requested' : 'Monitoring'}
-      </span>
-    </div>
-    <div class="panel-body">
-      <div class="grid" style="grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px">
-        {#each [
-          { n: 1, title: 'Validate', detail: failures ? `${failures} blocking check(s)` : warnings ? `${warnings} warning(s)` : 'Preflight checks pass', ok: failures === 0, warn: warnings > 0 },
-          { n: 2, title: 'Observe', detail: capture.state.running ? `Capturing on ${capture.wireguard?.capture_active ? capture.wireguard.interface : capture.config.interface}` : enforcement.state.running ? 'Inline queue attached' : 'No data path running', ok: capture.state.running || enforcement.state.running, warn: false },
-          { n: 3, title: 'Dry-run', detail: enforcement.state.dry_run ? 'Would-be decisions recorded, packets accepted' : 'Dry-run off', ok: enforcement.state.running && enforcement.state.dry_run, warn: enforcement.state.running && !enforcement.state.dry_run },
-          { n: 4, title: 'Enforce', detail: enforcement.state.active ? 'Matching blocked flows are dropped' : 'Not dropping packets', ok: enforcement.state.active, warn: enforcement.state.mode === 'enforce' && !enforcement.state.active },
-        ] as ladder}
-          <div class="card" style="border-color: {step === ladder.n ? 'var(--accent)' : 'var(--line)'}; background: {step === ladder.n ? 'var(--accent-soft)' : 'var(--panel)'}">
-            <div class="row between">
-              <span class="kpi-label">Step {ladder.n}</span>
-              {#if ladder.n < step || (ladder.n === 4 && ladder.ok)}
-                <CheckCircle2 size={15} style="color: var(--ok)" />
-              {:else if ladder.n === step}
-                <span class="dot on"></span>
-              {:else}
-                <span class="dot"></span>
-              {/if}
-            </div>
-            <div class="strong mt-8">{ladder.title}</div>
-            <div class="muted small mt-4">{ladder.detail}</div>
-          </div>
-        {/each}
-      </div>
-
-      {#if impact}
-        <div class="notice {impact.would_drop > 0 ? 'warn' : 'info'} mt-12">
-          <ShieldAlert size={15} />
-          <div class="grow">
-            <strong>Observed impact preview:</strong> {impact.would_drop} of {impact.sampled_flows} retained flows currently evaluate to a blocking action
-            {#if impact.heuristic_generation > 0} ({impact.heuristic_generation} from heuristic transport categories){/if}.
-            <span class="small"> {impact.caveat}</span>
-          </div>
-        </div>
-      {/if}
-
-      <div class="row wrap mt-12">
-        <button class="btn" onclick={() => (confirm = 'enforce')} disabled={!canManage || !!busy || !!enforceDisabledReason} title={enforceDisabledReason || ''}>
-          <ShieldAlert size={14} /> Switch to enforce…
-        </button>
-        <button class="btn" onclick={() => void setMode('monitor')} disabled={!canManage || !!busy || enforcement.state.mode === 'monitor'}>
-          Return to monitor
-        </button>
-        <button class="btn ghost" onclick={() => void toggleDryRun()} disabled={!canManage || !!busy || !enforcement.state.running}>
-          Dry run: {enforcement.state.dry_run ? 'on' : 'off'}
-        </button>
-        {#if enforceDisabledReason}<span class="muted small">{enforceDisabledReason}</span>{/if}
-      </div>
-    </div>
-  </section>
-
-  <div class="grid two mt-16">
+{:else if capture}
+  <div class="grid two">
     <section class="panel">
       <div class="panel-head">
         <div>
@@ -325,37 +187,27 @@
         </span>
       </div>
       <div class="panel-body stack">
-        {#if capture.wireguard?.running && capture.wireguard?.capture_traffic}
-          <div class="notice info small">
-            <Wifi size={14} />
-            <div class="grow">
-              WireGuard ingress is running: decrypted client packets are captured on <span class="code-inline">{capture.wireguard.interface}</span> instead of the configured external interface. <a href="#/wireguard">Manage WireGuard</a>
-            </div>
-          </div>
-        {/if}
         {#if capture.state.last_error}
           <div class="notice danger"><TriangleAlert size={14} /><span>{capture.state.last_error}</span></div>
         {/if}
         <dl class="kv">
           <dt>Backend</dt><dd class="mono">{capture.backend}</dd>
           <dt>Configured source</dt><dd class="mono">{capture.config.interface} ({capture.config.backend})</dd>
-          {#if capture.wireguard?.running && capture.wireguard?.capture_traffic}
-            <dt>Effective capture source</dt><dd class="mono">{capture.wireguard.interface} (WireGuard ingress)</dd>
-          {/if}
           <dt>Workers</dt><dd class="mono">{capture.state.workers}</dd>
-          <dt>Queue drops</dt><dd class="mono">{formatNumber(capture.state.drops)}</dd>
+          <dt>Capture drops</dt><dd class="mono">{formatNumber(capture.state.drops)}</dd>
+          <dt>Promiscuous</dt><dd>{capture.config.promiscuous ? 'on' : 'off'}</dd>
           <dt>State</dt><dd>{capture.state.finished ? 'finished' : capture.state.running ? 'capturing' : 'stopped'}</dd>
         </dl>
         <div class="row wrap">
           {#if capture.state.running}
-            <button class="btn" onclick={() => void run('capture-stop', () => apiFetch('/api/v1/capture/stop', { method: 'POST' }), 'Capture stopped')} disabled={!canManage || !!busy}>
+            <button class="btn" onclick={() => void stopCapture()} disabled={!canManage || !!busy}>
               <Square size={13} /> Stop capture
             </button>
-            <button class="btn" onclick={() => void run('capture-restart', () => apiFetch('/api/v1/capture/restart', { method: 'POST' }), 'Capture restarted')} disabled={!canManage || !!busy}>
+            <button class="btn" onclick={() => void restartCapture()} disabled={!canManage || !!busy}>
               <RotateCcw size={13} /> Restart
             </button>
           {:else}
-            <button class="btn primary" onclick={() => void run('capture-start', () => apiFetch('/api/v1/capture/start', { method: 'POST' }), 'Capture started')} disabled={!canManage || !!busy || enforcement.state.running} title={enforcement.state.running ? 'Stop inline enforcement before starting passive capture' : ''}>
+            <button class="btn primary" onclick={() => void startCapture()} disabled={!canManage || !!busy}>
               <Play size={13} /> Start capture
             </button>
           {/if}
@@ -366,10 +218,10 @@
           <div class="field">
             <label for="capture-interface">Interface</label>
             <select id="capture-interface" class="select" bind:value={selectedInterface} disabled={!canManage}>
-              {#if selectedInterface && !doctor.interfaces.some((i) => i.name === selectedInterface)}
+              {#if selectedInterface && !interfaces.some((iface) => iface.name === selectedInterface)}
                 <option value={selectedInterface}>{selectedInterface} (not discovered)</option>
               {/if}
-              {#each doctor.interfaces as iface}
+              {#each interfaces as iface (iface.name)}
                 <option value={iface.name}>{iface.name} · {iface.operstate || 'unknown'} {iface.is_loopback ? '· loopback' : ''}</option>
               {/each}
             </select>
@@ -380,12 +232,22 @@
               <option value="auto">auto (AF_PACKET, then libpcap)</option>
               <option value="af_packet">AF_PACKET</option>
               <option value="libpcap">libpcap</option>
-              <option value="none">none (disabled)</option>
+              <option value="none">none (API only, no capture)</option>
             </select>
           </div>
         </div>
+        <label class="checkbox">
+          <input type="checkbox" bind:checked={selectedPromiscuous} disabled={!canManage} />
+          Promiscuous mode (see traffic not addressed to this host)
+        </label>
+        {#if selectedBackend === 'none'}
+          <div class="notice warn small" role="status">
+            <TriangleAlert size={14} />
+            <span>API-only is selected explicitly: the console runs, but no traffic is inspected.</span>
+          </div>
+        {/if}
         <div class="row between">
-          <span class="muted small">Changes write configuration and restart capture if it is running.</span>
+          <span class="muted small">Selected: {backendLabel(selectedBackend)}. Changes write configuration and restart capture if it is running.</span>
           <button class="btn small primary" onclick={() => void configureCapture()} disabled={!canManage || !!busy}>
             Apply capture source
           </button>
@@ -396,45 +258,75 @@
     <section class="panel">
       <div class="panel-head">
         <div>
-          <h3>Inline NFQUEUE enforcement</h3>
-          <div class="sub">Queue {enforcement.state.queue_num} · {enforcement.queue_bound ? 'bound in procfs' : 'not observed in procfs'}</div>
+          <h3>Readiness</h3>
+          <div class="sub">Live observation path and packet counters</div>
         </div>
-        <span class="badge {enforcement.state.active ? 'danger' : enforcement.state.running ? 'warn' : ''}">
-          {enforcement.state.active ? 'Active' : enforcement.state.running ? 'Attached' : 'Detached'}
-        </span>
+        {#if stateMeta}<span class="badge {stateMeta.tone}">{stateMeta.label}</span>{/if}
       </div>
       <div class="panel-body stack">
-        <dl class="kv">
-          <dt>Verdict loop</dt><dd>{enforcement.state.running ? 'running' : 'stopped'}</dd>
-          <dt>Queue bound</dt><dd>{enforcement.queue_bound ? `yes (bound queues: ${enforcement.bound_queues.join(', ') || '—'})` : 'no'}</dd>
-          <dt>Kernel fail-open</dt><dd>{enforcement.state.fail_open ? 'enabled' : 'disabled'}</dd>
-          <dt>Mode / dry-run</dt><dd>{titleCase(enforcement.state.mode)} · dry-run {enforcement.state.dry_run ? 'on' : 'off'}</dd>
-          <dt>nftables bypass</dt><dd class="small">Rules must include <span class="code-inline">bypass</span> for fail-open; Axion never edits your firewall.</dd>
-        </dl>
-        <div class="row wrap">
-          {#if enforcement.state.running}
-            <button class="btn" onclick={() => void run('enf-restart', () => apiFetch('/api/v1/enforcement/restart', { method: 'POST' }), 'Enforcement restarted')} disabled={!canManage || !!busy}>
-              <RotateCcw size={13} /> Restart queue
-            </button>
-            <button class="btn danger" onclick={() => (confirm = 'stop-enforcement')} disabled={!canManage || !!busy}>
-              <Square size={13} /> Stop enforcement
-            </button>
-          {:else}
-            <button class="btn primary" onclick={() => void run('enf-start', () => apiFetch('/api/v1/enforcement/start', { method: 'POST' }), 'Inline NFQUEUE attached')} disabled={!canManage || !!busy || capture.state.running} title={capture.state.running ? 'Stop passive capture first' : ''}>
-              <Cable size={13} /> Attach inline queue
-            </button>
-          {/if}
-        </div>
-        <div class="notice info small">
-          <div>
-            Bind Axion to a queue installed by nftables, for example:
-            <div class="row mt-8">
-              <code class="code-inline wrap-any">{nftExample}</code>
-              <button class="btn small ghost" aria-label="Copy nftables rule" title="Copy nftables rule" onclick={() => void copyText(nftExample, 'nftables rule')}><Copy size={12} /></button>
+        {#if readiness}
+          <p class="small muted">{stateMeta?.description} {readiness.next_action}</p>
+          <dl class="kv">
+            <dt>Interface / backend</dt><dd class="mono">{readiness.interface} · {readiness.backend} (configured {readiness.configured_backend})</dd>
+            <dt>Capture source</dt><dd class="mono">{readiness.capture_source || 'none'}</dd>
+            <dt>Last packet</dt><dd>{formatLastPacket(readiness)}</dd>
+            <dt>Packets / bytes</dt><dd class="mono">{formatNumber(readiness.packets_total)} / {formatBytes(readiness.bytes_total)}</dd>
+            <dt>Observed directions</dt><dd>{formatScopeDirections(readiness.observed_scope)}</dd>
+            <dt>Loss counters</dt><dd class="mono">capture {readiness.capture_drops} · fragment {readiness.fragment_drops} · budget {readiness.budget_exhaustions} · trunc {readiness.parser_truncations + readiness.reassembly_truncations}</dd>
+          </dl>
+          {#if readiness.warnings.length > 0}
+            <div class="stack tight">
+              {#each readiness.warnings as warning}
+                <div class="notice warn small"><TriangleAlert size={14} /><span>{warning}</span></div>
+              {/each}
             </div>
-            <div class="mt-8">Use <span class="code-inline">scripts/install-nfqueue.sh</span> for fail-open/fail-closed setup and management bypasses.</div>
+          {/if}
+          <div class="stack tight">
+            <div class="row wrap">
+              <button class="btn small primary" type="button" onclick={() => void runVisibilityCheck()} disabled={visibilityChecking || !readiness.traffic_check_available}>
+                {#if visibilityChecking}<span class="spinner"></span>{:else}<ShieldCheck size={14} />{/if}
+                {visibilityChecking ? 'Checking…' : 'Run visibility check'}
+              </button>
+              {#if !readiness.traffic_check_available && !readiness.capture.running}
+                <span class="small muted">Start passive capture before testing the observation path.</span>
+              {/if}
+            </div>
+            {#if visibilityError}
+              <div class="notice danger small"><TriangleAlert size={14} /><span>{visibilityError}</span></div>
+            {/if}
+            {#if visibilityView}
+              <div class="notice {visibilityView.tone} small" role="status">
+                <div>
+                  <strong>{visibilityView.title}</strong>
+                  <div class="mt-4">{visibilityView.detail}</div>
+                  {#if visibilityResult?.packets_delta !== undefined || visibilityResult?.bytes_delta !== undefined || visibilityResult?.datagrams_sent !== undefined}
+                    <div class="mono small mt-4">
+                      traversed={String(visibilityResult?.traversed ?? false)} · packets_delta={visibilityResult?.packets_delta ?? '—'} · bytes_delta={visibilityResult?.bytes_delta ?? '—'} · datagrams_sent={visibilityResult?.datagrams_sent ?? '—'}
+                    </div>
+                  {/if}
+                  {#if visibilityView.recovery.length > 0}
+                    <ul class="stack tight small mt-8">
+                      {#each visibilityView.recovery as tip}<li>› {tip}</li>{/each}
+                    </ul>
+                  {/if}
+                </div>
+              </div>
+            {/if}
           </div>
-        </div>
+          <details>
+            <summary class="small muted" style="cursor: pointer">Readiness checks ({readiness.checks.length})</summary>
+            <div class="stack tight mt-8">
+              {#each readiness.checks as check (check.id)}
+                <div class="row top" style="gap: 6px">
+                  <span class="badge {check.status === 'pass' ? 'ok' : check.status === 'warn' ? 'warn' : check.status === 'fail' ? 'danger' : ''}">{check.status}</span>
+                  <div class="grow small"><span class="mono">{check.id}</span> — {check.detail}</div>
+                </div>
+              {/each}
+            </div>
+          </details>
+        {:else}
+          <p class="muted small">Readiness unavailable.</p>
+        {/if}
       </div>
     </section>
   </div>
@@ -449,28 +341,32 @@
         <button class="btn small ghost" onclick={() => void load()}><RefreshCw size={13} /> Recheck</button>
       </div>
       <div class="panel-body stack tight">
-        {#each doctor.checks as check (check.id)}
-          <div class="notice {check.status === 'fail' ? 'danger' : check.status === 'warn' ? 'warn' : check.status === 'pass' ? 'ok' : 'info'}">
-            {#if check.status === 'fail'}<TriangleAlert size={15} />{:else if check.status === 'pass'}<CheckCircle2 size={15} />{:else}<span class="dot"></span>{/if}
-            <div class="grow">
-              <div class="row wrap"><strong>{check.title}</strong><span class="badge {check.status === 'pass' ? 'ok' : check.status === 'fail' ? 'danger' : check.status === 'warn' ? 'warn' : 'info'}">{check.status}</span></div>
-              <div class="small muted mt-4 wrap-any">{check.detail}</div>
-              {#if check.fix && check.status !== 'pass'}
-                <div class="row mt-8"><code class="code-inline wrap-any">{check.fix}</code><button class="btn small ghost" onclick={() => void copyText(check.fix!, 'Fix')}><Copy size={12} /></button></div>
-              {/if}
+        {#if !doctor}
+          <p class="muted small">Doctor checks unavailable.</p>
+        {:else}
+          {#each doctor.checks as check (check.id)}
+            <div class="notice {check.status === 'fail' ? 'danger' : check.status === 'warn' ? 'warn' : check.status === 'pass' ? 'ok' : 'info'}">
+              {#if check.status === 'fail'}<TriangleAlert size={15} />{:else if check.status === 'pass'}<CheckCircle2 size={15} />{:else}<span class="dot"></span>{/if}
+              <div class="grow">
+                <div class="row wrap"><strong>{check.title}</strong><span class="badge {check.status === 'pass' ? 'ok' : check.status === 'fail' ? 'danger' : check.status === 'warn' ? 'warn' : 'info'}">{check.status}</span></div>
+                <div class="small muted mt-4 wrap-any">{check.detail}</div>
+                {#if check.fix && check.status !== 'pass'}
+                  <div class="row mt-8"><code class="code-inline wrap-any">{check.fix}</code></div>
+                {/if}
+              </div>
             </div>
-          </div>
-        {/each}
+          {/each}
+        {/if}
       </div>
     </section>
 
     <section class="panel">
-      <div class="panel-head"><h3>Interfaces</h3><span class="muted small">{doctor.interfaces.length}</span></div>
+      <div class="panel-head"><h3>Interfaces</h3><span class="muted small">{interfaces.length}</span></div>
       <div class="table-wrap">
         <table class="data">
           <thead><tr><th>Name</th><th>State</th><th>Addresses</th><th>MTU</th></tr></thead>
           <tbody>
-            {#each doctor.interfaces as iface (iface.name)}
+            {#each interfaces as iface (iface.name)}
               <tr>
                 <td class="mono strong">{iface.name} {#if iface.name === capture.config.interface}<span class="badge accent">configured</span>{/if}</td>
                 <td><span class="row"><span class="dot {iface.operstate === 'up' ? 'on' : ''}"></span> {iface.operstate || 'unknown'}</span></td>
@@ -483,92 +379,11 @@
           </tbody>
         </table>
       </div>
-      <div class="panel-body" style="border-top: 1px solid var(--line)">
-        <div class="small muted">Capabilities: {doctor.capabilities.is_root ? 'root' : `uid ${doctor.capabilities.uid}`} · CAP_NET_RAW {doctor.capabilities.cap_net_raw ? 'yes' : 'no'} · CAP_NET_ADMIN {doctor.capabilities.cap_net_admin ? 'yes' : 'no'} · libpcap {doctor.capabilities.libpcap_present ? 'yes' : 'no'}</div>
-      </div>
+      {#if doctor}
+        <div class="panel-body" style="border-top: 1px solid var(--line)">
+          <div class="small muted">Capabilities: {doctor.capabilities.is_root ? 'root' : `uid ${doctor.capabilities.uid}`} · CAP_NET_RAW {doctor.capabilities.cap_net_raw ? 'yes' : 'no'} · libpcap {doctor.capabilities.libpcap_present ? 'yes' : 'no'}</div>
+        </div>
+      {/if}
     </section>
   </div>
-{/if}
-
-{#if confirm === 'enforce' && enforcement && impact}
-  <Modal title="Enable inline enforcement?" onclose={() => (confirm = null)}>
-    <div class="stack">
-      <div class="notice danger">
-        <TriangleAlert size={15} />
-        <div>
-          <strong>Traffic matching blocking rules can be dropped as soon as mode becomes enforce.</strong>
-          This requires an attached NFQUEUE verdict loop and an nftables rule that queues traffic to queue {enforcement.state.queue_num}. Inline verdicts are per packet; early packets or fragments may already have passed before classification.
-        </div>
-      </div>
-      <div class="card">
-        <dl class="kv">
-          <dt>Current mode</dt><dd>{titleCase(enforcement.state.mode)}</dd>
-          <dt>Dry-run</dt><dd>{enforcement.state.dry_run ? 'on — packets would still be accepted' : 'off — blocking rules take effect'}</dd>
-          <dt>Observed impact</dt><dd>{impact.would_drop} of {impact.sampled_flows} retained flows evaluate to blocking actions</dd>
-          <dt>Heuristic generations</dt><dd>{impact.heuristic_generation} (these never auto-block without an explicit rule)</dd>
-        </dl>
-      </div>
-      {#if enforcement.state.dry_run}
-        <div class="notice info">Dry-run is currently on. Enforcing with dry-run enabled records decisions but still accepts packets. Turn dry-run off separately when ready.</div>
-      {/if}
-      <p class="muted small">Keep SSH and the console reachable: confirm your nftables rules bypass management ports (the installer script does this by default). You can disarm at any time with one button.</p>
-      <div class="row between">
-        <button class="btn" onclick={() => (confirm = null)} disabled={!!busy}>Cancel</button>
-        <button class="btn danger" onclick={() => void confirmAction()} disabled={!!busy}>
-          {#if busy}<span class="spinner"></span>{/if} Enable enforce mode
-        </button>
-      </div>
-    </div>
-  </Modal>
-{/if}
-
-{#if confirm === 'disarm'}
-  <Modal title="Emergency disarm" onclose={() => (confirm = null)}>
-    <div class="stack">
-      <p>Switch to <strong>monitor</strong> and enable <strong>dry-run</strong> immediately. The queue can stay attached for inspection, but Axion will accept packets instead of dropping them.</p>
-      <div class="row between">
-        <button class="btn" onclick={() => (confirm = null)} disabled={!!busy}>Cancel</button>
-        <button class="btn danger" onclick={() => void confirmAction()} disabled={!!busy}>Disarm enforcement</button>
-      </div>
-    </div>
-  </Modal>
-{/if}
-
-{#if confirm === 'stop-enforcement'}
-  <Modal title="Stop inline enforcement?" onclose={() => (confirm = null)}>
-    <div class="stack">
-      <p>Detach the NFQUEUE listener and return to monitor mode. Packets queued by nftables will then follow the kernel/nftables fail policy (<span class="code-inline">bypass</span> or queue timeout), so make sure that policy is what you intend.</p>
-      <div class="row between">
-        <button class="btn" onclick={() => (confirm = null)} disabled={!!busy}>Cancel</button>
-        <button class="btn danger" onclick={() => void confirmAction()} disabled={!!busy}>Stop and return to monitor</button>
-      </div>
-    </div>
-  </Modal>
-{/if}
-
-{#if confirm === 'dry-run-off' && enforcement && impact}
-  <Modal title="Disable dry-run and start dropping?" onclose={() => (confirm = null)}>
-    <div class="stack">
-      <div class="notice danger">
-        <TriangleAlert size={15} />
-        <div>
-          <strong>Enforcement is already in enforce mode.</strong> Turning dry-run off immediately makes blocking rules drop packets on the attached NFQUEUE {enforcement.state.queue_num}. Inline verdicts are per packet; early packets or fragments may already have passed.
-        </div>
-      </div>
-      <div class="card">
-        <dl class="kv">
-          <dt>Current mode</dt><dd>{titleCase(enforcement.state.mode)}</dd>
-          <dt>Dry-run</dt><dd>on — packets are still accepted</dd>
-          <dt>Observed impact</dt><dd>{impact.would_drop} of {impact.sampled_flows} retained flows evaluate to blocking actions</dd>
-        </dl>
-      </div>
-      <p class="muted small">Confirm your nftables rules bypass SSH and the console port before arming drops. Emergency disarm returns to monitor + dry-run at any time.</p>
-      <div class="row between">
-        <button class="btn" onclick={() => (confirm = null)} disabled={!!busy}>Cancel</button>
-        <button class="btn danger" onclick={() => void confirmAction()} disabled={!!busy}>
-          {#if busy}<span class="spinner"></span>{/if} Disable dry-run and arm enforcement
-        </button>
-      </div>
-    </div>
-  </Modal>
 {/if}

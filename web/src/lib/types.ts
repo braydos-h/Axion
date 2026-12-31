@@ -1,4 +1,4 @@
-export type Action = 'allow' | 'drop' | 'reject' | 'log' | 'monitor';
+export type Action = 'allow' | 'log' | 'monitor';
 
 export interface RatePoint {
   ts_ms: number;
@@ -10,21 +10,12 @@ export interface Metrics {
   uptime_seconds: number;
   packets_total: number;
   bytes_total: number;
-  allowed_packets: number;
-  dropped_packets: number;
+  last_packet_ms?: number | null;
   parse_errors: number;
   fragment_drops: number;
   capture_drops: number;
-  queue_drops: number;
-  enforcement_errors: number;
   detections_total: number;
-  blocked_flows: number;
   active_flows: number;
-  pps: number;
-  bps: number;
-  cpu_percent: number;
-  memory_bytes: number;
-  last_packet_ms?: number | null;
   parser_truncations?: number;
   reassembly_truncations?: number;
   flow_expirations?: number;
@@ -32,6 +23,10 @@ export interface Metrics {
   budget_exhaustions?: number;
   finalized_flows?: number;
   flow_reuses?: number;
+  pps: number;
+  bps: number;
+  cpu_percent: number;
+  memory_bytes: number;
   protocols: Record<string, number>;
   history?: RatePoint[];
 }
@@ -50,28 +45,21 @@ export interface CaptureState {
   last_error: string | null;
 }
 
-export interface EnforcementState {
-  available: boolean;
-  running: boolean;
-  queue_num: number;
-  fail_open: boolean;
-  mode: string;
-  dry_run: boolean;
-  active: boolean;
+export interface CaptureConfig {
+  backend: string;
+  interface: string;
+  pcap_file?: string | null;
+  snaplen: number;
+  buffer_bytes: number;
+  batch_size: number;
+  queue_capacity: number;
+  promiscuous: boolean;
+  include_outgoing: boolean;
 }
 
 export interface StatusData {
   version: string;
   mode: string;
-  mode_configured?: string;
-  mode_effective?: string;
-  dry_run: boolean;
-  dry_run_configured?: boolean;
-  dry_run_effective?: boolean;
-  restart_pending?: boolean;
-  restart_pending_reasons?: string[];
-  enforcement_active: boolean;
-  can_enforce: boolean;
   backend: string;
   capture_source: string;
   capture_workers: number;
@@ -79,14 +67,11 @@ export interface StatusData {
   event_buffer: number;
   uptime_seconds: number;
   policy_version: number;
-  auto_block_confidence: number;
   monitor_confidence: number;
   detection_enabled: boolean;
-  rules: { compiled: number; total?: number; allowlist: number; blocklist: number };
+  rules: { compiled: number; total?: number; allowlist: number };
   metrics?: Metrics;
   history?: RatePoint[];
-  demo_only: boolean;
-  demo_enabled: boolean;
   runtime?: {
     available: boolean;
     config_path: string | null;
@@ -96,223 +81,11 @@ export interface StatusData {
     logs: number | null;
   };
   capture?: CaptureState | null;
-  enforcement?: EnforcementState | null;
   limitations?: string[];
   top_destinations?: { name: string; flows: number; bytes: number }[];
   flow_actions?: Record<string, number>;
   recent_flows?: Flow[];
   recent_events?: DetectionEvent[];
-  integrations?: {
-    pihole: PiHoleOverview;
-    dns_correlation_note: string;
-  };
-}
-
-export interface PiHoleVersion {
-  core: string | null;
-  web: string | null;
-  ftl: string | null;
-}
-
-export interface PiHoleHealth {
-  integration: string;
-  name: string;
-  enabled: boolean;
-  configured: boolean;
-  state: 'disabled' | 'connecting' | 'connected' | 'degraded' | 'error' | 'simulated' | string;
-  connected: boolean;
-  simulated: boolean;
-  source: string;
-  url: string;
-  transport: string;
-  transport_secure: boolean;
-  has_password: boolean;
-  last_attempt_ms: number | null;
-  last_success_ms: number | null;
-  last_failure_ms: number | null;
-  last_recovery_ms: number | null;
-  consecutive_failures: number;
-  recovery_count: number;
-  next_poll_ms: number | null;
-  last_error: string | null;
-  last_poll_duration_ms: number | null;
-  poll_interval_seconds: number;
-  request_timeout_seconds: number;
-  max_cached_queries: number;
-  cached_queries: number;
-  polls_total: number;
-  polls_failed: number;
-  polls_succeeded: number;
-  session_logins: number;
-  version: PiHoleVersion;
-  blocking_enabled: boolean | null;
-  stale: boolean;
-  demo_label: string | null;
-}
-
-export interface PiHoleOverview {
-  enabled: boolean;
-  configured: boolean;
-  state: string;
-  connected: boolean;
-  simulated: boolean;
-  source: string;
-  stale: boolean;
-  last_success_ms: number | null;
-  last_failure_ms: number | null;
-  last_recovery_ms: number | null;
-  consecutive_failures: number;
-  last_error: string | null;
-  version: PiHoleVersion;
-  demo_label: string | null;
-  stats: {
-    total_queries: number;
-    blocked_queries: number;
-    allowed_queries: number;
-    percent_blocked: number;
-    active_clients: number;
-    unique_domains: number;
-    cached_queries: number;
-    forwarded_queries: number;
-  } | null;
-  top_domains: { name: string; count: number }[];
-}
-
-export interface PiHoleQuery {
-  id: number | null;
-  time_ms: number;
-  query_type: string;
-  domain: string;
-  cname: string | null;
-  status: string;
-  client_ip: string;
-  client_name: string | null;
-  dnssec: string | null;
-  reply_type: string | null;
-  reply_time_seconds: number | null;
-  upstream: string | null;
-  blocked: boolean;
-}
-
-export interface PiHoleHistoryPoint {
-  ts_ms: number;
-  total: number;
-  cached: number;
-  blocked: number;
-  forwarded: number;
-}
-
-export interface PiHoleNamedCount {
-  name: string;
-  count: number;
-}
-
-export interface PiHoleClientCount {
-  ip: string;
-  name: string | null;
-  count: number;
-}
-
-export interface PiHoleUpstream {
-  ip: string | null;
-  name: string | null;
-  port: number;
-  count: number;
-  response_seconds: number;
-  variance_seconds: number;
-}
-
-export interface PiHoleStatsPayload {
-  available: boolean;
-  enabled: boolean;
-  state: string;
-  source: string;
-  simulated: boolean;
-  stale: boolean;
-  fetched_at_ms?: number;
-  poll_duration_ms?: number;
-  version?: PiHoleVersion;
-  blocking_enabled?: boolean | null;
-  stats: {
-    total_queries: number;
-    blocked_queries: number;
-    allowed_queries: number;
-    percent_blocked: number;
-    unique_domains: number;
-    forwarded_queries: number;
-    cached_queries: number;
-    query_frequency: number;
-    active_clients: number;
-    total_clients: number;
-    gravity_domains_blocked: number;
-    gravity_last_update_ms: number | null;
-  } | null;
-  query_types: Record<string, number>;
-  status_counts: Record<string, number>;
-  reply_counts: Record<string, number>;
-  top_domains: PiHoleNamedCount[];
-  top_blocked_domains: PiHoleNamedCount[];
-  top_clients: PiHoleClientCount[];
-  upstreams: {
-    servers: PiHoleUpstream[];
-    forwarded_queries: number;
-    total_queries: number;
-  };
-  history: PiHoleHistoryPoint[];
-  health?: PiHoleHealth;
-  limitations?: string[];
-}
-
-export interface PiHoleQueriesPayload {
-  items: PiHoleQuery[];
-  total: number;
-  limit: number;
-  offset: number;
-  facets: Record<string, Record<string, number>>;
-  source: string;
-  simulated: boolean;
-  stale: boolean;
-  available: boolean;
-  state?: string;
-  synced_ms: number | null;
-}
-
-export interface PiHoleCorrelationsPayload {
-  items: FlowDnsCorrelation[];
-  total: number;
-  limit: number;
-  offset: number;
-  source: string;
-  simulated: boolean;
-  stale: boolean;
-  available: boolean;
-  state?: string;
-  synced_ms: number | null;
-  caveats: string[];
-}
-
-export interface FlowDnsCorrelation {
-  flow_id: number;
-  query_id: number | null;
-  domain: string;
-  client_ip: string;
-  resolved_ips: string[];
-  dns_timestamp_ms: number;
-  flow_started_ms: number;
-  time_delta_ms: number;
-  association: 'confirmed' | 'inferred' | string;
-  confidence: number;
-  evidence: string[];
-  caveats: string[];
-  protocol: string;
-  detected_protocols: string[];
-  sni: string | null;
-  flow_confidence: number;
-  flow_action: string;
-  matched_rule: string | null;
-  pihole_status: string | null;
-  pihole_blocked: boolean;
-  simulated: boolean;
 }
 
 export interface Finding {
@@ -334,12 +107,11 @@ export interface Finding {
 
 export interface ActionTransition {
   ts_ms: number;
-  action: string;
+  action: Action;
   matched_rule: string | null;
   reason: string;
   matched_protocol: string | null;
   matched_confidence: number | null;
-  blocked: boolean;
 }
 
 export interface Flow {
@@ -398,14 +170,15 @@ export interface Flow {
   dns_qtype: string | null;
   categories: Record<string, number>;
   evidence: string[];
-  action: string;
+  action: Action;
   matched_rule: string | null;
-  blocked: boolean;
+  matched_protocol?: string | null;
+  matched_confidence?: number | null;
+  reason_codes?: string[];
   closed: boolean;
   first_finding_ms?: number | null;
   first_decision_ms?: number | null;
   action_transitions?: ActionTransition[];
-  dns_correlations?: FlowDnsCorrelation[];
 }
 
 export interface DetectionEvent {
@@ -423,16 +196,20 @@ export interface DetectionEvent {
   proxy_score: number;
   evidence: string[];
   matched_rule: string | null;
-  action: string;
-  blocked: boolean;
-  mode: string;
+  action: Action;
   sni: string | null;
   dns_names: string[];
   findings?: Finding[];
   matched_protocol?: string | null;
   matched_confidence?: number | null;
   reason_codes?: string[];
-  dns_correlations?: FlowDnsCorrelation[];
+}
+
+export interface EventDetail {
+  event: DetectionEvent;
+  provenance: { source: string; capture: string };
+  policy_version: number;
+  what_this_does_not_prove: string[];
 }
 
 export interface TraceStep {
@@ -468,17 +245,14 @@ export interface DecisionTrace {
 export interface FlowDetail {
   flow: Flow;
   trace: DecisionTrace | null;
-  provenance: { source: string; mode: string; dry_run: boolean; enforcement_active: boolean };
+  provenance: { source: string; capture: string };
   thresholds: {
-    auto_block_confidence: number;
     monitor_confidence: number;
     detection_enabled: boolean;
     policy_version: number;
   };
   what_this_does_not_prove: string[];
   rule_context_error: string | null;
-  dns_correlations: FlowDnsCorrelation[];
-  dns_correlation_note: string;
 }
 
 export interface ListResponse<T> {
@@ -525,10 +299,8 @@ export interface Rule {
 }
 
 export interface PolicyConfig {
-  default_action: Action;
   allow_overrides: boolean;
   allowlist_cidrs: string[];
-  blocklist_cidrs: string[];
 }
 
 export interface RulesPayload {
@@ -536,7 +308,6 @@ export interface RulesPayload {
   rules: Rule[];
   policy: PolicyConfig;
   thresholds: {
-    auto_block_confidence: number;
     monitor_confidence: number;
     detection_enabled: boolean;
   };
@@ -566,7 +337,6 @@ export interface ProxyCoverageEntry {
   transport: string;
   deterministic_recognition: string;
   suspected_signal: string;
-  endpoint_policy_enforcement: string;
   unsupported: string;
 }
 
@@ -580,7 +350,6 @@ export interface Catalog {
   proxy_coverage?: ProxyCoverageEntry[];
   finding_fields?: string[];
   match_semantics?: Record<string, string>;
-  endpoint_policy_fields?: { key: string; type: string; values?: string[]; help?: string }[];
   categories: string[];
   match_fields: { key: string; type: string; help?: string }[];
 }
@@ -701,213 +470,20 @@ export interface InterfaceInfo {
   ipv6: string[];
 }
 
-export interface AlertRule {
-  id: string;
-  name: string;
-  enabled: boolean;
-  actions: string[];
-  categories: string[];
-  protocols: string[];
-  rule_names: string[];
-  min_confidence: number;
-  cooldown_seconds: number | null;
-}
-
-export interface AlertRecord {
-  id: number;
-  ts_ms: number;
-  rule_id: string;
-  rule_name: string;
-  event: DetectionEvent;
-  acknowledged: boolean;
-  acknowledged_ms: number | null;
-  webhook_queued: boolean;
-}
-
-export interface AlertDelivery {
-  id: string;
-  alert_id: number;
-  ts_ms: number;
-  finished_ms: number | null;
-  host: string;
-  status: string;
-  attempts: number;
-  last_error: string | null;
-}
-
-export interface DemoScenario {
-  id: string;
-  number: number;
-  title: string;
-  tagline: string;
-  description: string;
-  fixtures: string[];
-  focus: string[];
-  expected: string[];
-  caveats: string[];
-  base_step_ms: number;
-  enforcement_demo: boolean;
-}
-
-export interface DemoIsolation {
-  fixture_replay: boolean;
-  real_capture: boolean;
-  real_enforcement: boolean;
-  external_network: boolean;
-  accepts_paths: boolean;
-  accepts_uploads: boolean;
-  note: string;
-}
-
-export interface DemoSessionSummary {
-  id: string;
-  scenario_id: string;
-  scenario_title: string;
-  state: 'playing' | 'paused' | 'completed' | string;
-  speed: number;
-  created_ms: number;
-  updated_ms: number;
-  progress: number;
-  processed_frames: number;
-  total_frames: number;
-  packets: number;
-  bytes: number;
-  active_flows: number;
-  detections: number;
-  simulated_drops: number;
-}
-
-export interface DemoSessionDetail extends DemoSessionSummary {
-  scenario: DemoScenario;
-  metrics: Metrics;
-  history?: RatePoint[];
-  flows: Flow[];
-  events: DetectionEvent[];
-  enforcement: {
-    mode: string;
-    can_enforce: boolean;
-    enforcement_active: boolean;
-    simulated: boolean;
-    note: string;
-  };
-  isolation: DemoIsolation;
-  pihole?: {
-    simulated: boolean;
-    source: string;
-    label: string;
-    note: string;
-    health: PiHoleHealth;
-    snapshot: {
-      fetched_at_ms: number;
-      simulated: boolean;
-      source: string;
-      total_queries: number;
-      blocked_queries: number;
-      percent_blocked: number;
-      allowed_queries?: number;
-      active_clients: number;
-      top_domains: PiHoleNamedCount[];
-      top_blocked_domains: PiHoleNamedCount[];
-      top_clients: PiHoleClientCount[];
-      history: PiHoleHistoryPoint[];
-      query_types?: Record<string, number>;
-      version?: PiHoleVersion;
-    };
-    queries: PiHoleQuery[];
-  };
-  dns_correlations?: FlowDnsCorrelation[];
-}
-
-export interface WireGuardPeer {
-  id: string;
-  name: string;
-  address: string;
-  allowed_ips: string[];
-  public_key: string;
-  created_ms: number;
-  last_handshake_ms: number | null;
-  rx_bytes: number;
-  tx_bytes: number;
-  endpoint: string | null;
-}
-
-export interface WireGuardConfig {
-  enabled: boolean;
-  interface: string;
-  address: string;
-  listen_port: number;
-  endpoint_host: string;
-  dns: string;
-  mtu: number;
-  nat: boolean;
-  nat_interface: string;
-  capture_traffic: boolean;
-  persistent_keepalive_seconds: number;
-}
-
-export interface WireGuardSnapshot extends WireGuardConfig {
-  running: boolean;
-  available: boolean;
-  kernel_available: boolean;
-  ip_available: boolean;
-  nft_available: boolean;
-  state_dir_available: boolean;
-  initialized: boolean;
-  state_error: string | null;
-  last_error: string | null;
-  server_public_key: string | null;
-  active_interface: string | null;
-  subnet: string;
-  nat_active: boolean;
-  active_nat_interface: string | null;
-  started_ms: number | null;
-  restart_required: boolean;
-  peers: WireGuardPeer[];
-}
-
-export interface WireGuardStatusPayload {
-  state: WireGuardSnapshot;
-  config: WireGuardConfig;
-  capture: CaptureState;
-  client_endpoint: string | null;
-  client_endpoint_source: string | null;
-  client_endpoint_error: string | null;
-}
-
-export interface WireGuardPeerCreated {
-  peer: WireGuardPeer;
-  client_config: string;
-  filename: string;
-  endpoint: string;
-  endpoint_source: string;
-  status: WireGuardStatusPayload;
-}
-
 export interface HostCapabilities {
   uid: number;
   euid: number;
   is_root: boolean;
   cap_net_raw: boolean;
-  cap_net_admin: boolean;
   libpcap_present: boolean;
-  nft_present: boolean;
-  ip_present: boolean;
-  wireguard_available: boolean;
-  nfqueue_proc_present: boolean;
 }
 
 export interface SetupCurrent {
-  mode: string;
-  dry_run: boolean;
   interface: string;
   backend: string;
   promiscuous: boolean;
   api_bind: string;
   token_configured: boolean;
-  wireguard_enabled: boolean;
-  wireguard_running: boolean;
-  pihole_enabled: boolean;
-  pihole_url: string;
 }
 
 export interface SetupStatus {
@@ -921,8 +497,6 @@ export interface SetupStatus {
   capabilities: HostCapabilities;
   current: SetupCurrent;
   capture: CaptureState;
-  enforcement: EnforcementState;
-  wireguard: WireGuardSnapshot;
 }
 
 export interface SetupApplyResult {
@@ -930,8 +504,6 @@ export interface SetupApplyResult {
   restart_required: string[];
   token_applied: boolean;
   capture: CaptureState;
-  enforcement: EnforcementState;
-  wireguard: WireGuardSnapshot;
   initial_restart_required: string[];
 }
 
@@ -948,7 +520,6 @@ export interface ObservedScope {
   include_outgoing: boolean;
   promiscuous: boolean;
   directions: string[];
-  wireguard_tunnel: string | null;
 }
 
 export interface SmallVpsProfile {
@@ -976,20 +547,12 @@ export interface Readiness {
   ready: boolean;
   state: string;
   next_action: string;
-  configured_mode: string;
-  effective_mode: string;
-  mode_configured: string;
-  mode_effective: string;
-  restart_pending: boolean;
-  dry_run: boolean;
-  dry_run_configured: boolean;
-  dry_run_effective: boolean;
+  mode: string;
   backend: string;
   configured_backend: string;
   interface: string;
   capture_source: string;
   capture: CaptureState;
-  enforcement: EnforcementState;
   console_url: string;
   ssh_forward_command: string | null;
   traffic_check_available: boolean;
@@ -998,14 +561,16 @@ export interface Readiness {
   packets_total: number;
   bytes_total: number;
   capture_drops: number;
-  queue_drops: number;
-  enforcement_errors: number;
   parser_truncations: number;
   reassembly_truncations: number;
   budget_exhaustions: number;
   flow_expirations: number;
   ambiguities: number;
   finalized_flows: number;
+  finalized_dropped: number;
+  events_dropped: number;
+  fragment_drops: number;
+  flow_reuses: number;
   host_memory?: { total_bytes: number; available_bytes: number; source: string };
   small_vps_profile?: SmallVpsProfile;
   observed_scope: ObservedScope;
@@ -1028,58 +593,6 @@ export interface ReadinessTestResult {
   note?: string;
   error?: string;
   hint?: string;
-}
-
-export type EndpointPolicyState = 'active' | 'expired' | 'disabled' | string;
-
-export interface EndpointPolicy {
-  id: string;
-  description: string;
-  enabled: boolean;
-  action: 'drop' | 'reject' | string;
-  dst_cidrs: string[];
-  dst_ports: number[];
-  transports?: string[];
-  src_cidrs: string[];
-  source: string;
-  owner: string;
-  scope: string;
-  created_ms: number;
-  expires_ms: number | null;
-  reason: string;
-  state: EndpointPolicyState;
-  hits?: number;
-  matched_flows?: number;
-  blocked_flows?: number;
-  would_block_flows?: number;
-  last_hit_ms?: number | null;
-  enforcement_active?: boolean;
-}
-
-export interface EndpointPolicyInput {
-  id: string;
-  description: string;
-  enabled: boolean;
-  action: 'drop' | 'reject';
-  dst_cidrs: string[];
-  dst_ports: number[];
-  transports?: string[];
-  src_cidrs: string[];
-  source: string;
-  owner: string;
-  scope: string;
-  created_ms: number;
-  expires_ms: number | null;
-  reason: string;
-}
-
-export interface EndpointPolicyListResponse {
-  policies: EndpointPolicy[];
-  now_ms: number;
-  semantics: string;
-  mode?: string;
-  dry_run?: boolean;
-  enforcement_active?: boolean;
 }
 
 export interface AuditEntry {

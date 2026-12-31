@@ -12,7 +12,7 @@
     RefreshCw,
     Search,
   } from '@lucide/svelte';
-  import { apiFetch, session } from '../lib/session.svelte';
+  import { apiFetch } from '../lib/session.svelte';
   import { status } from '../lib/status.svelte';
   import { router } from '../lib/router.svelte';
   import { downloadFile } from '../lib/api';
@@ -20,15 +20,14 @@
   import Drawer from '../lib/Drawer.svelte';
   import EmptyState from '../lib/EmptyState.svelte';
   import FindingList from '../lib/FindingList.svelte';
-  import { correlationLabel, correlationTone } from '../lib/integrations';
   import type {
     Catalog,
     DetectionEvent,
+    EventDetail,
     ListResponse,
     ProtocolRegistryEntry,
   } from '../lib/types';
   import {
-    actionTone,
     formatDateTime,
     formatTime,
     percent,
@@ -66,7 +65,6 @@
       rule: query.rule ?? '',
       min_confidence: query.min_confidence ?? '',
       max_confidence: query.max_confidence ?? '',
-      blocked: query.blocked ?? '',
       since_ms: msToLocalInput(query.since_ms),
       until_ms: msToLocalInput(query.until_ms),
     };
@@ -78,7 +76,7 @@
   let error = $state<string | null>(null);
   let lastKey = '';
   let selectedId = $derived(router.route.query.event ? Number(router.route.query.event) : null);
-  let detailEvent = $state<DetectionEvent | null>(null);
+  let detail = $state<EventDetail | null>(null);
   let detailLoading = $state(false);
   let detailError = $state<string | null>(null);
   let detailNonce = $state(0);
@@ -87,7 +85,7 @@
 
   function paramsFrom(query: Record<string, string>): URLSearchParams {
     const params = new URLSearchParams();
-    for (const key of ['q', 'action', 'protocol', 'category', 'rule', 'min_confidence', 'max_confidence', 'blocked', 'since_ms', 'until_ms']) {
+    for (const key of ['q', 'action', 'protocol', 'category', 'rule', 'min_confidence', 'max_confidence', 'since_ms', 'until_ms']) {
       if (query[key]) params.set(key, query[key]);
     }
     params.set('limit', query.limit ?? '200');
@@ -136,7 +134,7 @@
   $effect(() => {
     const id = selectedId;
     void detailNonce;
-    detailEvent = null;
+    detail = null;
     detailError = null;
     if (!id) {
       detailLoading = false;
@@ -144,9 +142,9 @@
     }
     detailLoading = true;
     let cancelled = false;
-    void apiFetch<{ event: DetectionEvent }>(`/api/v1/events/${id}`)
-      .then((detail) => {
-        if (!cancelled && selectedId === id) detailEvent = detail.event;
+    void apiFetch<EventDetail>(`/api/v1/events/${id}`)
+      .then((value) => {
+        if (!cancelled && selectedId === id) detail = value;
       })
       .catch((err) => {
         if (!cancelled && selectedId === id) {
@@ -246,7 +244,8 @@
   const detailedFilters = $derived([filters.min_confidence, filters.max_confidence, filters.since_ms, filters.until_ms].some(Boolean));
   const columnCount = $derived(4 + display.visibleColumns('detections'));
   const items = $derived(response?.items ?? []);
-  const selected = $derived(selectedId ? detailEvent : null);
+  const selected = $derived(selectedId ? detail?.event ?? null : null);
+  const selectedDetail = $derived(selectedId ? detail : null);
   const selectedFlagged = $derived(selected ? isEventFlagged(selected.id) : false);
   const registry = $derived<ProtocolRegistryEntry[]>(catalog?.protocol_registry ?? []);
   const total = $derived(response?.total ?? 0);
@@ -273,7 +272,7 @@
 
   function eventRuleText(event: DetectionEvent): string {
     if (event.matched_rule) return decisionSourceLabel(event.matched_rule, null, null);
-    return 'Policy default / allowlist (open flow trace for the exact rule)';
+    return 'Default allow / allowlist (open flow trace for the exact rule)';
   }
 </script>
 
@@ -320,11 +319,6 @@
       {#each ruleFacet as rule}<option value={rule}>{rule}</option>{/each}
       {#if filters.rule && !ruleFacet.includes(filters.rule)}<option value={filters.rule}>{filters.rule}</option>{/if}
     </select>
-    <select class="select small" bind:value={filters.blocked} onchange={() => apply()} aria-label="Enforced">
-      <option value="">Any enforcement</option>
-      <option value="true">Enforced drop</option>
-      <option value="false">Not enforced</option>
-    </select>
     <Disclosure scope="detections" section="filters" title={detailedFilters ? 'Advanced filters (active)' : 'Advanced filters'} inline>
       <div class="row wrap">
     <input class="input small" style="width: 120px" placeholder="Min conf. 0–1" bind:value={filters.min_confidence} aria-label="Minimum confidence" />
@@ -341,7 +335,7 @@
   <div class="table-wrap">
     <table class="data">
       <thead>
-        <tr>{#if display.column('detections', 'time')}<th>Time</th>{/if}<th>Flow</th><th>Method / category</th>{#if display.column('detections', 'dns')}<th>DNS correlation</th>{/if}{#if display.column('detections', 'evidence')}<th>Evidence</th>{/if}<th>Confidence</th><th>Action</th>{#if display.column('detections', 'rule')}<th>Rule</th>{/if}{#if display.column('detections', 'feedback')}<th>Local feedback</th>{/if}</tr>
+        <tr>{#if display.column('detections', 'time')}<th>Time</th>{/if}<th>Flow</th><th>Method / category</th>{#if display.column('detections', 'evidence')}<th>Evidence</th>{/if}<th>Confidence</th><th>Action</th>{#if display.column('detections', 'rule')}<th>Rule</th>{/if}{#if display.column('detections', 'feedback')}<th>Local feedback</th>{/if}</tr>
       </thead>
       <tbody>
         {#if loading && !response}
@@ -350,7 +344,7 @@
           <tr><td colspan={columnCount} class="empty-row">
             <EmptyState
               title={total === 0 ? 'No detections yet' : 'No detections match these filters'}
-              message={total === 0 ? (session.demoEnabled ? 'Detections appear when the classifier scores a flow or a rule logs a decision. The Demo Lab is the fastest way to see this populate.' : 'Detections appear when the classifier scores a flow or a rule logs a decision. Inspect a capture in PCAP Lab or wait for captured traffic.') : 'Clear a filter or widen the confidence threshold.'}
+              message={total === 0 ? 'Detections appear when the classifier scores a flow or a rule logs a decision. Inspect a capture in PCAP Lab or wait for captured traffic.' : 'Clear a filter or widen the confidence threshold.'}
             />
           </td></tr>
         {:else}
@@ -393,18 +387,9 @@
                   <div class="muted small mt-4">{event.findings?.length} structured finding{event.findings?.length === 1 ? '' : 's'}</div>
                 {/if}
               </td>
-              {#if display.column('detections', 'dns')}<td style="max-width: 170px">
-                {#if event.dns_correlations && event.dns_correlations.length > 0}
-                  {@const correlation = event.dns_correlations[0]}
-                  <div class="small truncate strong" title={correlation.evidence.join(' · ')}>{correlation.domain}</div>
-                  <span class="badge {correlationTone(correlation.association)}">{correlation.association}</span>
-                {:else}
-                  <span class="muted small">—</span>
-                {/if}
-              </td>{/if}
               {#if display.column('detections', 'evidence')}<td style="max-width: 320px"><div class="truncate" title={event.evidence.join(' · ')}>{event.evidence[0] ?? '—'}</div></td>{/if}
               <td class="num">{percent(event.confidence)}</td>
-              <td><span class="pill {event.action}">{event.action}</span>{#if event.blocked}<span class="badge danger" style="margin-left: 3px">enforced</span>{/if}</td>
+              <td><span class="pill {event.action}">{event.action}</span></td>
               {#if display.column('detections', 'rule')}<td class="mono small">{event.matched_rule ?? 'default'}</td>{/if}
               {#if display.column('detections', 'feedback')}<td>
                 <button
@@ -440,8 +425,7 @@
       <div class="row wrap between">
         <div class="row wrap">
           <span class="pill {selected.action}" style="font-size: 12px; padding: 3px 9px">{titleCase(selected.action)}</span>
-          {#if selected.blocked}<span class="badge danger">enforced drop</span>{:else if ['drop', 'reject'].includes(selected.action)}<span class="badge warn">not enforced</span>{/if}
-          <span class="badge plain">{selected.mode}</span>
+          {#if selectedDetail}<span class="badge plain">{selectedDetail.provenance.source} · {selectedDetail.provenance.capture}</span><span class="badge plain">policy v{selectedDetail.policy_version}</span>{/if}
         </div>
         <div class="row wrap">
           <button class="btn small ghost" type="button" onclick={() => flagEvent(selected)} disabled={selectedFlagged} title="Store local false-positive feedback in this browser only">
@@ -514,44 +498,17 @@
         </Disclosure>
       {/if}
 
-      {#if selected.dns_correlations && selected.dns_correlations.length > 0}
-        <Disclosure scope="detection" section="correlation" title="Pi-hole DNS correlation evidence">
-          <div class="notice info small">
-            <span>Correlation is supporting evidence only and never triggers automatic traffic blocking or changes this decision.</span>
-          </div>
-          <div class="stack tight mt-8">
-            {#each selected.dns_correlations as item (`${item.flow_id}-${item.domain}`)}
-              <div class="card">
-                <div class="row wrap between">
-                  <div class="row wrap">
-                    <span class="strong">{item.domain}</span>
-                    <span class="badge {correlationTone(item.association)}">{correlationLabel(item.association)}</span>
-                    {#if item.simulated}<span class="badge demo">DEMO DATA</span>{/if}
-                    {#if item.pihole_blocked}<span class="pill drop">{item.pihole_status}</span>{/if}
-                  </div>
-                  <span class="mono small">confidence {percent(item.confidence, 1)}</span>
-                </div>
-                <div class="small muted mt-8">{item.client_ip} · Pi-hole query {item.query_id !== null ? `#${item.query_id}` : 'record'} at {formatTime(item.dns_timestamp_ms)}{#if item.resolved_ips.length} · resolved {item.resolved_ips.join(', ')}{/if}</div>
-                <ul class="stack tight small mt-8">
-                  {#each item.evidence as line}<li>› {line}</li>{/each}
-                </ul>
-                {#if item.caveats.length > 0}
-                  <ul class="stack tight small muted mt-8">
-                    {#each item.caveats as line}<li>⚠ {line}</li>{/each}
-                  </ul>
-                {/if}
-              </div>
-            {/each}
-          </div>
-        </Disclosure>
-      {/if}
-
       <div class="section-title">What this does not prove</div>
       <ul class="evidence-limits stack tight small muted">
-        <li>The payload inside TLS/QUIC was not decrypted; findings come from observable metadata and decoded handshakes.</li>
-        <li>Each finding has its own confidence; the aggregate flow confidence and proxy heuristic are ranking aids, not protocol proof.</li>
-        <li>In monitor mode or dry-run, the action is a policy outcome and no packet was dropped.</li>
-        <li>A known endpoint or operator endpoint policy does not prove which encrypted protocol was inside the connection.</li>
+        {#if selectedDetail && selectedDetail.what_this_does_not_prove.length > 0}
+          {#each selectedDetail.what_this_does_not_prove as item}
+            <li>{item}</li>
+          {/each}
+        {:else}
+          <li>The payload inside TLS/QUIC was not decrypted; findings come from observable metadata and decoded handshakes.</li>
+          <li>Each finding has its own confidence; the aggregate flow confidence and proxy heuristic are ranking aids, not protocol proof.</li>
+          <li>Passive capture is detection-only and never alters traffic.</li>
+        {/if}
       </ul>
     {:else if detailLoading && !detailError}
       <div class="stack"><div class="skeleton" style="height: 34px"></div><div class="skeleton" style="height: 140px"></div></div>

@@ -80,10 +80,9 @@ describe('detection quality summary parsing', () => {
           status: 'completed',
           case_count: 3724,
           evaluations: {
-            binary_default_block: { tp: 400, fp: 1, tn: 3000, fn: 2 },
             families: {
-              socks5: { total: 100, expected_protocol_present: 100, client_success: 100, origin_success: 95, unintended_block: 0, abstentions: 0 },
-              baseline_http: { total: 1500, expected_protocol_present: 1500, client_success: 1500, origin_success: 1500, unintended_block: 0, abstentions: 0 },
+              socks5: { total: 100, expected_protocol_present: 100, client_success: 100, origin_success: 95, abstentions: 0 },
+              baseline_http: { total: 1500, expected_protocol_present: 1500, client_success: 1500, origin_success: 1500, abstentions: 0 },
             },
           },
         },
@@ -91,9 +90,8 @@ describe('detection quality summary parsing', () => {
           status: 'completed',
           case_count: 3724,
           evaluations: {
-            binary_default_block: { tp: 407, fp: 0, tn: 3314, fn: 0 },
             families: {
-              socks5: { total: 100, expected_protocol_present: 100, client_success: 100, origin_success: 95, unintended_block: 0, abstentions: 0 },
+              socks5: { total: 100, expected_protocol_present: 100, client_success: 100, origin_success: 95, abstentions: 0 },
             },
           },
         },
@@ -105,14 +103,14 @@ describe('detection quality summary parsing', () => {
         },
         families: {
           socks5: {
-            baseline: { total: 20, expected_protocol_present: 10, client_success: 20, origin_success: 18, unintended_block: 0 },
-            candidate: { total: 20, expected_protocol_present: 20, client_success: 20, origin_success: 18, unintended_block: 0 },
+            baseline: { total: 20, expected_protocol_present: 10, client_success: 20, origin_success: 18 },
+            candidate: { total: 20, expected_protocol_present: 20, client_success: 20, origin_success: 18 },
           },
         },
       },
       regressions: [
         { kind: 'expected_finding_missing', scenario: 'http_forward_absolute_get', family: 'http_proxy', reproduction: 'rerun smoke' },
-        { kind: 'unintended_auto_block', scenario: 'benign_origin_absolute_form', family: 'http_proxy_control', reproduction: 'rerun smoke' },
+        { kind: 'false_positive', scenario: 'benign_origin_absolute_form', family: 'http_proxy_control', reproduction: 'rerun smoke' },
       ],
     });
     const { summary, errors } = parseQualitySummary(raw);
@@ -154,8 +152,7 @@ describe('detection quality summary parsing', () => {
     expect(summary?.baseline.f1).toBeCloseTo((2 * 0.9 * 0.85) / (0.9 + 0.85));
   });
 
-  it('distinguishes demo, live and synthetic sources and handles insufficient denominators', () => {
-    expect(parseQualitySummary({ source: 'demo', candidate: {} }).summary?.sourceLabel).toBe('Demo data');
+  it('distinguishes live and synthetic sources and handles insufficient denominators', () => {
     expect(parseQualitySummary({ source: 'live capture', candidate: {} }).summary?.sourceLabel).toBe('Live data');
     expect(parseQualitySummary({ meta: { source: 'synthetic' }, candidate: {} }).summary?.sourceLabel).toBe(
       'Synthetic data',

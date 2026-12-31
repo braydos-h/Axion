@@ -99,4 +99,5 @@ the FoxIO License 1.1. The Rust implementation was written from the published
 format descriptions and does not vendor reference-implementation code.
 
 See [Offline parser compatibility](TESTING.md#offline-parser-compatibility)
-to reproduce the run. The release and public site have separate verification.
+to reproduce the run. These field comparisons are archived parser measurements,
+not detection accuracy or release-verification results.

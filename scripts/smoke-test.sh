@@ -25,7 +25,7 @@ echo "[smoke] bootstrap config validates"
 "$BIN" --config "$ROOT/config/axion.bootstrap.toml" config check >/dev/null
 
 echo "[smoke] offline pcap inspection"
-"$BIN" inspect --pcap "$ROOT/tests/fixtures/benign_tls.pcap" --json > "$TMP/tls.json"
+"$BIN" --config "$ROOT/config/axion.bootstrap.toml" inspect --pcap "$ROOT/tests/fixtures/benign_tls.pcap" --json > "$TMP/tls.json"
 python3 - "$TMP/tls.json" <<'PY'
 import json, sys
 report = json.load(open(sys.argv[1]))
@@ -46,7 +46,6 @@ PY
 
 cat > "$TMP/axion.toml" <<EOF
 [general]
-mode = "monitor"
 max_flows = 1000
 event_capacity = 64
 
@@ -61,10 +60,6 @@ bind = "127.0.0.1:$PORT"
 [telemetry]
 sample_interval_ms = 200
 history_seconds = 10
-
-[firewall]
-bypass_tcp_ports = []
-bypass_cidrs = ["127.0.0.0/8"]
 EOF
 
 "$BIN" --config "$TMP/axion.toml" config check >/dev/null
@@ -102,15 +97,16 @@ print(match.group(1))
 SMOKEPY
 )"
 curl -fsS "http://127.0.0.1:$PORT/$BUNDLE" > "$TMP/console.js"
-grep -q "Demo Lab" "$TMP/console.js"
-grep -q "DEMO DATA" "$TMP/console.js"
-grep -q "Integrations" "$TMP/console.js"
+if grep -Eq 'Demo Lab|WireGuard|Pi-hole|Traffic History' "$TMP/console.js"; then
+  echo "[smoke] embedded console still contains removed features" >&2
+  exit 1
+fi
 curl -fsS "http://127.0.0.1:$PORT/api/status" > "$TMP/status.json"
 python3 - "$TMP/status.json" <<'PY'
 import json, sys
 status = json.load(open(sys.argv[1]))
-assert status["mode"] == "monitor", status
-assert status["can_enforce"] is False, status
+assert status["mode"] == "detect", status
+assert "can_enforce" not in status, status
 assert status["metrics"]["packets_total"] == 0, status
 print("[smoke] API status valid")
 PY
@@ -123,43 +119,34 @@ session = json.load(open(sys.argv[1]))
 overview = json.load(open(sys.argv[2]))
 assert session["read_only"] is True, session
 assert session["authenticated"] is False, session
-assert overview["mode"] == "monitor", overview
+assert overview["mode"] == "detect", overview
 assert overview["runtime"]["available"] is True, overview
 print("[smoke] read-only console API session/overview valid")
 PY
 if curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
-  -d '{"mode":"enforce"}' "http://127.0.0.1:$PORT/api/v1/enforcement/mode" | grep -q '^403$'; then
+  -d '{}' "http://127.0.0.1:$PORT/api/v1/rules/reload" | grep -q '^403$'; then
   echo "[smoke] tokenless mutations rejected with 403"
 else
   echo "[smoke] tokenless mutation was not rejected" >&2
   exit 1
 fi
 
-curl -fsS "http://127.0.0.1:$PORT/api/v1/integrations/pihole/health" > "$TMP/pihole-health.json"
-python3 - "$TMP/pihole-health.json" <<'PY'
-import json, sys
-health = json.load(open(sys.argv[1]))["health"]
-assert health["enabled"] is False, health
-assert health["state"] == "disabled", health
-assert health["has_password"] is False, health
-print("[smoke] Pi-hole integration available, disabled by default")
-PY
-
 echo "[smoke] CLI status / rules list"
 "$BIN" --config "$TMP/axion.toml" status > "$TMP/cli-status.txt"
-grep -q "mode=monitor" "$TMP/cli-status.txt"
+grep -q "mode=detect" "$TMP/cli-status.txt"
 "$BIN" --config "$TMP/axion.toml" rules list > "$TMP/cli-rules.txt"
 grep -q "rules compiled" "$TMP/cli-rules.txt"
 
 echo "[smoke] detection fixture"
-"$BIN" inspect --pcap "$ROOT/tests/fixtures/proxy_socks5.pcap" --json > "$TMP/socks.json"
+"$BIN" --config "$ROOT/config/axion.bootstrap.toml" inspect --pcap "$ROOT/tests/fixtures/proxy_socks5.pcap" --json > "$TMP/socks.json"
 python3 - "$TMP/socks.json" <<'PY'
 import json, sys
 report = json.load(open(sys.argv[1]))
 assert report["events"], "expected SOCKS5 detection"
 assert report["events"][0]["protocols"][0] == "socks5"
-assert report["events"][0]["blocked"] is False
-print("[smoke] SOCKS5 detection reported in monitor-only inspection")
+assert report["events"][0]["action"] == "monitor"
+assert "blocked" not in report["events"][0]
+print("[smoke] SOCKS5 detection reported in detection-only inspection")
 PY
 
 kill -TERM "$PID"

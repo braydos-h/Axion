@@ -106,9 +106,6 @@ export function actionTone(action: string | null | undefined): 'ok' | 'warn' | '
   switch ((action ?? '').toLowerCase()) {
     case 'allow':
       return 'ok';
-    case 'drop':
-    case 'reject':
-      return 'danger';
     case 'monitor':
     case 'log':
       return 'warn';

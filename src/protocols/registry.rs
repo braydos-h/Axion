@@ -1,7 +1,7 @@
 //! Shared protocol registry.
 //!
 //! Single source of truth for protocol IDs, families, observed layers,
-//! evidence strength, limitations and default auto-action eligibility. The
+//! evidence strength, limitations and built-in monitor eligibility. The
 //! engine, API catalog, console, documentation and tests are generated from or
 //! validated against this table so a label can never drift between projects.
 
@@ -166,7 +166,7 @@ pub static PROTOCOLS: &[ProtocolSpec] = &[
         category: "proxy",
         evidence_strength: "deterministic_parser",
         auto_action_eligible: true,
-        limitation: "A greeting or isolated failure is weaker; complete request stage is required for auto action.",
+        limitation: "A greeting or isolated failure is weaker; complete request stage is required for built-in monitor eligibility.",
         description: "SOCKS5 negotiation, request or reply stage.",
     },
     ProtocolSpec {
@@ -206,7 +206,7 @@ pub static PROTOCOLS: &[ProtocolSpec] = &[
         category: "obfuscation",
         evidence_strength: "weak_heuristic",
         auto_action_eligible: false,
-        limitation: "High-entropy encrypted streams (VMess, Shadowsocks, encrypted VLESS/Trojan and benign encrypted data) are indistinguishable without keys or an observable handshake; never proof and never auto-blocked. Use explicit scoped rules or verified endpoint policies for enforcement.",
+        limitation: "High-entropy encrypted streams (VMess, Shadowsocks, encrypted VLESS/Trojan and benign encrypted data) are indistinguishable without keys or an observable handshake; never proof. Use explicit scoped log/monitor rules to surface it for review.",
         description: "Protocol-neutral opaque encrypted TCP/UDP stream observation (bounded, port-independent, ambiguous).",
     },
     ProtocolSpec {

@@ -26,16 +26,6 @@ const STATE_META: Record<string, Omit<ReadinessStateMeta, 'state'>> = {
     tone: 'ok',
     description: 'Passive capture is receiving traffic and no loss counters are raised.',
   },
-  inline_dry_run: {
-    label: 'Inline dry run',
-    tone: 'info',
-    description: 'Inline verdicts are evaluated, but packets are accepted instead of dropped.',
-  },
-  enforcing: {
-    label: 'Enforcing',
-    tone: 'danger',
-    description: 'Enforcement is armed and drop/reject verdicts are applied to packets.',
-  },
   api_only: {
     label: 'API only',
     tone: 'warn',
@@ -44,17 +34,17 @@ const STATE_META: Record<string, Omit<ReadinessStateMeta, 'state'>> = {
   degraded: {
     label: 'Degraded visibility',
     tone: 'warn',
-    description: 'Traffic is observed, but dropped samples or errors reduce visibility.',
+    description: 'Traffic is observed, but dropped samples or truncations reduce visibility.',
   },
   error: {
     label: 'Capture error',
     tone: 'danger',
-    description: 'The capture path reported an error.',
+    description: 'The passive capture path reported an error.',
   },
   stopped: {
     label: 'Stopped',
     tone: 'neutral',
-    description: 'No capture or inline observation path is active.',
+    description: 'No passive capture path is active.',
   },
 };
 
@@ -78,40 +68,16 @@ export function readinessStateTone(state: string | null | undefined): Tone {
   return readinessStateMeta(state).tone;
 }
 
-/** The five first-run states called out in the install/setup workflow. */
+/** Readiness states surfaced in the first-run workflow. */
 export const READINESS_STATE_GUIDE: ReadinessStateMeta[] = [
   readinessStateMeta('setup_pending'),
+  readinessStateMeta('api_only'),
+  readinessStateMeta('stopped'),
   readinessStateMeta('waiting_for_traffic'),
   readinessStateMeta('monitoring'),
-  readinessStateMeta('inline_dry_run'),
-  readinessStateMeta('enforcing'),
+  readinessStateMeta('degraded'),
+  readinessStateMeta('error'),
 ];
-
-export function modeLabel(mode: string | null | undefined, dryRun = false): string {
-  switch ((mode ?? '').trim().toLowerCase()) {
-    case 'enforce':
-      return dryRun ? 'Inline enforcement (dry run)' : 'Inline enforcement';
-    case 'monitor':
-      return 'Passive monitor';
-    case 'api_only':
-      return 'API only';
-    default:
-      return mode ? titleCase(mode) : 'Unknown';
-  }
-}
-
-export function configuredEffectiveLabel(
-  configured: string | null | undefined,
-  effective: string | null | undefined,
-  dryRunConfigured = false,
-  dryRunEffective = false,
-): string {
-  const configuredText = modeLabel(configured, dryRunConfigured);
-  const effectiveText = modeLabel(effective, dryRunEffective);
-  return configuredText === effectiveText
-    ? configuredText
-    : `${configuredText} configured · ${effectiveText} effective`;
-}
 
 export function checkTone(status: string | null | undefined): Tone {
   switch ((status ?? '').toLowerCase()) {
@@ -172,11 +138,10 @@ export function hasReadinessLoss(readiness: Readiness | null | undefined): boole
   if (!readiness) return false;
   return (
     (readiness.capture_drops ?? 0) > 0 ||
-    (readiness.queue_drops ?? 0) > 0 ||
-    (readiness.enforcement_errors ?? 0) > 0 ||
     (readiness.budget_exhaustions ?? 0) > 0 ||
     (readiness.parser_truncations ?? 0) > 0 ||
-    (readiness.reassembly_truncations ?? 0) > 0
+    (readiness.reassembly_truncations ?? 0) > 0 ||
+    (readiness.fragment_drops ?? 0) > 0
   );
 }
 
@@ -187,29 +152,6 @@ export function isDegradedVisibility(readiness: Readiness | null | undefined): b
     readiness.state === 'error' ||
     hasReadinessLoss(readiness)
   );
-}
-
-export function restartPendingReasons(readiness: Readiness | null | undefined): string[] {
-  if (!readiness || !readiness.restart_pending) return [];
-  const reasons: string[] = [];
-  if (readiness.mode_configured !== readiness.mode_effective) {
-    reasons.push(
-      `configured mode ${modeLabel(readiness.mode_configured, readiness.dry_run_configured)} differs from effective mode ${modeLabel(readiness.mode_effective, readiness.dry_run_effective)}`,
-    );
-  }
-  if (readiness.dry_run_configured !== readiness.dry_run_effective) {
-    reasons.push(
-      `configured dry_run ${readiness.dry_run_configured} differs from effective dry_run ${readiness.dry_run_effective}`,
-    );
-  }
-  if (
-    readiness.mode_configured === 'enforce' &&
-    !readiness.enforcement?.running &&
-    !readiness.capture?.running
-  ) {
-    reasons.push('enforce mode is configured but no inline or capture path is attached');
-  }
-  return reasons;
 }
 
 export interface VisibilityResultView {
@@ -231,8 +173,8 @@ export function visibilityResultView(result: ReadinessTestResult | null | undefi
       guidedCheck: guided,
       recovery: [
         result.hint?.trim() ||
-          'Start passive capture or attach inline enforcement on the selected interface, then run the check again.',
-        'Verify the service has CAP_NET_RAW (and CAP_NET_ADMIN for inline enforcement).',
+          'Start passive capture on the selected interface, then run the check again.',
+        'Verify the service has CAP_NET_RAW or runs as root.',
       ],
     };
   }
@@ -261,8 +203,8 @@ export function visibilityResultView(result: ReadinessTestResult | null | undefi
     recovery: [
       guided ?? 'Generate ordinary traffic through the selected path (for example browse or run curl), then check Packets total and Last packet.',
       'A host only sees traffic that reaches it. Traffic between other hosts that never traverses this host cannot be observed.',
-      'Locally terminated traffic is invisible to a non-loopback interface unless outgoing frames are included; a WireGuard tunnel requires the tunnel interface or WireGuard capture.',
-      'Check CAP_NET_RAW / service capabilities and any capture error in Capture & Enforcement or System.',
+      'Locally terminated traffic is invisible to a non-loopback interface unless outgoing frames are included.',
+      'Check CAP_NET_RAW / service capabilities and any capture error in Capture or System.',
     ],
   };
 }

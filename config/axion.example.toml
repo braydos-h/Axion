@@ -1,10 +1,7 @@
-# Axion sample configuration.
+# Axion sample configuration (detection-only, passive capture).
 # Copy to /etc/axion/axion.toml and adjust. Unknown keys are rejected.
 
 [general]
-# monitor = passive analysis; enforce = inline verdicts through NFQUEUE.
-mode = "monitor"
-dry_run = false
 # 0 = one worker per CPU (capped at 8).
 worker_threads = 0
 max_flows = 100000
@@ -14,15 +11,12 @@ max_fragment_sets = 4096
 max_fragment_bytes = 16777216
 max_reassembly_bytes = 262144
 event_capacity = 4096
-# Automatic blocking is only applied in enforce mode and only to direct proxy
-# evidence (decoded SOCKS/CONNECT/plaintext VLESS/Trojan), never to weak TLS
-# mimicry heuristics. Set to 1.0 to disable automatic blocking.
-auto_block_confidence = 0.92
+# Built-in monitor labelling threshold for security-relevant findings.
+# Axion is detection-only: capture is passive and never blocks traffic.
 monitor_confidence = 0.50
 log_level = "info"
-# First-boot browser setup. Only the --profile api-only/bootstrap config sets
-# this to true until the console wizard writes a real configuration. Quick
-# Monitor writes a complete monitor config with setup_wizard = false.
+# First-boot browser setup. Only the bootstrap config sets this to true until
+# the console wizard writes a real configuration.
 setup_wizard = false
 
 [capture]
@@ -30,8 +24,6 @@ setup_wizard = false
 backend = "auto"
 interface = "eth0"
 # Set pcap_file to replay a capture with `axion start` instead of live capture.
-# Runtime replay enables the capture-timestamp replay clock and a single
-# ordered worker; stopping capture resets the replay clock.
 # pcap_file = "/path/to/capture.pcap"
 # 2048 bytes covers normal Ethernet frames; raise for jumbo/truncated captures.
 snaplen = 2048
@@ -48,7 +40,7 @@ bind = "127.0.0.1:8787"
 # Optional management token, at least 12 characters (use a long random value).
 # Required for non-loopback bind unless explicitly allowed below.
 # AXION_API_TOKEN overrides this value. Without a token the console is served
-# read-only (GET requests only).
+# read-only (GET requests and validation/simulation only).
 # token = "replace-with-a-long-random-token"
 allow_insecure_remote = false
 request_body_limit = 65536
@@ -65,29 +57,6 @@ sample_interval_ms = 1000
 history_seconds = 120
 log_detections = true
 
-[firewall]
-queue_num = 0
-# Contiguous NFQUEUE count starting at queue_num (1 keeps single-queue behavior).
-queue_count = 1
-queue_max_len = 1024
-batch_size = 64
-# Mirrors NFQA_CFG_F_FAIL_OPEN. With false (fail-closed), parser-malformed or
-# unsupported L3 payloads are dropped and counted as enforcement errors; with
-# true they are accepted. fail-closed deployments must ensure the queue is
-# always serviced.
-fail_open = true
-# Axion parser-error decision (malformed/unsupported L3 payloads). Unset
-# inherits fail_open. This is independent of the kernel fail-open queue flag and
-# the nftables `bypass` flag.
-# parser_fail_open = true
-# Management-port bypass applies only to the flow's server/destination TCP
-# port (plus bypass_cidrs); a client-chosen source port never bypasses rules
-# or NFQUEUE, though replies on an exempt established flow are exempt too.
-bypass_tcp_ports = [22, 8787]
-bypass_cidrs = ["127.0.0.0/8", "::1/128"]
-# NFQUEUE supports ACCEPT/DROP; REJECT rules are enforced as DROP.
-reject_emulation = "drop"
-
 [detection]
 enabled = true
 enable_quic_initial = true
@@ -96,96 +65,17 @@ enable_tls_fingerprint = true
 enable_heuristics = true
 
 [policy]
-default_action = "allow"
-# ALLOW rules are evaluated before DROP/REJECT rules, regardless of priority.
+# ALLOW rules are evaluated before LOG/MONITOR rules, regardless of priority.
 allow_overrides = true
 allowlist_cidrs = []
-blocklist_cidrs = []
 
-# Optional WireGuard ingress. When enabled, Axion creates a kernel WireGuard
-# interface and feeds decrypted client traffic into the DPI capture pipeline.
-# Client configs are generated from the console/API; server and peer private
-# keys live only in the owner-only state directory (wireguard.json), never here.
-[wireguard]
-enabled = false
-interface = "axion-wg"
-address = "10.66.0.1/24"
-listen_port = 51820
-# Public hostname/IP clients dial. Empty uses the Host header of the request
-# that generated the client config (set this for remote clients).
-endpoint_host = ""
-dns = "1.1.1.1"
-mtu = 1420
-# Dedicated nftables table `inet axion_wireguard` for forwarding + masquerade,
-# and enables IPv4 forwarding. Empty nat_interface auto-detects the default route.
-nat = true
-nat_interface = ""
-# Capture decrypted packets on the WireGuard interface in the passive pipeline.
-capture_traffic = true
-persistent_keepalive_seconds = 25
-
-# Optional external integrations. Completely disabled by default; Axion
-# operates normally without Pi-hole. ClickHouse-style future integrations slot
-# into this section. Pi-hole access is strictly read-only (stats, history,
-# queries, version) and never modifies blocklists, DNS settings or firewall
-# rules.
-[integrations.pihole]
-enabled = false
-url = "https://pihole.example.local"
-poll_interval_seconds = 10
-request_timeout_seconds = 5
-max_cached_queries = 10000
-# Prefer the AXION_PIHOLE_PASSWORD environment variable over storing the
-# password/application password here. If stored in this file, keep permissions
-# owner-only (0600); config responses and diagnostics redact it.
-# password = "use-an-application-password-or-AXION_PIHOLE_PASSWORD"
-
-# Updates are never installed automatically. Periodic release checks are
-# opt-in and off by default; "Check for updates" in the console always works
-# when management is unlocked. Applying a signed release requires the systemd
-# updater helper installed by install.sh.
-[updates]
-auto_check = false
-check_interval_hours = 24
-
-# Example endpoint policy (disabled for safety). Operator-supplied endpoint
-# policies explicitly deny an enrolled destination and earn NO protocol-
-# detection credit. Validation requires a unique id (1-64 chars: letters,
-# digits, '-', '_' or '.'), at least one dst_cidr, non-empty source/owner/scope
-# (1-128 chars), action = "drop" or "reject", dst_ports in 1..65535 (empty =
-# all ports), transports optional [tcp, udp] (empty = any transport, backwards
-# compatible), src_cidrs optional (empty = any client), and optional expires_ms
-# (absolute Unix milliseconds; replay uses capture time). Precedence: global
-# allowlist -> global blocklist -> ALLOW rules (when allow_overrides = true)
-# -> enabled endpoint policies in config order (expired/disabled are trace-only)
-# -> remaining rules -> built-in auto policy -> default action.
-# Manage these through the console Policies panel or /api/v1/endpoint-policies,
-# which validate, back up and audit enrollment/rollback.
-# [[endpoint_policies]]
-# id = "lab-dedicated-endpoint"
-# description = "Explicitly enrolled lab endpoint (not protocol detection)"
-# enabled = false
-# action = "drop"
-# dst_cidrs = ["198.51.100.40/32"]
-# dst_ports = [443]
-# transports = ["tcp"]          # tcp | udp; empty/omitted = any transport
-# src_cidrs = ["192.0.2.0/24"]
-# source = "operator"
-# owner = "network-team"
-# scope = "lab-only"
-# created_ms = 1798416000000
-# expires_ms = 1798502400000
-# reason = "Reviewed dedicated endpoint enrollment"
-
-# Example rules. Remove or adapt them before enforcing.
+# Example rules. Actions are label-only: allow | log | monitor.
 # With protocols and/or categories present, one finding must satisfy the
 # protocol selector, category selector and min/max confidence together
 # (finding-scoped matching). Rules without protocol/category selectors compare
 # confidence to the flow-level maximum (legacy flow-level semantics).
 # Optional `expires_ms` is an absolute Unix-millisecond expiry (engine/capture
 # clock); expired rules are skipped and Decision Trace records "rule expired".
-# Use it for time-limited exceptions, e.g. a temporary ALLOW rule; rollback is
-# still deleting the rule (Policies save/batch) or restoring a config backup.
 # [[rules]]
 # name = "temporary-allow-partner"
 # priority = 1
@@ -193,12 +83,13 @@ check_interval_hours = 24
 # expires_ms = 1798502400000
 # [rules.match]
 # sni = ["*.partner.example"]
+
 [[rules]]
-name = "block-plaintext-proxies"
-description = "Drop decoded SOCKS5, CONNECT, VLESS and Trojan handshakes."
+name = "log-plaintext-proxies"
+description = "Flag decoded SOCKS5, CONNECT, VLESS and Trojan handshakes for review."
 enabled = false
 priority = 500
-action = "drop"
+action = "log"
 log = true
 
 [rules.match]
@@ -207,7 +98,7 @@ min_confidence = 0.9
 
 [[rules]]
 name = "allow-office-sni"
-description = "Allowlist a known destination before all block rules."
+description = "Allowlist a known destination before monitor/log rules."
 enabled = false
 priority = 1
 action = "allow"
@@ -218,7 +109,7 @@ sni = ["*.office.example"]
 
 [[rules]]
 name = "monitor-quic"
-description = "Log all QUIC flows without blocking."
+description = "Surface all QUIC flows for monitoring."
 enabled = false
 priority = 10
 action = "monitor"
@@ -227,18 +118,3 @@ log = true
 [rules.match]
 protocols = ["quic"]
 min_confidence = 0.8
-
-
-# ---------------------------------------------------------------------------
-# Opt-in SQLite traffic history on local Linux storage. Only an explicit
-# metadata allowlist is stored; hostnames require retain_hostnames = true.
-# WAL uses bundled SQLite >= 3.51.3 (WAL-reset fix verified at startup).
-# ---------------------------------------------------------------------------
-[history]
-enabled = false
-path = "traffic-history.sqlite3"
-max_age_days = 30
-max_bytes_mb = 256
-channel_capacity = 8192
-batch_size = 128
-retain_hostnames = false

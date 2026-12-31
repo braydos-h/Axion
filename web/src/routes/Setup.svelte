@@ -9,21 +9,17 @@
     Eye,
     EyeOff,
     KeyRound,
-    Lock,
     Network,
-    Plug,
     RefreshCw,
     Router,
     ShieldCheck,
     Sparkles,
     TriangleAlert,
-    Waypoints,
   } from '@lucide/svelte';
   import { apiFetch, session } from '../lib/session.svelte';
   import { router } from '../lib/router.svelte';
   import {
     backendLabel,
-    enforcementBlockedReason,
     generateManagementToken,
     initialBackend,
     interfaceLabel,
@@ -34,12 +30,9 @@
   } from '../lib/setup';
   import {
     READINESS_STATE_GUIDE,
-    configuredEffectiveLabel,
     formatLastPacket,
     formatScopeDirections,
-    modeLabel,
     readinessStateMeta,
-    restartPendingReasons,
     visibilityResultView,
   } from '../lib/readiness';
   import type {
@@ -52,35 +45,23 @@
   const steps = [
     { id: 'welcome', label: 'Welcome', title: 'Your sensor, configured in the browser', blurb: 'The installer only put the binary and service in place. Everything else happens here.' },
     { id: 'traffic', label: 'Traffic', title: 'Choose what Axion should watch', blurb: 'Pick the interface and capture backend. API-only is an explicit choice and inspects no traffic.' },
-    { id: 'access', label: 'Access & mode', title: 'Decide how Axion runs and who can manage it', blurb: 'Monitor is safe by default. Secure the console before exposing it beyond loopback.' },
-    { id: 'extras', label: 'Optional', title: 'Optional services', blurb: 'WireGuard can bring remote client traffic into the DPI pipeline. Pi-hole adds DNS visibility.' },
-    { id: 'review', label: 'Finish', title: 'Review and start', blurb: 'Axion will write the configuration, start the data path and open the console.' },
+    { id: 'access', label: 'Access', title: 'Secure the console', blurb: 'Keep the console on loopback or protect it with a management token.' },
+    { id: 'review', label: 'Finish', title: 'Review and start', blurb: 'Axion will write the configuration, start passive capture and open the console.' },
   ] as const;
 
   let status = $state<SetupStatus | null>(null);
   let loading = $state(true);
   let loadError = $state<string | null>(null);
-  let view = $state<'quick' | 'advanced' | 'result' | 'cancelled'>('quick');
+  let view = $state<'wizard' | 'result'>('wizard');
   let step = $state(0);
 
   let iface = $state('');
   let backend = $state('auto');
   let promiscuous = $state(true);
-
-  let mode = $state('monitor');
-  let dryRun = $state(false);
   let tokenEnabled = $state(true);
   let token = $state('');
   let tokenVisible = $state(false);
   let apiBind = $state('127.0.0.1:8787');
-
-  let wireguardEnabled = $state(false);
-  let wireguardEndpoint = $state('');
-  let wireguardNat = $state(true);
-
-  let piholeEnabled = $state(false);
-  let piholeUrl = $state('');
-  let piholePassword = $state('');
 
   let applying = $state(false);
   let applyError = $state<string | null>(null);
@@ -88,11 +69,9 @@
   let loginAfterSetup = $state<boolean | null>(null);
   let copied = $state(false);
   let sshCopied = $state(false);
-  let advancedSshCopied = $state(false);
   let resultSshCopied = $state(false);
   let appliedToken = $state('');
   let appliedTokenEnabled = $state(false);
-  let appliedViaQuick = $state(false);
 
   let readiness = $state<Readiness | null>(null);
   let readinessError = $state<string | null>(null);
@@ -121,21 +100,16 @@
   const recommendedReason = $derived(
     status ? interfaceRecommendationReason(recommended, status.interfaces) : '',
   );
-  const quickBackend = $derived(
-    status ? initialBackend(status.current.backend, status.required) : 'auto',
-  );
-  const quickBind = $derived(status ? privateBind(status.current.api_bind) : '127.0.0.1:8787');
-  const quickSshCommand = $derived(sshForwardCommand(quickBind, hostFromLocation()));
-  const advancedSshCommand = $derived(sshForwardCommand(apiBind, hostFromLocation()));
+  const sshCommand = $derived(sshForwardCommand(apiBind || '127.0.0.1:8787', hostFromLocation()));
   const resultSshCommand = $derived(
     readiness?.ssh_forward_command ||
-      sshForwardCommand(readiness?.console_url?.replace(/^https?:\/\//, '').replace(/\/$/, '') || quickBind, hostFromLocation()),
+      sshForwardCommand(readiness?.console_url?.replace(/^https?:\/\//, '').replace(/\/$/, '') || quickBindFallback(), hostFromLocation()),
   );
+  function quickBindFallback(): string {
+    return status ? privateBind(status.current.api_bind) : '127.0.0.1:8787';
+  }
   const resultConsoleUrl = $derived(
-    readiness?.console_url || `http://${quickBind}/`,
-  );
-  const enforceBlocked = $derived(
-    status ? enforcementBlockedReason(status.capabilities) : null,
+    readiness?.console_url || `http://${quickBindFallback()}/`,
   );
   const bindChanged = $derived(
     !!status && apiBind.trim() !== status.current.api_bind,
@@ -154,52 +128,24 @@
   const visibilityView = $derived(visibilityResultView(visibilityResult));
   const readyHeading = $derived.by(() => {
     switch (readiness?.state) {
-      case 'enforcing':
-        return 'Axion is enforcing policy.';
-      case 'inline_dry_run':
-        return 'Axion is evaluating policy in dry-run.';
+      case 'monitoring':
+        return 'Axion is monitoring.';
       case 'degraded':
         return 'Configuration saved — visibility degraded.';
       case 'api_only':
         return 'Axion is running API-only (no traffic inspected).';
-      case 'monitoring':
-        return 'Axion is monitoring.';
+      case 'waiting_for_traffic':
+        return 'Configuration saved — waiting for traffic.';
+      case 'stopped':
+        return 'Configuration saved — capture is stopped.';
+      case 'error':
+        return 'Configuration saved — capture reported an error.';
       default:
         return readiness?.ready ? 'Axion is monitoring.' : 'Configuration saved — checking readiness';
     }
   });
-
-  async function retrySignIn() {
-    if (!appliedToken) return;
-    loginAfterSetup = await session.login(appliedToken);
-  }
-  const restartReasons = $derived.by(() => {
-    if (result?.restart_required?.length) return result.restart_required;
-    return restartPendingReasons(readiness);
-  });
-  const restartPending = $derived(
-    !!readiness?.restart_pending || (result?.restart_required?.length ?? 0) > 0,
-  );
-  const configuredModeText = $derived(
-    readiness
-      ? modeLabel(readiness.mode_configured ?? readiness.configured_mode, readiness.dry_run_configured)
-      : '',
-  );
-  const effectiveModeText = $derived(
-    readiness
-      ? modeLabel(readiness.mode_effective ?? readiness.effective_mode, readiness.dry_run_effective)
-      : '',
-  );
-  const modeComparison = $derived(
-    readiness
-      ? configuredEffectiveLabel(
-          readiness.mode_configured ?? readiness.configured_mode,
-          readiness.mode_effective ?? readiness.effective_mode,
-          readiness.dry_run_configured,
-          readiness.dry_run_effective,
-        )
-      : '',
-  );
+  const restartReasons = $derived(result?.restart_required ?? []);
+  const restartPending = $derived(restartReasons.length > 0);
 
   onMount(() => {
     void load();
@@ -221,11 +167,7 @@
       const chosen = recommendInterface(value.interfaces, value.current.interface, value.required);
       iface = chosen?.name ?? value.current.interface ?? '';
       promiscuous = value.required ? true : value.current.promiscuous;
-      mode = value.current.mode === 'enforce' ? 'monitor' : value.current.mode || 'monitor';
       apiBind = value.current.api_bind || '127.0.0.1:8787';
-      piholeUrl = value.current.pihole_url || '';
-      wireguardEnabled = value.current.wireguard_enabled;
-      piholeEnabled = value.current.pihole_enabled;
       token = generateManagementToken();
     } catch (err) {
       loadError = err instanceof Error ? err.message : 'Could not load setup state';
@@ -280,23 +222,13 @@
     }
   }
 
-  async function copyQuickSsh() {
+  async function copySsh() {
     try {
-      await navigator.clipboard.writeText(quickSshCommand);
+      await navigator.clipboard.writeText(sshCommand);
       sshCopied = true;
       window.setTimeout(() => (sshCopied = false), 1500);
     } catch {
       sshCopied = false;
-    }
-  }
-
-  async function copyAdvancedSsh() {
-    try {
-      await navigator.clipboard.writeText(advancedSshCommand);
-      advancedSshCopied = true;
-      window.setTimeout(() => (advancedSshCopied = false), 1500);
-    } catch {
-      advancedSshCopied = false;
     }
   }
 
@@ -310,83 +242,27 @@
     }
   }
 
-  async function applyQuickMonitor() {
-    if (!status || applying || !status.config_writable || !status.allowed) return;
-    const chosenIface = recommended?.name ?? iface.trim();
-    if (!chosenIface) {
-      applyError = 'No capture interface is available. Choose one in Advanced setup.';
-      return;
-    }
-    applying = true;
-    applyError = null;
-    try {
-      const quickToken = token.trim();
-      const payload = {
-        interface: chosenIface,
-        backend: quickBackend === 'none' ? 'auto' : quickBackend,
-        promiscuous: true,
-        mode: 'monitor',
-        dry_run: false,
-        api_bind: quickBind,
-        api_token: quickToken,
-        wireguard: { enabled: false },
-        pihole: { enabled: false },
-      };
-      const response = await apiFetch<SetupApplyResult>('/api/v1/setup/apply', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      appliedToken = quickToken;
-      appliedTokenEnabled = true;
-      appliedViaQuick = true;
-      result = response;
-      if (quickToken) loginAfterSetup = await session.login(quickToken);
-      view = 'result';
-      visibilityResult = null;
-      visibilityError = null;
-      await loadReadiness();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (err) {
-      applyError = err instanceof Error ? err.message : 'Quick Monitor could not be applied';
-    } finally {
-      applying = false;
-    }
-  }
-
   async function apply() {
     if (!status || applying || !status.config_writable) return;
     applying = true;
     applyError = null;
     try {
-      const payload = {
-        interface: iface.trim(),
-        backend,
-        promiscuous,
-        mode,
-        dry_run: mode === 'enforce' ? dryRun : false,
-        api_bind: apiBind.trim(),
-        api_token: tokenEnabled ? token.trim() : '',
-        wireguard: {
-          enabled: wireguardEnabled,
-          endpoint_host: wireguardEndpoint.trim(),
-          nat: wireguardNat,
-        },
-        pihole: {
-          enabled: piholeEnabled,
-          url: piholeUrl.trim(),
-          password: piholePassword,
-        },
-      };
+      const chosenToken = tokenEnabled ? token.trim() : '';
       const response = await apiFetch<SetupApplyResult>('/api/v1/setup/apply', {
         method: 'POST',
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          interface: iface.trim(),
+          backend,
+          promiscuous,
+          api_bind: apiBind.trim(),
+          api_token: chosenToken,
+        }),
       });
-      appliedToken = tokenEnabled ? token.trim() : '';
-      appliedTokenEnabled = tokenEnabled;
-      appliedViaQuick = false;
+      appliedToken = chosenToken;
+      appliedTokenEnabled = tokenEnabled && chosenToken.length > 0;
       result = response;
-      if (tokenEnabled && token.trim()) {
-        loginAfterSetup = await session.login(token.trim());
+      if (appliedTokenEnabled) {
+        loginAfterSetup = await session.login(chosenToken);
       }
       view = 'result';
       visibilityResult = null;
@@ -398,6 +274,11 @@
     } finally {
       applying = false;
     }
+  }
+
+  async function retrySignIn() {
+    if (!appliedToken) return;
+    loginAfterSetup = await session.login(appliedToken);
   }
 
   async function runVisibilityCheck() {
@@ -421,12 +302,6 @@
     session.setupRequired = false;
     router.navigate('overview');
   }
-
-  const modeSummary = $derived(
-    mode === 'enforce'
-      ? `Inline enforcement${dryRun ? ' (dry run)' : ''}`
-      : 'Passive monitor',
-  );
 </script>
 
 <div class="setup-shell">
@@ -447,14 +322,14 @@
     <div class="setup-hero">
       <span class="badge accent"><Sparkles size={12} /> One-time setup</span>
       <h1>Bring your sensor online without touching a config file.</h1>
-      <p>Quick Monitor picks a safe private default. Advanced exposes every interface, backend, access and optional-service setting.</p>
+      <p>Choose a passive capture source, secure the console and check readiness. Axion is detection-only and never alters traffic.</p>
     </div>
 
-    <ol class="setup-steps" aria-label="Advanced setup progress">
+    <ol class="setup-steps" aria-label="Setup progress">
       {#each steps as entry, index (entry.id)}
-        <li class:active={view === 'advanced' && index === step} class:done={view === 'result' || (view === 'advanced' && index < step)}>
+        <li class:active={view === 'wizard' && index === step} class:done={view === 'result' || (view === 'wizard' && index < step)}>
           <span class="step-dot">
-            {#if view === 'result' || (view === 'advanced' && index < step)}<Check size={13} />{:else}{index + 1}{/if}
+            {#if view === 'result' || (view === 'wizard' && index < step)}<Check size={13} />{:else}{index + 1}{/if}
           </span>
           <span>
             <strong>{entry.label}</strong>
@@ -499,8 +374,7 @@
           <div class="notice warn" role="status">
             <TriangleAlert size={15} />
             <div class="grow">
-              <strong>Restart pending.</strong> {restartReasons.length ? restartReasons.join('; ') : 'Configured mode differs from the effective mode.'}
-              Restart Axion to apply the configured mode/access changes.
+              <strong>Restart pending.</strong> {restartReasons.join('; ')}. Restart Axion to apply the configured access or capture changes.
             </div>
           </div>
         {/if}
@@ -509,7 +383,7 @@
             The console bind address was saved, but the running listener keeps the old address until Axion restarts.
           </div>
         {/if}
-        {#if tokenEnabled && loginAfterSetup === false}
+        {#if appliedTokenEnabled && loginAfterSetup === false}
           <div class="notice warn">
             Setup is complete, but the console could not sign you in automatically. Use the management token you saved.
             <button class="btn small" type="button" onclick={() => void retrySignIn()} disabled={!appliedToken}>Sign in with this token</button>
@@ -560,16 +434,12 @@
               <strong class="mono">Axion {readiness.version || status.version}</strong>
             </div>
             <div>
-              <span class="muted small">Configured mode</span>
-              <strong>{configuredModeText}{restartPending ? ' · restart pending' : ''}</strong>
+              <span class="muted small">Configured / effective backend</span>
+              <strong class="mono wrap-any">{readiness.configured_backend} → {readiness.backend}</strong>
             </div>
             <div>
-              <span class="muted small">Effective mode</span>
-              <strong>{effectiveModeText}</strong>
-            </div>
-            <div>
-              <span class="muted small">Interface / backend</span>
-              <strong class="mono wrap-any">{readiness.interface} · {readiness.backend}</strong>
+              <span class="muted small">Interface</span>
+              <strong class="mono wrap-any">{readiness.interface}</strong>
             </div>
             <div>
               <span class="muted small">Capture source</span>
@@ -589,6 +459,10 @@
             <div>
               <span class="muted small">Console URL</span>
               <strong class="mono wrap-any">{readiness.console_url || resultConsoleUrl}</strong>
+            </div>
+            <div>
+              <span class="muted small">Mode</span>
+              <strong class="mono">{readiness.mode}</strong>
             </div>
           </div>
 
@@ -610,18 +484,18 @@
               <div class="kpi-label">Observed scope &amp; limits</div>
               <dl class="kv mt-8">
                 <dt>Interface</dt><dd class="mono">{readiness.observed_scope.interface}</dd>
+                <dt>Backend</dt><dd class="mono">{readiness.observed_scope.backend}</dd>
                 <dt>Directions</dt><dd>{formatScopeDirections(readiness.observed_scope)}</dd>
                 <dt>Outgoing</dt><dd>{readiness.observed_scope.include_outgoing ? 'included' : 'not included'}</dd>
                 <dt>Promiscuous</dt><dd>{readiness.observed_scope.promiscuous ? 'on' : 'off'}</dd>
-                <dt>WireGuard tunnel</dt><dd class="mono">{readiness.observed_scope.wireguard_tunnel ?? 'none'}</dd>
                 <dt>Packets / bytes</dt><dd class="mono">{readiness.packets_total.toLocaleString()} / {readiness.bytes_total.toLocaleString()}</dd>
-                <dt>Loss counters</dt><dd class="mono">cap {readiness.capture_drops} · queue {readiness.queue_drops} · err {readiness.enforcement_errors} · budget {readiness.budget_exhaustions}</dd>
+                <dt>Loss counters</dt><dd class="mono">capture {readiness.capture_drops} · fragment {readiness.fragment_drops} · budget {readiness.budget_exhaustions} · trunc {readiness.parser_truncations + readiness.reassembly_truncations}</dd>
               </dl>
             </div>
             <div class="card">
               <div class="kpi-label">Run visibility check</div>
               <p class="small muted mt-8">
-                Sends a harmless UDP probe on the selected path and reports whether packets reach the engine. Works without a token on loopback.
+                Sends a harmless UDP probe on the selected path and reports whether packets reach the engine.
               </p>
               <div class="row wrap mt-12">
                 <button class="btn primary small" type="button" onclick={() => void runVisibilityCheck()} disabled={visibilityChecking || !readiness.traffic_check_available}>
@@ -629,7 +503,7 @@
                   {visibilityChecking ? 'Checking…' : 'Run visibility check'}
                 </button>
                 {#if !readiness.traffic_check_available}
-                  <span class="small muted">No active capture/inline path to test yet.</span>
+                  <span class="small muted">No active capture path to test yet.</span>
                 {/if}
               </div>
               {#if visibilityError}
@@ -676,7 +550,6 @@
               </div>
             {/each}
           </div>
-          <div class="small muted">Mode: {modeComparison}.</div>
 
           <div class="access-grid mt-12">
             <div class="card">
@@ -711,121 +584,16 @@
         {/if}
 
         <div class="row wrap between mt-16">
-          <span class="small muted">Applied via {appliedViaQuick ? 'Quick Monitor' : 'Advanced setup'} · {result.capture.running ? `capture: ${result.capture.source}` : 'capture not running'} · {result.enforcement.running ? 'NFQUEUE attached' : 'blocking off'}</span>
+          <span class="small muted">{result.capture.running ? `Passive capture running on ${result.capture.source}` : 'Passive capture is not running'}</span>
           <button class="btn primary" type="button" onclick={openDashboard}>
             Open dashboard <ArrowRight size={14} />
           </button>
         </div>
       </div>
-    {:else if view === 'cancelled'}
-      <div class="setup-card panel">
-        <header class="setup-card-head">
-          <span class="eyebrow">Nothing changed</span>
-          <h2>Setup cancelled</h2>
-          <p class="muted">No configuration was written and no capture or enforcement was started. You can return to Quick Monitor or open Advanced setup when ready.</p>
-        </header>
-        <div class="row wrap">
-          <button class="btn primary" type="button" onclick={() => (view = 'quick')}>Back to Quick Monitor</button>
-          <button class="btn outline" type="button" onclick={() => { step = 0; view = 'advanced'; }}>Advanced setup</button>
-        </div>
-      </div>
-    {:else if status && view === 'quick'}
-      <div class="setup-card panel">
-        <header class="setup-card-head">
-          <span class="eyebrow">Recommended</span>
-          <h2>Quick Monitor</h2>
-          <p class="muted">One private passive sensor on this host. Nothing is saved or started until you confirm.</p>
-        </header>
-
-        {#if !status.allowed}
-          <div class="notice warn">
-            Setup must be finished from this host. Open <span class="code-inline">http://127.0.0.1:8787</span>
-            on the Axion machine, or tunnel the port over SSH with the command below.
-          </div>
-        {/if}
-        {#if !status.config_writable}
-          <div class="notice danger">
-            The configuration file is not writable by the Axion service. Fix <span class="code-inline">/etc/axion</span>
-            permissions or the systemd <span class="code-inline">ReadWritePaths</span> setting before continuing.
-          </div>
-        {/if}
-        {#if applyError}
-          <div class="notice danger" role="alert"><TriangleAlert size={15} /><span>{applyError}</span></div>
-        {/if}
-
-        <div class="quick-grid">
-          <article class="quick-feature">
-            <div class="row between wrap">
-              <span class="kpi-label"><Network size={13} /> Capture interface</span>
-              {#if recommended}<span class="badge accent">recommended</span>{/if}
-            </div>
-            {#if recommended}
-              <strong class="quick-value mono">{interfaceLabel(recommended.name, recommended.operstate, [...recommended.ipv4, ...recommended.ipv6])}</strong>
-              <p class="small muted">{recommendedReason}</p>
-              <div class="small muted">Backend: {backendLabel(quickBackend)} · promiscuous mode on</div>
-            {:else}
-              <strong class="quick-value">No usable interface found</strong>
-              <p class="small muted">{recommendedReason}</p>
-              <div class="small muted">Use Advanced setup to review interfaces or choose API-only explicitly.</div>
-            {/if}
-          </article>
-
-          <article class="quick-feature">
-            <span class="kpi-label"><Router size={13} /> Dashboard access</span>
-            <strong class="quick-value mono">http://{quickBind}/</strong>
-            <p class="small muted">Private on loopback with a generated management token. From another machine, forward the port over SSH:</p>
-            <div class="ssh-box">
-              <code class="mono">{quickSshCommand}</code>
-              <button class="btn ghost icon small" type="button" aria-label="Copy SSH forwarding command" title="Copy SSH forwarding command" onclick={() => void copyQuickSsh()}>
-                {#if sshCopied}<Check size={14} />{:else}<Copy size={14} />{/if}
-              </button>
-            </div>
-            <p class="hint mt-8">Replace <span class="code-inline">HOST</span> with your server alias/address. If local port 8787 is busy, change only the first port, e.g. <span class="code-inline">127.0.0.1:8788:127.0.0.1:8787</span>. Do not expose the dashboard publicly.</p>
-          </article>
-
-          <article class="quick-feature">
-            <span class="kpi-label"><CheckCircle2 size={13} /> Disk footprint</span>
-            <strong class="quick-value">Binary + small state dir</strong>
-            <p class="small muted">Axion installs its binary plus a small state/config directory for logs, audit records and bounded backups. Packet payloads are not persisted by default.</p>
-          </article>
-
-          <article class="quick-feature">
-            <span class="kpi-label"><Lock size={13} /> Blocking</span>
-            <strong class="quick-value">Off — passive monitor</strong>
-            <p class="small muted">Quick Monitor only observes and classifies; it never drops packets. WireGuard ingress and Pi-hole are off. You can preview and enable policy later.</p>
-          </article>
-        </div>
-
-        <div class="quick-actions">
-          <button
-            class="btn primary"
-            type="button"
-            onclick={() => void applyQuickMonitor()}
-            disabled={applying || !status.config_writable || !status.allowed || !recommended}
-          >
-            {#if applying}<span class="spinner"></span>{:else}<ShieldCheck size={15} />{/if}
-            {applying ? 'Applying Quick Monitor…' : 'Apply Quick Monitor'}
-          </button>
-          <button class="btn outline" type="button" onclick={() => { step = 0; view = 'advanced'; }} disabled={applying}>
-            Advanced setup
-          </button>
-          <button class="btn ghost" type="button" onclick={() => (view = 'cancelled')} disabled={applying}>
-            Cancel
-          </button>
-        </div>
-        <p class="hint mt-12">
-          Confirming writes the config with a generated management token, starts passive capture on the recommended interface and opens the readiness status card. The token is shown after setup so you can copy it; it is stored in the config file readable by root/the service, not hashed.
-        </p>
-      </div>
     {:else if status}
       <div class="setup-card panel">
         <header class="setup-card-head">
-          <div class="row wrap between">
-            <span class="eyebrow">Advanced · Step {step + 1} of {steps.length}</span>
-            <button class="btn ghost small" type="button" onclick={() => (view = 'quick')} disabled={applying}>
-              <ArrowLeft size={13} /> Quick Monitor
-            </button>
-          </div>
+          <span class="eyebrow">Step {step + 1} of {steps.length}</span>
           <h2>{steps[step].title}</h2>
           <p class="muted">{steps[step].blurb}</p>
         </header>
@@ -833,7 +601,7 @@
         {#if !status.allowed}
           <div class="notice warn">
             Setup must be finished from this host. Open <span class="code-inline">http://127.0.0.1:8787</span>
-            on the Axion machine, or tunnel the port over SSH. Use <span class="code-inline">{advancedSshCommand}</span> (change the first port if 8787 is busy).
+            on the Axion machine, or tunnel the port over SSH. Use <span class="code-inline">{sshCommand}</span> (change the first port if 8787 is busy).
           </div>
         {/if}
         {#if !status.config_writable}
@@ -849,7 +617,7 @@
               <article class="welcome-card">
                 <span class="welcome-icon"><Network size={18} /></span>
                 <h3>Pick your traffic source</h3>
-                <p>AF_PACKET, libpcap or a WireGuard tunnel. Axion shows the interfaces it can see.</p>
+                <p>AF_PACKET or libpcap. Axion shows the interfaces it can see.</p>
               </article>
               <article class="welcome-card">
                 <span class="welcome-icon"><KeyRound size={18} /></span>
@@ -859,7 +627,7 @@
               <article class="welcome-card">
                 <span class="welcome-icon"><Sparkles size={18} /></span>
                 <h3>Start inspecting</h3>
-                <p>No config editing or service restart needed for the data path.</p>
+                <p>Passive, detection-only observation. No config editing or service restart needed for the data path.</p>
               </article>
             </div>
             <div class="setup-facts">
@@ -900,7 +668,7 @@
             {#if backend === 'none'}
               <div class="notice warn" role="status">
                 <TriangleAlert size={15} />
-                <span><strong>API-only selected explicitly.</strong> The console and API will run, but no traffic is inspected and no blocking applies. Choose Auto or another capture backend to observe traffic.</span>
+                <span><strong>API-only selected explicitly.</strong> The console and API will run, but no traffic is inspected. Choose Auto or another capture backend to observe traffic.</span>
               </div>
             {/if}
             <label class="checkbox">
@@ -908,35 +676,6 @@
               Promiscuous mode (see traffic not addressed to this host)
             </label>
           {:else if step === 2}
-            <div class="choice-grid">
-              <button class="choice {mode === 'monitor' ? 'selected' : ''}" type="button" aria-pressed={mode === 'monitor'} onclick={() => (mode = 'monitor')}>
-                <span class="choice-icon"><ShieldCheck size={18} /></span>
-                <strong>Passive monitor</strong>
-                <span class="muted small">Observe and classify traffic. Never blocks packets.</span>
-              </button>
-              <button
-                class="choice {mode === 'enforce' ? 'selected' : ''}"
-                type="button"
-                aria-pressed={mode === 'enforce'}
-                disabled={!!enforceBlocked}
-                onclick={() => (mode = 'enforce')}
-              >
-                <span class="choice-icon"><Lock size={18} /></span>
-                <strong>Inline enforcement</strong>
-                <span class="muted small">{enforceBlocked ?? 'Bind NFQUEUE and apply policy verdicts. Requires queue rules.'}</span>
-              </button>
-            </div>
-            {#if mode === 'enforce'}
-              <div class="notice warn">
-                Install NFQUEUE rules first (<span class="code-inline">sudo scripts/install-nfqueue.sh fail-open 0</span>).
-                Axion never edits your firewall rules.
-              </div>
-              <label class="checkbox">
-                <input type="checkbox" bind:checked={dryRun} />
-                Dry run first (evaluate policy, accept every packet)
-              </label>
-            {/if}
-
             <div class="panel inset">
               <div class="panel-head">
                 <h3><KeyRound size={15} /> Console security</h3>
@@ -991,9 +730,9 @@
                 <div class="field">
                   <span class="label">SSH forwarding command</span>
                   <div class="ssh-box">
-                    <code class="mono">{advancedSshCommand}</code>
-                    <button class="btn ghost icon small" type="button" aria-label="Copy SSH forwarding command" title="Copy SSH forwarding command" onclick={() => void copyAdvancedSsh()}>
-                      {#if advancedSshCopied}<Check size={14} />{:else}<Copy size={14} />{/if}
+                    <code class="mono">{sshCommand}</code>
+                    <button class="btn ghost icon small" type="button" aria-label="Copy SSH forwarding command" title="Copy SSH forwarding command" onclick={() => void copySsh()}>
+                      {#if sshCopied}<Check size={14} />{:else}<Copy size={14} />{/if}
                     </button>
                   </div>
                   <span class="hint">Replace <span class="code-inline">HOST</span> with your server alias/address. If local port 8787 is busy, change only the first port.</span>
@@ -1001,74 +740,16 @@
               </div>
             </div>
           {:else if step === 3}
-            <div class="extras">
-              <section class="extra-card" class:on={wireguardEnabled}>
-                <div class="extra-head">
-                  <span class="welcome-icon"><Waypoints size={18} /></span>
-                  <div>
-                    <h3>WireGuard ingress</h3>
-                    <p class="muted small">Generate client configs and inspect decrypted tunnel traffic.</p>
-                  </div>
-                  <label class="switch">
-                    <input type="checkbox" bind:checked={wireguardEnabled} aria-label="Enable WireGuard ingress" />
-                    <span></span>
-                  </label>
-                </div>
-                {#if wireguardEnabled}
-                  <div class="field">
-                    <label for="setup-wg-endpoint">Public endpoint host</label>
-                    <input id="setup-wg-endpoint" class="input mono" bind:value={wireguardEndpoint} placeholder="vpn.example.com" spellcheck="false" />
-                    <span class="hint">The address clients dial. Leave empty only if the console is opened from a routable hostname.</span>
-                  </div>
-                  <label class="checkbox">
-                    <input type="checkbox" bind:checked={wireguardNat} />
-                    NAT tunnel clients to the Internet (nftables + IPv4 forwarding)
-                  </label>
-                  {#if !status.capabilities.cap_net_admin}
-                    <div class="notice warn">WireGuard needs CAP_NET_ADMIN and the kernel wireguard module.</div>
-                  {/if}
-                {/if}
-              </section>
-
-              <section class="extra-card" class:on={piholeEnabled}>
-                <div class="extra-head">
-                  <span class="welcome-icon"><Plug size={18} /></span>
-                  <div>
-                    <h3>Pi-hole DNS visibility</h3>
-                    <p class="muted small">Optional read-only DNS analytics and DNS-to-flow correlation.</p>
-                  </div>
-                  <label class="switch">
-                    <input type="checkbox" bind:checked={piholeEnabled} aria-label="Enable Pi-hole DNS visibility" />
-                    <span></span>
-                  </label>
-                </div>
-                {#if piholeEnabled}
-                  <div class="field">
-                    <label for="setup-pihole-url">Pi-hole URL</label>
-                    <input id="setup-pihole-url" class="input mono" bind:value={piholeUrl} placeholder="https://pihole.example.local" spellcheck="false" />
-                  </div>
-                  <div class="field">
-                    <label for="setup-pihole-password">Password / application password</label>
-                    <input id="setup-pihole-password" class="input" type="password" bind:value={piholePassword} autocomplete="off" placeholder="optional for passwordless Pi-hole" />
-                    <span class="hint">Stored in the config file; prefer AXION_PIHOLE_PASSWORD later if you rotate it.</span>
-                  </div>
-                {/if}
-              </section>
-            </div>
-            <p class="muted small">Both are optional and can be enabled later from their console pages.</p>
-          {:else if step === 4}
             <div class="review-list">
               <div><span class="muted">Traffic source</span><strong>{iface} · {backendLabel(backend)}{promiscuous ? ' · promiscuous' : ''}</strong></div>
-              <div><span class="muted">Mode</span><strong>{modeSummary}</strong></div>
               <div><span class="muted">Console</span><strong>{apiBind}{tokenEnabled ? ' · token protected' : ' · read-only'}</strong></div>
-              <div><span class="muted">WireGuard</span><strong>{wireguardEnabled ? `Enabled${wireguardNat ? ' · NAT' : ''}` : 'Disabled'}</strong></div>
-              <div><span class="muted">Pi-hole</span><strong>{piholeEnabled ? piholeUrl || 'Enabled' : 'Disabled'}</strong></div>
+              <div><span class="muted">Detection mode</span><strong>Detection only (passive, labels never alter traffic)</strong></div>
             </div>
             {#if bindChanged}
               <div class="notice warn">The console bind address changes after the next Axion restart.</div>
             {/if}
-            {#if backend === 'none' && !wireguardEnabled}
-              <div class="notice warn">API-only is explicitly selected: the console and API will start, but no traffic will be inspected and no packets can be blocked.</div>
+            {#if backend === 'none'}
+              <div class="notice warn">API-only is explicitly selected: the console and API will start, but no traffic will be inspected.</div>
             {/if}
             {#if applyError}
               <div class="notice danger" role="alert">{applyError}</div>
@@ -1197,32 +878,6 @@
     font-weight: 600;
   }
   .setup-body { min-height: 280px; }
-  .quick-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-    margin-bottom: 18px;
-  }
-  .quick-feature {
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 15px;
-    background: color-mix(in srgb, var(--panel) 82%, transparent);
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-    min-width: 0;
-  }
-  .quick-value {
-    font-size: 15px;
-    overflow-wrap: anywhere;
-  }
-  .quick-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    align-items: center;
-  }
   .ssh-box {
     display: flex;
     align-items: center;
@@ -1274,64 +929,10 @@
   }
   .setup-facts div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   .setup-facts strong { font-size: 13px; overflow-wrap: anywhere; }
-  .choice-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
-  .choice {
-    text-align: left;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 16px;
-    border-radius: 12px;
-    border: 1px solid var(--line);
-    background: var(--panel);
-    color: var(--text);
-    cursor: pointer;
-    transition: border-color 140ms ease, transform 140ms ease;
-  }
-  .choice:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); transform: translateY(-1px); }
-  .choice.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
-  .choice:disabled { opacity: 0.55; cursor: not-allowed; }
-  .choice-icon { color: var(--accent); }
   .panel.inset { background: color-mix(in srgb, var(--panel) 60%, transparent); }
   .token-row { display: flex; gap: 6px; align-items: center; }
   .token-row .input { flex: 1; min-width: 0; }
   .danger-text { color: var(--danger, #e5484d); }
-  .extras { display: flex; flex-direction: column; gap: 14px; }
-  .extra-card {
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 16px;
-    background: var(--panel);
-  }
-  .extra-card.on { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
-  .extra-head { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 10px; }
-  .extra-head h3 { margin: 0 0 3px; font-size: 15px; }
-  .extra-head > div { flex: 1; }
-  .switch { position: relative; width: 44px; height: 26px; flex: 0 0 44px; }
-  .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-  .switch span {
-    position: absolute;
-    inset: 0;
-    border-radius: 999px;
-    background: var(--line);
-    cursor: pointer;
-    transition: background 140ms ease;
-    pointer-events: none;
-  }
-  .switch span::after {
-    content: '';
-    position: absolute;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: var(--panel);
-    top: 4px;
-    left: 4px;
-    transition: transform 140ms ease;
-  }
-  .switch input:checked + span { background: var(--accent); }
-  .switch input:checked + span::after { transform: translateX(18px); }
-  .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
   .review-list {
     display: flex;
     flex-direction: column;
@@ -1416,7 +1017,7 @@
   }
   .state-guide {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
     gap: 8px;
     margin-bottom: 10px;
   }
@@ -1443,13 +1044,12 @@
     .setup-brand-foot { display: none; }
     .setup-main { padding: 20px 14px 40px; }
     .setup-card { padding: 20px; }
-    .welcome-grid, .choice-grid, .quick-grid, .scope-grid, .access-grid { grid-template-columns: 1fr; }
+    .welcome-grid, .scope-grid, .access-grid { grid-template-columns: 1fr; }
   }
   @media (max-width: 720px) {
     .status-head { flex-direction: column; }
     .status-grid { grid-template-columns: 1fr; }
     .state-guide { grid-template-columns: 1fr; }
-    .quick-actions .btn { width: 100%; }
     .setup-actions { flex-wrap: wrap; }
     .setup-actions .btn { flex: 1 1 auto; }
     .review-list > div { flex-direction: column; gap: 4px; }

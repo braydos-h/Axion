@@ -10,8 +10,7 @@ use serde_json::Value;
 use tracing_subscriber::EnvFilter;
 
 use axion::api;
-use axion::config::{Config, Mode, EXAMPLE_CONFIG};
-use axion::demo::DemoManager;
+use axion::config::{Config, EXAMPLE_CONFIG};
 use axion::engine::Engine;
 use axion::logbuf::{LogBuffer, LogLayer};
 use axion::packet::PcapReader;
@@ -25,8 +24,8 @@ use tracing_subscriber::util::SubscriberInitExt;
 #[command(
     name = "axion",
     version,
-    about = "Axion: Rust-native deep packet inspection and network enforcement",
-    long_about = "Axion classifies network traffic from observable packet metadata, detects proxy/obfuscation heuristics, evaluates policy rules and can enforce decisions through Linux NFQUEUE. Passive capture is monitoring only."
+    about = "Axion: Rust-native deep packet inspection and detection",
+    long_about = "Axion classifies network traffic from observable packet metadata, detects proxy/obfuscation heuristics and evaluates label-only detection rules. Capture is passive and never alters traffic."
 )]
 struct Cli {
     /// Configuration file (defaults: $AXION_CONFIG, ./axion.toml, /etc/axion/axion.toml)
@@ -55,8 +54,6 @@ enum Command {
     },
     /// Analyze a pcap/pcapng file offline
     Inspect(InspectArgs),
-    /// Start an isolated, unprivileged live demo server
-    Demo(DemoArgs),
     /// Print or check configuration
     Config {
         #[command(subcommand)]
@@ -66,27 +63,6 @@ enum Command {
     Doctor(DoctorArgs),
     /// Query strict machine-readable readiness from a running Axion API
     Readiness(ReadinessArgs),
-    /// Query and manage persisted traffic history
-    History {
-        #[command(subcommand)]
-        command: HistoryCommand,
-    },
-    /// Privileged updater helper (invoked by axion-updater.service)
-    #[command(name = "updater-helper", hide = true)]
-    UpdaterHelper(UpdaterHelperArgs),
-}
-
-#[derive(clap::Args)]
-struct UpdaterHelperArgs {
-    /// Directory containing the untrusted request.json (default: /var/lib/axion-updater/requests)
-    #[arg(long, env = "AXION_UPDATER_REQUEST_DIR", value_name = "DIR")]
-    request_dir: Option<PathBuf>,
-    /// Root-owned updater state directory (default: /var/lib/axion-updater/state)
-    #[arg(long, env = "AXION_UPDATER_STATE_DIR", value_name = "DIR")]
-    state_dir: Option<PathBuf>,
-    /// Protected installer copy (default: /usr/local/lib/axion/install.sh)
-    #[arg(long, env = "AXION_UPDATER_INSTALLER", value_name = "FILE")]
-    installer: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -112,102 +88,11 @@ struct DoctorArgs {
     json: bool,
 }
 
-#[derive(Subcommand)]
-#[allow(clippy::large_enum_variant)]
-enum HistoryCommand {
-    /// Show persistence/durability/backlog/loss statistics
-    Stats {
-        #[arg(long)]
-        api: Option<SocketAddr>,
-        #[arg(long)]
-        token: Option<String>,
-    },
-    /// Query records with filters and deterministic cursor pagination
-    Query {
-        #[arg(long)]
-        api: Option<SocketAddr>,
-        #[arg(long)]
-        token: Option<String>,
-        #[arg(long)]
-        from_ms: Option<u64>,
-        #[arg(long)]
-        to_ms: Option<u64>,
-        #[arg(long)]
-        address: Option<String>,
-        #[arg(long)]
-        src: Option<String>,
-        #[arg(long)]
-        dst: Option<String>,
-        #[arg(long)]
-        port: Option<u16>,
-        #[arg(long)]
-        protocol: Option<String>,
-        #[arg(long)]
-        rule: Option<String>,
-        #[arg(long)]
-        verdict: Option<String>,
-        #[arg(long)]
-        blocked: Option<bool>,
-        #[arg(long)]
-        source: Option<String>,
-        #[arg(long)]
-        zone: Option<String>,
-        #[arg(long)]
-        interface: Option<String>,
-        #[arg(long)]
-        cursor: Option<String>,
-        #[arg(long, default_value_t = 100)]
-        limit: usize,
-    },
-    /// Daily upload/download totals (finalized records only)
-    Daily {
-        #[arg(long)]
-        api: Option<SocketAddr>,
-        #[arg(long)]
-        token: Option<String>,
-        #[arg(long)]
-        from_ms: Option<u64>,
-        #[arg(long)]
-        to_ms: Option<u64>,
-    },
-    /// Purge all or older than --before-ms records
-    Purge {
-        #[arg(long)]
-        api: Option<SocketAddr>,
-        #[arg(long)]
-        token: Option<String>,
-        #[arg(long)]
-        all: bool,
-        #[arg(long)]
-        before_ms: Option<u64>,
-    },
-    /// Update persisted retention limits
-    Retention {
-        #[arg(long)]
-        api: Option<SocketAddr>,
-        #[arg(long)]
-        token: Option<String>,
-        #[arg(long)]
-        max_age_days: u64,
-        #[arg(long)]
-        max_bytes_mb: u64,
-    },
-}
-
 #[derive(clap::Args)]
 struct StartArgs {
     /// Capture interface (overrides config)
     #[arg(short, long)]
     interface: Option<String>,
-    /// monitor or enforce
-    #[arg(long)]
-    mode: Option<String>,
-    /// Evaluate policy but accept every packet
-    #[arg(long)]
-    dry_run: bool,
-    /// Use NFQUEUE inline mode even in monitor mode (enables runtime switching)
-    #[arg(long)]
-    inline: bool,
     /// Disable the management API
     #[arg(long)]
     no_api: bool,
@@ -276,19 +161,6 @@ struct InspectArgs {
     bind: Option<SocketAddr>,
 }
 
-#[derive(clap::Args)]
-struct DemoArgs {
-    /// Address for the demo dashboard/API (defaults to api.bind)
-    #[arg(long, value_name = "ADDR")]
-    bind: Option<SocketAddr>,
-    /// Optional request token (demo controls are still isolated either way)
-    #[arg(long, env = "AXION_DEMO_TOKEN")]
-    token: Option<String>,
-    /// Maximum concurrent playback sessions
-    #[arg(long, default_value_t = 4)]
-    max_sessions: usize,
-}
-
 #[derive(Subcommand)]
 enum ConfigCommand {
     /// Print the documented example configuration
@@ -333,17 +205,6 @@ async fn main() -> Result<()> {
             init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
             run_inspect(args, config, path, log_buffer).await
         }
-        Command::Demo(args) => {
-            // Do not pick up an ambient production config implicitly. Demo mode
-            // uses built-in safe defaults unless the operator names a config.
-            let config = if explicit_config {
-                load_config(&path, true)?
-            } else {
-                Config::default()
-            };
-            init_logging("info", cli.verbose, Arc::clone(&log_buffer));
-            run_demo(args, config).await
-        }
         Command::Config { command } => {
             init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
             match command {
@@ -355,10 +216,9 @@ async fn main() -> Result<()> {
                     let config = load_config(&path, explicit_config)?;
                     Rules::from_config(&config)?;
                     println!(
-                        "configuration valid: {} rules, {} flows max, mode {}",
+                        "configuration valid: {} rules, {} flows max",
                         config.rules.len(),
-                        config.general.max_flows,
-                        config.general.mode
+                        config.general.max_flows
                     );
                     Ok(())
                 }
@@ -372,20 +232,6 @@ async fn main() -> Result<()> {
         Command::Readiness(args) => {
             init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
             run_readiness(args, &path)
-        }
-        Command::History { command } => {
-            init_logging("warn", cli.verbose, Arc::clone(&log_buffer));
-            run_history(command, &path)
-        }
-        Command::UpdaterHelper(args) => {
-            init_logging("info", cli.verbose, Arc::clone(&log_buffer));
-            let defaults = axion::updates::UpdateOptions::default();
-            let paths = axion::updates::helper::HelperPaths {
-                request_dir: args.request_dir.unwrap_or(defaults.request_dir),
-                state_dir: args.state_dir.unwrap_or(defaults.helper_state_dir),
-                installer_path: args.installer.unwrap_or(defaults.installer_path),
-            };
-            axion::updates::helper::run(&paths)
         }
     }
 }
@@ -419,160 +265,6 @@ fn load_config(path: &Path, explicit: bool) -> Result<Config> {
     loaded.with_context(|| format!("load configuration {}", path.display()))
 }
 
-fn api_cli_call(
-    config: &Config,
-    api: Option<SocketAddr>,
-    token: Option<String>,
-    method: &str,
-    path: &str,
-    body: Option<&str>,
-) -> Result<Value> {
-    let addr = api_addr(config, api);
-    let token = token.or_else(|| config.api.token.clone());
-    let (status, body) = http_call(addr, method, path, token.as_deref(), body)?;
-    if !(200..300).contains(&status) {
-        bail!(
-            "Axion API returned HTTP {status}: {}",
-            api_error_message(&body)
-        );
-    }
-    if body.trim().is_empty() {
-        Ok(Value::Null)
-    } else {
-        serde_json::from_str(&body).context("parse API JSON response")
-    }
-}
-
-fn url_encode(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(*byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-fn build_query(pairs: &[(&str, Option<String>)]) -> String {
-    let mut parts = Vec::new();
-    for (key, value) in pairs {
-        if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
-            parts.push(format!("{key}={}", url_encode(value)));
-        }
-    }
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", parts.join("&"))
-    }
-}
-
-fn run_history(command: HistoryCommand, path: &Path) -> Result<()> {
-    let config = load_config(path, path.exists())?;
-    let (api, token, method, endpoint, body) = match command {
-        HistoryCommand::Stats { api, token } => {
-            (api, token, "GET", "/api/v1/history/stats".to_string(), None)
-        }
-        HistoryCommand::Query {
-            api,
-            token,
-            from_ms,
-            to_ms,
-            address,
-            src,
-            dst,
-            port,
-            protocol,
-            rule,
-            verdict,
-            blocked,
-            source,
-            zone,
-            interface,
-            cursor,
-            limit,
-        } => {
-            let query = build_query(&[
-                ("from_ms", from_ms.map(|v| v.to_string())),
-                ("to_ms", to_ms.map(|v| v.to_string())),
-                ("address", address),
-                ("src", src),
-                ("dst", dst),
-                ("port", port.map(|v| v.to_string())),
-                ("protocol", protocol),
-                ("rule", rule),
-                ("verdict", verdict),
-                ("blocked", blocked.map(|v| v.to_string())),
-                ("traffic_source", source),
-                ("zone", zone),
-                ("interface", interface),
-                ("cursor", cursor),
-                ("limit", Some(limit.to_string())),
-            ]);
-            (api, token, "GET", format!("/api/v1/history{query}"), None)
-        }
-        HistoryCommand::Daily {
-            api,
-            token,
-            from_ms,
-            to_ms,
-        } => {
-            let query = build_query(&[
-                ("from_ms", from_ms.map(|v| v.to_string())),
-                ("to_ms", to_ms.map(|v| v.to_string())),
-            ]);
-            (
-                api,
-                token,
-                "GET",
-                format!("/api/v1/history/daily{query}"),
-                None,
-            )
-        }
-        HistoryCommand::Purge {
-            api,
-            token,
-            all,
-            before_ms,
-        } => {
-            let body = serde_json::to_string(&serde_json::json!({
-                "all": all,
-                "before_ms": before_ms,
-            }))?;
-            (
-                api,
-                token,
-                "POST",
-                "/api/v1/history/purge".to_string(),
-                Some(body),
-            )
-        }
-        HistoryCommand::Retention {
-            api,
-            token,
-            max_age_days,
-            max_bytes_mb,
-        } => {
-            let body = serde_json::to_string(&serde_json::json!({
-                "max_age_days": max_age_days,
-                "max_bytes_mb": max_bytes_mb,
-            }))?;
-            (
-                api,
-                token,
-                "POST",
-                "/api/v1/history/retention".to_string(),
-                Some(body),
-            )
-        }
-    };
-    let value = api_cli_call(&config, api, token, method, &endpoint, body.as_deref())?;
-    println!("{}", serde_json::to_string_pretty(&value)?);
-    Ok(())
-}
-
 fn run_doctor(config: Config, path: &Path, args: DoctorArgs) -> Result<()> {
     use axion::diagnostics::{capabilities, doctor, interfaces, DoctorInputs};
     let interfaces = interfaces();
@@ -584,7 +276,6 @@ fn run_doctor(config: Config, path: &Path, args: DoctorArgs) -> Result<()> {
             config: &config,
             capture_running: false,
             capture_error: None,
-            enforcement_running: false,
             capture_source: None,
             config_writable: axion::runtime::config_path_is_writable(path),
             token_configured: config.api.token.is_some(),
@@ -606,9 +297,8 @@ fn run_doctor(config: Config, path: &Path, args: DoctorArgs) -> Result<()> {
     }
     println!("Axion preflight (this process)");
     println!(
-        "  config: {}  mode: {}  api token: {}",
+        "  config: {}  mode: detect  api token: {}",
         path.display(),
-        config.general.mode,
         if config.api.token.is_some() {
             "configured"
         } else {
@@ -616,12 +306,8 @@ fn run_doctor(config: Config, path: &Path, args: DoctorArgs) -> Result<()> {
         }
     );
     println!(
-        "  capabilities: root={} cap_net_raw={} cap_net_admin={} libpcap={} nft={}",
-        capabilities.is_root,
-        capabilities.cap_net_raw,
-        capabilities.cap_net_admin,
-        capabilities.libpcap_present,
-        capabilities.nft_present
+        "  capabilities: root={} cap_net_raw={} libpcap={}",
+        capabilities.is_root, capabilities.cap_net_raw, capabilities.libpcap_present
     );
     for check in &checks {
         let tag = match check.status.as_str() {
@@ -665,24 +351,22 @@ fn run_readiness(args: ReadinessArgs, path: &Path) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         println!(
-            "Axion readiness: {} ({})  version={}  mode={} (configured {})  backend={}  interface={}",
+            "Axion readiness: {} ({})  version={}  mode={}  backend={}  interface={}",
             if ready { "READY" } else { "NOT READY" },
             state,
             value["version"].as_str().unwrap_or("?"),
-            value["effective_mode"].as_str().unwrap_or("?"),
-            value["configured_mode"].as_str().unwrap_or("?"),
+            value["mode"].as_str().unwrap_or("detect"),
             value["backend"].as_str().unwrap_or("?"),
             value["interface"].as_str().unwrap_or("?")
         );
         println!(
-            "  console={}  packets={}  last_packet_age_ms={}  restart_pending={}",
+            "  console={}  packets={}  last_packet_age_ms={}",
             value["console_url"].as_str().unwrap_or("?"),
             value["packets_total"].as_u64().unwrap_or(0),
             value["last_packet_age_ms"]
                 .as_u64()
                 .map(|v| v.to_string())
-                .unwrap_or_else(|| "never".to_string()),
-            value["restart_pending"].as_bool().unwrap_or(false)
+                .unwrap_or_else(|| "never".to_string())
         );
         if let Some(command) = value["ssh_forward_command"].as_str() {
             println!("  ssh forward: {command}");
@@ -734,36 +418,13 @@ async fn run_start(
     path: PathBuf,
     log_buffer: Arc<LogBuffer>,
 ) -> Result<()> {
-    let interface_override = args.interface.clone();
     if let Some(interface) = args.interface {
         config.capture.interface = interface;
-    }
-    if let Some(mode) = args.mode {
-        config.general.mode = match mode.as_str() {
-            "monitor" => Mode::Monitor,
-            "enforce" => Mode::Enforce,
-            other => bail!("unknown mode {other:?}; expected monitor or enforce"),
-        };
-    }
-    if args.dry_run {
-        config.general.dry_run = true;
     }
     if args.no_api {
         config.api.enabled = false;
     }
-    let inline = args.inline || config.general.mode == Mode::Enforce;
-    if inline && config.capture.pcap_file.is_some() {
-        bail!("inline NFQUEUE mode cannot replay a pcap file; use `axion inspect`");
-    }
     config.validate()?;
-    if let Some(interface) = interface_override.as_deref() {
-        if inline {
-            tracing::warn!(
-                interface,
-                "interface is ignored in inline NFQUEUE mode; queue rules define the traffic path"
-            );
-        }
-    }
 
     let config = Arc::new(config);
     let telemetry = Arc::new(Telemetry::new(
@@ -772,16 +433,7 @@ async fn run_start(
         config.general.event_capacity,
     ));
     let rules = RuleStore::new(path.clone(), &config)?;
-    // Inline mode opens NFQUEUE inside Runtime::start_initial before the API
-    // accepts requests. Passing inline here only lets engine construction
-    // validate an enforce-mode configuration.
-    let engine = Engine::new(
-        Arc::clone(&config),
-        rules,
-        Arc::clone(&telemetry),
-        inline,
-        if inline { "nfqueue" } else { "none" },
-    )?;
+    let engine = Engine::new(Arc::clone(&config), rules, Arc::clone(&telemetry), "none")?;
     let state_dir = args
         .state_dir
         .clone()
@@ -793,22 +445,15 @@ async fn run_start(
         log_buffer,
     )?;
     runtime
-        .start_initial(inline)
+        .start_initial()
         .with_context(|| "start the packet data path")?;
 
     let (api_shutdown, api_rx) = tokio::sync::oneshot::channel();
     let api_handle = if config.api.enabled {
-        let demo_manager = DemoManager::new(4);
         Some(
-            api::serve_runtime(
-                Arc::clone(&runtime),
-                &config.api,
-                Some(demo_manager),
-                false,
-                api_rx,
-            )
-            .await
-            .with_context(|| format!("start management API on {}", config.api.bind))?,
+            api::serve_runtime(Arc::clone(&runtime), &config.api, api_rx)
+                .await
+                .with_context(|| format!("start management API on {}", config.api.bind))?,
         )
     } else {
         drop(api_rx);
@@ -823,8 +468,6 @@ async fn run_start(
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
-        mode = %engine.mode(),
-        can_enforce = engine.can_enforce(),
         backend = %engine.backend(),
         capture = %engine.capture_source(),
         workers = engine.capture_workers(),
@@ -835,11 +478,8 @@ async fn run_start(
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "disabled".to_string()),
         config_writable = runtime.config_writable,
-        "Axion started"
+        "Axion started (detection-only passive capture)"
     );
-    if !engine.can_enforce() {
-        tracing::info!("passive monitoring only: Axion will never block packets in this mode");
-    }
 
     let runtime_for_hup = Arc::clone(&runtime);
     let hup = tokio::spawn(async move {
@@ -894,18 +534,11 @@ async fn run_start(
                     tracing::info!("capture source finished; shutting down");
                     break;
                 }
-                if runtime.enforcement_attached() && !runtime.enforcement_running() {
-                    tracing::error!(
-                        "NFQUEUE enforcement loop stopped unexpectedly; shutting down for supervisor/kernel fail policy"
-                    );
-                    break;
-                }
             }
         }
     }
 
-    // Stop accepting management requests first, then inline verdicts, then
-    // capture. The order keeps the dashboard responsive during a short drain.
+    // Stop accepting management requests first, then stop capture.
     if let Some(handle) = api_handle {
         let _ = api_shutdown.send(());
         if tokio::time::timeout(Duration::from_secs(3), handle.wait())
@@ -921,103 +554,6 @@ async fn run_start(
     hup.abort();
     engine.maintenance();
     tracing::info!("Axion stopped");
-    Ok(())
-}
-
-async fn run_demo(args: DemoArgs, mut config: Config) -> Result<()> {
-    // Demo mode deliberately uses a fresh, monitor-only runtime. Capture
-    // settings, rules and policy state from an operator config are not reused.
-    config.general.mode = Mode::Monitor;
-    config.general.dry_run = true;
-    config.capture.backend = axion::config::CaptureBackend::None;
-    config.capture.pcap_file = None;
-    config.rules.clear();
-    config.policy.allowlist_cidrs.clear();
-    config.policy.blocklist_cidrs.clear();
-    config.policy.default_action = axion::config::Action::Allow;
-    config.telemetry.log_detections = false;
-    config.api.enabled = true;
-    config.api.allow_insecure_remote = true;
-    // Demo mode never performs real external network calls. The simulated
-    // Pi-hole banner is rendered from deterministic in-memory demo data only.
-    config.integrations.pihole.enabled = false;
-    config.integrations.pihole.password = None;
-    config.wireguard.enabled = false;
-    if let Some(bind) = args.bind {
-        config.api.bind = bind;
-    }
-    if let Some(token) = args.token {
-        config.api.token = Some(token);
-    }
-    if config.api.token.is_none() {
-        if let Ok(token) = std::env::var("AXION_API_TOKEN") {
-            if !token.is_empty() {
-                config.api.token = Some(token);
-            }
-        }
-    }
-    if config.api.token.as_deref() == Some("") {
-        config.api.token = None;
-    }
-    config.validate()?;
-
-    let config = Arc::new(config);
-    let telemetry = Arc::new(Telemetry::new(60, 1000, 64));
-    let rules = RuleStore::new(PathBuf::from("<demo-server>"), &config)?;
-    let engine = Engine::new(Arc::clone(&config), rules, telemetry, false, "demo-server")?;
-    engine.set_capture_info("demo:no-capture", 0);
-    let manager = DemoManager::new(args.max_sessions);
-    let max_sessions = manager.max_sessions();
-    let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
-    let handle = api::serve_with_demo(
-        Arc::clone(&engine),
-        &config.api,
-        Some(manager),
-        true,
-        shutdown_rx,
-    )
-    .await
-    .with_context(|| format!("start demo API on {}", config.api.bind))?;
-
-    let shown = api_addr(&config, Some(handle.addr));
-    println!();
-    println!("  AXION LIVE DEMOS");
-    println!("  Dashboard: http://{shown}/");
-    println!("  Mode:      demo-only, isolated, no capture, no enforcement");
-    println!("  Sessions:  up to {max_sessions} concurrent, isolated per browser demo");
-    println!("  Data:      embedded deterministic pcap fixtures");
-    println!("  Safety:    no root, no NFQUEUE, no firewall changes, no external network");
-    println!("  Stop:      Ctrl-C");
-    println!();
-    if !handle.addr.ip().is_loopback() {
-        if config.api.token.is_some() {
-            println!("  Note: a management token is required for API access.");
-        } else {
-            println!(
-                "  Note: bound to a non-loopback address. Production management is disabled; \
-                 place a TLS reverse proxy and rate limiting in front of this demo server."
-            );
-        }
-    }
-
-    let ctrl_c = tokio::signal::ctrl_c();
-    tokio::pin!(ctrl_c);
-    #[cfg(unix)]
-    {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! {
-            _ = &mut ctrl_c => {},
-            _ = term.recv() => {},
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        ctrl_c.await?;
-    }
-
-    println!("Stopping demo server and releasing playback sessions…");
-    let _ = shutdown.send(());
-    handle.wait().await;
     Ok(())
 }
 
@@ -1038,15 +574,9 @@ fn run_status(args: StatusArgs, path: &Path) -> Result<()> {
     }
     let value: Value = serde_json::from_str(&body).context("parse status JSON")?;
     println!(
-        "Axion {}  mode={}  backend={}  enforcement={}",
+        "Axion {}  mode=detect  backend={}",
         value["version"].as_str().unwrap_or("?"),
-        value["mode"].as_str().unwrap_or("?"),
-        value["backend"].as_str().unwrap_or("?"),
-        if value["enforcement_active"].as_bool().unwrap_or(false) {
-            "ACTIVE"
-        } else {
-            "off"
-        }
+        value["backend"].as_str().unwrap_or("?")
     );
     println!(
         "  capture={}  workers={}  active_flows={}  rules={}",
@@ -1065,9 +595,7 @@ fn run_status(args: StatusArgs, path: &Path) -> Result<()> {
         m["bps"].as_f64().unwrap_or(0.0)
     );
     println!(
-        "  blocked_flows={} dropped_packets={} detections={} parse_errors={} capture_drops={}",
-        m["blocked_flows"].as_u64().unwrap_or(0),
-        m["dropped_packets"].as_u64().unwrap_or(0),
+        "  detections={} parse_errors={} capture_drops={}",
         m["detections_total"].as_u64().unwrap_or(0),
         m["parse_errors"].as_u64().unwrap_or(0),
         m["capture_drops"].as_u64().unwrap_or(0)
@@ -1111,17 +639,12 @@ fn run_rules(command: RulesCommand, path: &Path) -> Result<()> {
             let value: Value = serde_json::from_str(&body)?;
             let rules = value["rules"].as_array().cloned().unwrap_or_default();
             println!(
-                "{} rules compiled (allowlist {}, blocklist {}), default={}",
+                "{} rules compiled (allowlist {})",
                 value["compiled_count"].as_u64().unwrap_or(0),
                 value["allowlist_cidrs"]
                     .as_array()
                     .map(|v| v.len())
-                    .unwrap_or(0),
-                value["blocklist_cidrs"]
-                    .as_array()
-                    .map(|v| v.len())
-                    .unwrap_or(0),
-                value["default_action"].as_str().unwrap_or("?")
+                    .unwrap_or(0)
             );
             for rule in rules {
                 let matcher = rule.get("match").cloned().unwrap_or(Value::Null);
@@ -1159,10 +682,9 @@ fn run_rules(command: RulesCommand, path: &Path) -> Result<()> {
         RulesCommand::Validate => {
             let rules = Rules::from_config(&config)?;
             println!(
-                "configuration valid: {} compiled rules, {} allowlist CIDRs, {} blocklist CIDRs",
+                "configuration valid: {} compiled rules, {} allowlist CIDRs",
                 rules.rule_count(),
-                rules.allowlist_len(),
-                rules.blocklist_len()
+                rules.allowlist_len()
             );
             Ok(())
         }
@@ -1245,10 +767,8 @@ async fn run_inspect(
         report.metrics.fragment_drops
     );
     println!(
-        "  detections: {}  finalized flows: {}  processing: {} ms  would-block decisions were evaluated but NOT enforced",
-        report.metrics.detections_total,
-        report.finalized_total,
-        report.processing_ms
+        "  detections: {}  finalized flows: {}  processing: {} ms",
+        report.metrics.detections_total, report.finalized_total, report.processing_ms
     );
     let protocols = report
         .metrics
@@ -1340,8 +860,6 @@ async fn run_inspect_serve(
             "inspect --serve is a zero-privilege local workbench and only binds loopback addresses"
         );
     }
-    config.general.mode = Mode::Monitor;
-    config.general.dry_run = true;
     config.general.setup_wizard = false;
     config.api.enabled = true;
     config.api.bind = bind;
@@ -1349,9 +867,6 @@ async fn run_inspect_serve(
     config.api.allow_insecure_remote = false;
     // The offline workbench makes no outbound network calls and never touches
     // kernel networking.
-    config.integrations.pihole.enabled = false;
-    config.integrations.pihole.password = None;
-    config.wireguard.enabled = false;
     config.validate()?;
 
     let config = Arc::new(config);
@@ -1365,7 +880,6 @@ async fn run_inspect_serve(
         Arc::clone(&config),
         rules,
         Arc::clone(&telemetry),
-        false,
         "pcap-file",
     )?;
     engine.set_replay_clock(true);
@@ -1385,7 +899,7 @@ async fn run_inspect_serve(
     let runtime = Runtime::new(Arc::clone(&engine), config_path, None, log_buffer)?;
     let api_config = config.api.clone();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let handle = api::serve_runtime(Arc::clone(&runtime), &api_config, None, false, shutdown_rx)
+    let handle = api::serve_runtime(Arc::clone(&runtime), &api_config, shutdown_rx)
         .await
         .with_context(|| format!("start inspect console on {bind}"))?;
     let shown = api_addr(&config, Some(handle.addr));
@@ -1396,7 +910,7 @@ async fn run_inspect_serve(
     println!("  console: http://{shown}/");
     println!();
     println!("  Read-only: this local workbench has no management token, no capture");
-    println!("  socket, no enforcement and no outbound network calls. Press Ctrl-C to stop.");
+    println!("  socket and no outbound network calls. Press Ctrl-C to stop.");
     println!();
 
     #[cfg(unix)]

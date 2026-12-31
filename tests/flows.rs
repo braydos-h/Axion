@@ -1,8 +1,9 @@
 //! End-to-end flow, reassembly and policy tests across multiple packets.
+#![allow(clippy::field_reassign_with_default)]
 
 use std::sync::Arc;
 
-use axion::config::{Action, Config, MatchConfig, Mode, RuleConfig};
+use axion::config::{Action, Config, MatchConfig, RuleConfig};
 use axion::engine::Engine;
 use axion::packet::LinkType;
 use axion::rules::RuleStore;
@@ -39,19 +40,16 @@ fn tcp_frame(
 fn engine(config: Config) -> Arc<Engine> {
     let telemetry = Arc::new(Telemetry::new(10, 1000, 64));
     let rules = RuleStore::new("tests-flows.toml".into(), &config).unwrap();
-    Engine::new(Arc::new(config), rules, telemetry, true, "test").unwrap()
+    Engine::new(Arc::new(config), rules, telemetry, "test").unwrap()
 }
 
 #[test]
 fn out_of_order_tcp_reassembly_and_sni_rule() {
     let mut config = Config::default();
-    config.general.mode = Mode::Enforce;
-    config.firewall.bypass_cidrs.clear();
-    config.firewall.bypass_tcp_ports.clear();
     config.rules = vec![RuleConfig {
-        name: "block-sni".into(),
+        name: "log-sni".into(),
         priority: 100,
-        action: Action::Drop,
+        action: Action::Log,
         enabled: true,
         log: true,
         matcher: MatchConfig {
@@ -98,47 +96,25 @@ fn out_of_order_tcp_reassembly_and_sni_rule() {
         0x18,
         &hello[..split],
     );
-    assert!(
-        !engine
-            .process_link_frame(LinkType::Ethernet, &syn, None)
-            .blocked
-    );
-    assert!(
-        !engine
-            .process_link_frame(LinkType::Ethernet, &second, None)
-            .blocked
-    );
+    engine.process_link_frame(LinkType::Ethernet, &syn, None);
+    engine.process_link_frame(LinkType::Ethernet, &second, None);
     let result = engine.process_link_frame(LinkType::Ethernet, &first, None);
-    assert!(
-        result.blocked,
+    assert_eq!(
+        result.action,
+        Action::Log,
         "SNI should resolve after out-of-order reassembly: {result:?}"
     );
-    assert_eq!(result.matched_rule.as_deref(), Some("block-sni"));
+    assert_eq!(result.matched_rule.as_deref(), Some("log-sni"));
 
     let snapshots = engine.snapshot_flows(10);
     assert_eq!(snapshots.len(), 1);
     assert_eq!(snapshots[0].sni.as_deref(), Some("api.blocked.example"));
-    assert!(snapshots[0].blocked);
-
-    // Reverse-direction packets inherit the flow verdict.
-    let reverse = tcp_frame(
-        [198, 51, 100, 20],
-        [192, 0, 2, 10],
-        443,
-        40000,
-        5000,
-        0x18,
-        b"response",
-    );
-    let result = engine.process_link_frame(LinkType::Ethernet, &reverse, None);
-    assert!(result.blocked);
+    assert_eq!(snapshots[0].action, "log");
 }
 
 #[test]
 fn in_order_split_client_hello_is_reanalysed() {
-    let mut config = Config::default();
-    config.firewall.bypass_cidrs.clear();
-    config.firewall.bypass_tcp_ports.clear();
+    let config = Config::default();
     let engine = engine(config);
     let hello = axion::protocols::test_utils::client_hello(
         "split.example.com",
@@ -185,8 +161,6 @@ fn fingerprint_rule_matches_only_a_complete_reassembled_hello() {
     let hello = axion::protocols::test_utils::client_hello("rule.example", &["h2"], 0x0304);
     let expected = axion::protocols::tls::parse_tls(&hello).unwrap();
     let mut config = Config::default();
-    config.firewall.bypass_cidrs.clear();
-    config.firewall.bypass_tcp_ports.clear();
     config.rules = vec![RuleConfig {
         name: "test-tls-fingerprint".into(),
         action: Action::Monitor,
@@ -214,7 +188,7 @@ fn fingerprint_rule_matches_only_a_complete_reassembled_hello() {
         let flows = engine.snapshot_flows(1);
         let expected_rule = (seq > 1).then_some("test-tls-fingerprint");
         assert_eq!(flows[0].matched_rule.as_deref(), expected_rule);
-        assert!(!flows[0].blocked);
+        assert_eq!(flows[0].action, if seq > 1 { "monitor" } else { "allow" });
     }
 }
 
@@ -274,11 +248,8 @@ fn short_server_hello_is_observed_after_large_client_hello() {
 }
 
 #[test]
-fn benign_tls_is_not_auto_blocked_by_weak_heuristics() {
-    let mut config = Config::default();
-    config.general.mode = Mode::Enforce;
-    config.firewall.bypass_cidrs.clear();
-    config.firewall.bypass_tcp_ports.clear();
+fn benign_tls_is_not_monitored_by_weak_heuristics() {
+    let config = Config::default();
     let engine = engine(config);
     let hello =
         axion::protocols::test_utils::client_hello("www.example.com", &["h2", "http/1.1"], 0x0304);
@@ -293,7 +264,7 @@ fn benign_tls_is_not_auto_blocked_by_weak_heuristics() {
     );
     for _ in 0..3 {
         let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
-        assert!(!result.blocked);
+        assert_eq!(result.action, Action::Allow);
     }
     let flows = engine.snapshot_flows(10);
     assert_eq!(flows[0].proxy_score, 0.0);
@@ -305,11 +276,8 @@ fn benign_tls_is_not_auto_blocked_by_weak_heuristics() {
 }
 
 #[test]
-fn plaintext_connect_is_blocked_in_enforce_mode() {
-    let mut config = Config::default();
-    config.general.mode = Mode::Enforce;
-    config.firewall.bypass_cidrs.clear();
-    config.firewall.bypass_tcp_ports.clear();
+fn plaintext_connect_is_detected_and_monitored() {
+    let config = Config::default();
     let engine = engine(config);
     let payload = b"CONNECT attacker.example:443 HTTP/1.1\r\nHost: attacker.example:443\r\n\r\n";
     let frame = tcp_frame(
@@ -322,9 +290,9 @@ fn plaintext_connect_is_blocked_in_enforce_mode() {
         payload,
     );
     let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
-    assert!(result.blocked);
+    assert_eq!(result.action, Action::Monitor);
     assert_eq!(
         result.matched_rule.as_deref(),
-        Some("builtin:auto-block-proxy")
+        Some("builtin:monitor-suspicion")
     );
 }

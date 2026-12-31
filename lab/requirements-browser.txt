@@ -1,6 +1,0 @@
-# Playwright pins its managed Chromium, Firefox and WebKit revisions.
-playwright==1.51.0
-# Explicit pins for the controlled HTTP/2 origin and its dependencies.
-h2==4.2.0
-hpack==4.1.0
-hyperframe==6.1.0

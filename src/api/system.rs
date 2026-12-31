@@ -1,8 +1,6 @@
-//! System, diagnostics, logs, audit, capture/enforcement control endpoints.
+//! System, diagnostics, logs, audit, passive capture control and readiness endpoints.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
-
 use std::time::Duration;
 
 use axum::extract::{Query, State};
@@ -10,10 +8,8 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
-
 use toml_edit::{DocumentMut, Item};
 
-use crate::config::{Action, Mode};
 use crate::diagnostics::{self, DoctorInputs};
 use crate::runtime::Runtime;
 
@@ -33,22 +29,15 @@ pub(crate) fn router() -> Router<ApiState> {
         .route("/api/v1/capture/stop", post(capture_stop))
         .route("/api/v1/capture/restart", post(capture_restart))
         .route("/api/v1/capture/configure", post(capture_configure))
-        .route("/api/v1/enforcement", get(enforcement_endpoint))
-        .route("/api/v1/enforcement/start", post(enforcement_start))
-        .route("/api/v1/enforcement/stop", post(enforcement_stop))
-        .route("/api/v1/enforcement/restart", post(enforcement_restart))
-        .route("/api/v1/enforcement/mode", post(set_mode_v1))
-        .route("/api/v1/enforcement/dry-run", post(set_dry_run_v1))
-        .route("/api/v1/enforcement/disarm", post(disarm))
-        .route("/api/v1/enforcement/impact", get(impact))
         .route("/api/v1/readiness", get(readiness_endpoint))
         .route("/api/v1/readiness/test", post(readiness_test))
 }
 
 fn require_runtime(state: &ApiState) -> Result<Arc<Runtime>, ApiError> {
-    state.runtime.clone().ok_or_else(|| {
-        ApiError::forbidden("this endpoint requires the full runtime (not demo-only mode)")
-    })
+    state
+        .runtime
+        .clone()
+        .ok_or_else(|| ApiError::forbidden("this endpoint requires the full runtime"))
 }
 
 fn audit(
@@ -79,17 +68,12 @@ fn about_json() -> Value {
         "repository": "https://github.com/braydos-h/Axion",
         "releases": "https://github.com/braydos-h/Axion/releases",
         "debug": cfg!(debug_assertions),
-        "outbound_update_check": false,
+        "mode": "detect",
     })
 }
 
-async fn about(State(state): State<ApiState>) -> Json<Value> {
-    let mut value = about_json();
-    value["mode"] = json!(state.engine.mode().to_string());
-    value["demo_only"] = json!(state.demo_only);
-    value["outbound_update_check"] = json!(state.engine.config().updates.auto_check);
-    value["manual_update_check"] = json!(true);
-    Json(value)
+async fn about() -> Json<Value> {
+    Json(about_json())
 }
 
 async fn interfaces_endpoint(State(_state): State<ApiState>) -> Result<Json<Value>, ApiError> {
@@ -110,13 +94,11 @@ fn doctor_checks(
     let interfaces = diagnostics::interfaces();
     let capabilities = diagnostics::capabilities();
     let capture = runtime.capture_state();
-    let enforcement = runtime.enforcement_running();
     let checks = diagnostics::doctor(
         &DoctorInputs {
             config: &config,
             capture_running: capture.running,
             capture_error: capture.last_error.as_deref(),
-            enforcement_running: enforcement,
             capture_source: Some(capture.source.as_str()),
             config_writable: runtime.config_writable,
             token_configured: config.api.token.is_some(),
@@ -132,16 +114,11 @@ async fn doctor_endpoint(State(state): State<ApiState>) -> Result<Json<Value>, A
     let runtime = require_runtime(&state)?;
     let value = tokio::task::spawn_blocking(move || {
         let (checks, interfaces, capabilities) = doctor_checks(&runtime);
-        let wireguard = runtime
-            .wireguard
-            .snapshot(&runtime.engine.config().wireguard, true);
         json!({
             "checks": checks,
             "interfaces": interfaces,
             "capabilities": capabilities,
             "capture": runtime.capture_state(),
-            "enforcement": runtime.enforcement_state(),
-            "wireguard": wireguard,
         })
     })
     .await
@@ -177,38 +154,21 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
     let policy = engine.rules().snapshot();
     let metrics = engine.telemetry().metrics.snapshot(engine.active_flows());
     let capture = runtime.capture_state();
-    let enforcement = runtime.enforcement_state();
     let capabilities = diagnostics::capabilities();
     let host_memory = diagnostics::read_host_memory();
     let vps_profile = diagnostics::small_vps_profile(&config, &host_memory);
-    let configured_mode = config.general.mode.to_string();
-    let effective_mode = engine.mode().to_string();
-    let configured_dry_run = config.general.dry_run;
-    let effective_dry_run = engine.dry_run();
     let has_traffic = metrics.packets_total > 0 && metrics.last_packet_ms.is_some();
-    let loss = metrics
-        .capture_drops
-        .saturating_add(metrics.queue_drops)
-        .saturating_add(metrics.enforcement_errors);
-    let enforcement_failed = runtime.enforcement_attached() && !enforcement.running;
-    let observing = capture.running || enforcement.running;
+    let loss = metrics.capture_drops;
+    let observing = capture.running;
     let setup_pending = config.general.setup_wizard;
     let api_only = config.capture.backend == crate::config::CaptureBackend::None
-        && config.capture.pcap_file.is_none()
-        && !enforcement.running
-        && !config.wireguard.enabled;
+        && config.capture.pcap_file.is_none();
     let degraded = loss > 0;
 
     let state = if setup_pending {
         "setup_pending"
-    } else if let Some(_err) = capture.last_error.as_deref() {
+    } else if capture.last_error.is_some() {
         "error"
-    } else if enforcement_failed {
-        "error"
-    } else if engine.enforcement_active() {
-        "enforcing"
-    } else if enforcement.running && effective_mode == "enforce" && effective_dry_run {
-        "inline_dry_run"
     } else if !observing {
         if api_only {
             "api_only"
@@ -237,15 +197,12 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         "config",
         "pass",
         format!(
-            "configuration valid; policy version {}; {} rules; {} endpoint policies",
+            "configuration valid; policy version {}; {} rules",
             policy.version,
-            policy.rules.rule_count(),
-            config.endpoint_policies.len()
+            policy.rules.rule_count()
         ),
     ));
-    let capture_check = if enforcement_failed {
-        "fail"
-    } else if observing {
+    let capture_check = if observing {
         "pass"
     } else if api_only {
         "warn"
@@ -255,18 +212,8 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
     checks.push(readiness_check(
         "observation_path",
         capture_check,
-        if enforcement_failed {
-            format!(
-                "NFQUEUE verdict loop stopped unexpectedly (queue {}); enforcement capability was revoked — inspect logs and re-arm after fixing",
-                enforcement.queue_num
-            )
-        } else if capture.running {
+        if capture.running {
             format!("passive capture running on {}", capture.source)
-        } else if enforcement.running {
-            format!(
-                "inline NFQUEUE attached (queue {}, fail_open={})",
-                enforcement.queue_num, enforcement.fail_open
-            )
         } else if api_only {
             "API-only mode: no capture path is active".to_string()
         } else {
@@ -276,16 +223,7 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
             )
         },
     ));
-    let privileges_status = if config.general.mode == crate::config::Mode::Enforce
-        || enforcement.running
-        || config.wireguard.enabled
-    {
-        if capabilities.cap_net_admin || capabilities.is_root {
-            "pass"
-        } else {
-            "fail"
-        }
-    } else if capabilities.cap_net_raw || capabilities.is_root {
+    let privileges_status = if capabilities.cap_net_raw || capabilities.is_root {
         "pass"
     } else {
         "fail"
@@ -294,8 +232,8 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         "privileges",
         privileges_status,
         format!(
-            "root={} cap_net_raw={} cap_net_admin={}; required capabilities depend on enabled mode/features",
-            capabilities.is_root, capabilities.cap_net_raw, capabilities.cap_net_admin
+            "root={} cap_net_raw={}; passive capture requires CAP_NET_RAW or root",
+            capabilities.is_root, capabilities.cap_net_raw
         ),
     ));
     checks.push(readiness_check(
@@ -314,27 +252,11 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         "visibility_budget",
         if degraded { "warn" } else { "pass" },
         format!(
-            "capture_drops={} queue_drops={} enforcement_errors={} budget_exhaustions={} parser_truncations={} flow_expirations={}",
+            "capture_drops={} budget_exhaustions={} parser_truncations={} flow_expirations={}",
             metrics.capture_drops,
-            metrics.queue_drops,
-            metrics.enforcement_errors,
             metrics.budget_exhaustions,
             metrics.parser_truncations,
             metrics.flow_expirations
-        ),
-    ));
-    let bypass_ok = config.firewall.bypass_tcp_ports.contains(&22)
-        || config
-            .firewall
-            .bypass_tcp_ports
-            .contains(&config.api.bind.port());
-    checks.push(readiness_check(
-        "management_rescue",
-        if bypass_ok { "pass" } else { "warn" },
-        format!(
-            "management bypass ports configured: {:?}; API port {}",
-            config.firewall.bypass_tcp_ports,
-            config.api.bind.port()
         ),
     ));
     checks.push(readiness_check(
@@ -381,27 +303,6 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
             "Only packets traversing {interface} are observable. Locally terminated sockets and traffic on other interfaces are invisible unless captured there."
         ));
     }
-    if config.wireguard.enabled && !config.wireguard.capture_traffic {
-        warnings.push(
-            "WireGuard ingress is enabled but wireguard.capture_traffic=false; decrypted tunnel traffic is not inspected."
-                .to_string(),
-        );
-    }
-    if config.wireguard.enabled
-        && !capture_source.contains(&config.wireguard.interface)
-        && !enforcement.running
-    {
-        warnings.push(format!(
-            "WireGuard interface {} is enabled but capture source is {capture_source}; decrypted traffic on the tunnel interface may be invisible.",
-            config.wireguard.interface
-        ));
-    }
-    if enforcement.running {
-        warnings.push(
-            "Inline verdicts happen after a flow reaches the queue; the first packets of a newly classified flow may already have passed."
-                .to_string(),
-        );
-    }
     if vps_profile.memory_budget_exceeded {
         warnings.push(format!(
             "Configured worst-case reassembly budget ({} GiB) exceeds available host memory ({} MiB). Review the small-VPS profile in System → About & diagnostics and lower max_flows/max_reassembly_bytes.",
@@ -447,16 +348,14 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         "waiting_for_traffic" => format!(
             "Send harmless test traffic through {interface} or run the Visibility Check on the dashboard to see whether packets reach the engine."
         ),
-        "api_only" => "Choose a capture interface in Setup/Capture or enable WireGuard ingress; API-only cannot inspect traffic.".to_string(),
-        "inline_dry_run" => "Inline dry run is evaluating verdicts without dropping. Review Decision Trace and preview before arming enforcement.".to_string(),
-        "enforcing" => "Enforcement is armed. Verify queue counters and keep the documented rescue/disarm path ready.".to_string(),
-        "degraded" => "Dropped samples or enforcement errors were recorded. Reduce load, increase queue/buffer limits, or narrow the capture scope.".to_string(),
+        "api_only" => "Choose a capture interface in Setup/Capture; API-only cannot inspect traffic.".to_string(),
+        "degraded" => "Capture drops were recorded. Reduce load, increase capture buffer/queue limits, or narrow the capture scope.".to_string(),
         "error" => capture
             .last_error
             .clone()
             .unwrap_or_else(|| "Data path error; check System diagnostics.".to_string()),
-        "stopped" => "Start capture or attach the inline NFQUEUE backend.".to_string(),
-        _ => "Monitoring traffic. Open Policies to preview what blocking would change.".to_string(),
+        "stopped" => "Start passive capture on the Capture page.".to_string(),
+        _ => "Monitoring traffic in detection-only mode.".to_string(),
     };
 
     json!({
@@ -464,21 +363,12 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         "ready": ready,
         "state": state,
         "next_action": next_action,
-        "configured_mode": configured_mode,
-        "effective_mode": effective_mode,
-        "mode_configured": configured_mode,
-        "mode_effective": effective_mode,
-        "restart_pending": configured_mode != effective_mode
-            || configured_dry_run != effective_dry_run
-            || (config.general.mode == crate::config::Mode::Enforce && !engine.can_enforce()),
-        "dry_run_configured": configured_dry_run,
-        "dry_run_effective": effective_dry_run,
+        "mode": "detect",
         "backend": engine.backend(),
         "configured_backend": backend_display(config.capture.backend),
         "interface": interface,
         "capture_source": capture_source,
         "capture": capture,
-        "enforcement": enforcement,
         "console_url": console_url,
         "ssh_forward_command": ssh_forward_command,
         "traffic_check_available": observing,
@@ -487,8 +377,6 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         "packets_total": metrics.packets_total,
         "bytes_total": metrics.bytes_total,
         "capture_drops": metrics.capture_drops,
-        "queue_drops": metrics.queue_drops,
-        "enforcement_errors": metrics.enforcement_errors,
         "parser_truncations": metrics.parser_truncations,
         "reassembly_truncations": metrics.reassembly_truncations,
         "budget_exhaustions": metrics.budget_exhaustions,
@@ -512,12 +400,12 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
             "include_outgoing": config.capture.include_outgoing,
             "promiscuous": config.capture.promiscuous,
             "directions": if config.capture.include_outgoing { vec!["client_to_server", "server_to_client"] } else { vec!["client_to_server"] },
-            "wireguard_tunnel": if config.wireguard.enabled { Some(config.wireguard.interface.clone()) } else { None },
         },
         "warnings": warnings,
         "checks": checks,
         "limitations": [
             "Encrypted payloads are not decrypted; only observable metadata and decoded handshakes are classified.",
+            "Capture is passive; Axion never blocks or alters traffic.",
             "Readiness verifies this host's observation path; it cannot prove traffic that never traverses the selected interface or host.",
             "A healthy API or doctor exit code alone does not mean packets are reaching the engine."
         ],
@@ -568,11 +456,10 @@ fn run_visibility_test(runtime: &Runtime) -> Value {
     let engine = &runtime.engine;
     let config = engine.config();
     let capture = runtime.capture_state();
-    let enforcement = runtime.enforcement_state();
-    if !(capture.running || enforcement.running) {
+    if !capture.running {
         return json!({
             "traversed": false,
-            "error": "no observation path is active (capture or inline NFQUEUE); start monitoring before running the check",
+            "error": "capture is not active; start passive capture before running the check",
             "hint": "Complete setup or start capture on the chosen interface, then retry."
         });
     }
@@ -708,12 +595,9 @@ fn operational_metrics(runtime: &Runtime, history: usize) -> Value {
     let active = flows.active_flows();
     let capacity = flows.capacity();
     let capture = runtime.capture_state();
-    let enforcement = runtime.enforcement_state();
     let measurement_scope = if engine.replay_clock_enabled() || capture.source.starts_with("pcap:")
     {
         "offline_replay"
-    } else if enforcement.running {
-        "inline"
     } else if capture.running {
         "passive_live"
     } else {
@@ -724,8 +608,7 @@ fn operational_metrics(runtime: &Runtime, history: usize) -> Value {
         "boot_id": runtime.boot_id,
         "generated_ms": crate::util::now_ms(),
         "measurement_scope": measurement_scope,
-        "mode": engine.mode().to_string(),
-        "enforcement_active": enforcement.active,
+        "mode": "detect",
         "capture_running": capture.running,
         "capture_failed": capture.last_error.is_some(),
         "counters": metrics.current(active),
@@ -750,7 +633,6 @@ async fn diagnostics_bundle(State(state): State<ApiState>) -> Result<Json<Value>
         let token_configured = config.api.token.is_some();
         let mut redacted = (*config).clone();
         redacted.api.token = None;
-        redacted.integrations.pihole.password = None;
         let policy = engine.rules().snapshot();
         let (checks, interfaces, capabilities) = doctor_checks(&runtime);
         json!({
@@ -761,23 +643,12 @@ async fn diagnostics_bundle(State(state): State<ApiState>) -> Result<Json<Value>
             "token_configured": token_configured,
             "config_path": runtime.config_path.display().to_string(),
             "config_writable": runtime.config_writable,
-            "pihole_password_configured": config.integrations.pihole.password.is_some(),
             "state_dir": runtime.state_dir.as_ref().map(|p| p.display().to_string()),
             "policy_version": policy.version,
             "rules": policy.config.rules,
             "metrics": engine.telemetry().metrics.snapshot(engine.active_flows()),
             "operations": operational_metrics(&runtime, 60),
             "capture": runtime.capture_state(),
-            "enforcement": runtime.enforcement_state(),
-            "wireguard": runtime
-                .wireguard
-                .snapshot(&config.wireguard, false),
-            "integrations": {
-                "pihole": {
-                    "health": runtime.integrations.health(),
-                    "snapshot_available": runtime.integrations.snapshot().is_some(),
-                }
-            },
             "capabilities": capabilities,
             "interfaces": interfaces,
             "host_memory": diagnostics::read_host_memory(),
@@ -799,28 +670,11 @@ async fn diagnostics_bundle(State(state): State<ApiState>) -> Result<Json<Value>
 async fn capture_endpoint(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     let runtime = require_runtime(&state)?;
     let config = runtime.engine.config();
-    let wg = &config.wireguard;
-    let active_wg_interface = runtime.wireguard.active_interface();
-    let capture_state = runtime.capture_state();
-    let wg_capture_active =
-        active_wg_interface.is_some() && wg.capture_traffic && capture_state.running;
-    let effective_interface = if active_wg_interface.is_some() && wg.capture_traffic {
-        active_wg_interface.clone()
-    } else {
-        Some(config.capture.interface.clone())
-    };
     Ok(Json(json!({
-        "state": capture_state,
+        "state": runtime.capture_state(),
         "config": config.capture,
         "backend": runtime.engine.backend(),
         "interfaces": diagnostics::interfaces(),
-        "wireguard": {
-            "enabled": wg.enabled,
-            "running": runtime.wireguard.is_running(),
-            "capture_traffic": wg.capture_traffic,
-            "interface": effective_interface,
-            "capture_active": wg_capture_active,
-        },
     })))
 }
 
@@ -1012,269 +866,4 @@ async fn capture_configure(
         "outcome": outcome,
         "state": runtime.capture_state(),
     })))
-}
-
-async fn enforcement_endpoint(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
-    let runtime = require_runtime(&state)?;
-    let config = runtime.engine.config();
-    let queues = diagnostics::nfqueue_bound_queues();
-    Ok(Json(json!({
-        "state": runtime.enforcement_state(),
-        "queue_bound": queues.as_ref().ok().is_some_and(|q| q.contains(&config.firewall.queue_num)),
-        "bound_queues": queues.unwrap_or_default(),
-        "firewall": config.firewall,
-        "backend": runtime.engine.backend(),
-        "capture": runtime.capture_state(),
-    })))
-}
-
-async fn enforcement_start(
-    State(state): State<ApiState>,
-    Extension(auth): Extension<AuthInfo>,
-) -> Result<Json<Value>, ApiError> {
-    let runtime = require_runtime(&state)?;
-    let rt = runtime.clone();
-    let result = tokio::task::spawn_blocking(move || rt.start_enforcement())
-        .await
-        .map_err(|err| ApiError::internal(format!("enforcement task failed: {err}")))?;
-    match result {
-        Ok(()) => {
-            audit(
-                &runtime,
-                &auth,
-                "enforcement.start",
-                "nfqueue",
-                "bound NFQUEUE and started verdict loop".into(),
-                "ok",
-            );
-            Ok(Json(
-                json!({"state": runtime.enforcement_state(), "capture": runtime.capture_state()}),
-            ))
-        }
-        Err(err) => {
-            audit(
-                &runtime,
-                &auth,
-                "enforcement.start",
-                "nfqueue",
-                format!("{err:#}"),
-                "error",
-            );
-            Err(ApiError::bad_request(format!("{err:#}")))
-        }
-    }
-}
-
-async fn enforcement_stop(
-    State(state): State<ApiState>,
-    Extension(auth): Extension<AuthInfo>,
-) -> Result<Json<Value>, ApiError> {
-    let runtime = require_runtime(&state)?;
-    let rt = runtime.clone();
-    let stopped = tokio::task::spawn_blocking(move || rt.stop_enforcement())
-        .await
-        .map_err(|err| ApiError::internal(format!("enforcement task failed: {err}")))?;
-    audit(
-        &runtime,
-        &auth,
-        "enforcement.stop",
-        "nfqueue",
-        if stopped {
-            "detached NFQUEUE and stopped verdict loop"
-        } else {
-            "enforcement was not attached"
-        }
-        .to_string(),
-        "ok",
-    );
-    Ok(Json(json!({"state": runtime.enforcement_state()})))
-}
-
-async fn enforcement_restart(
-    State(state): State<ApiState>,
-    Extension(auth): Extension<AuthInfo>,
-) -> Result<Json<Value>, ApiError> {
-    let runtime = require_runtime(&state)?;
-    let rt = runtime.clone();
-    let result = tokio::task::spawn_blocking(move || rt.restart_enforcement())
-        .await
-        .map_err(|err| ApiError::internal(format!("enforcement task failed: {err}")))?;
-    match result {
-        Ok(()) => {
-            audit(
-                &runtime,
-                &auth,
-                "enforcement.restart",
-                "nfqueue",
-                "restarted NFQUEUE enforcement".into(),
-                "ok",
-            );
-            Ok(Json(json!({"state": runtime.enforcement_state()})))
-        }
-        Err(err) => {
-            audit(
-                &runtime,
-                &auth,
-                "enforcement.restart",
-                "nfqueue",
-                format!("{err:#}"),
-                "error",
-            );
-            Err(ApiError::bad_request(format!("{err:#}")))
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct ModeRequestV1 {
-    mode: String,
-}
-
-async fn set_mode_v1(
-    State(state): State<ApiState>,
-    Extension(auth): Extension<AuthInfo>,
-    Json(request): Json<ModeRequestV1>,
-) -> Result<Json<Value>, ApiError> {
-    let runtime = require_runtime(&state)?;
-    let mode = match request.mode.as_str() {
-        "monitor" => Mode::Monitor,
-        "enforce" => Mode::Enforce,
-        other => return Err(ApiError::bad_request(format!("unknown mode {other:?}"))),
-    };
-    let before = runtime.engine.mode();
-    runtime
-        .engine
-        .set_mode(mode)
-        .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
-    audit(
-        &runtime,
-        &auth,
-        "enforcement.mode",
-        "mode",
-        format!("mode changed from {before} to {mode}"),
-        "ok",
-    );
-    Ok(Json(json!({
-        "mode": runtime.engine.mode().to_string(),
-        "dry_run": runtime.engine.dry_run(),
-        "enforcement_active": runtime.engine.enforcement_active(),
-    })))
-}
-
-#[derive(Debug, Deserialize)]
-struct DryRunRequestV1 {
-    enabled: bool,
-}
-
-async fn set_dry_run_v1(
-    State(state): State<ApiState>,
-    Extension(auth): Extension<AuthInfo>,
-    Json(request): Json<DryRunRequestV1>,
-) -> Result<Json<Value>, ApiError> {
-    let runtime = require_runtime(&state)?;
-    let before = runtime.engine.dry_run();
-    runtime.engine.set_dry_run(request.enabled);
-    audit(
-        &runtime,
-        &auth,
-        "enforcement.dry_run",
-        "dry_run",
-        format!("dry-run changed from {before} to {}", request.enabled),
-        "ok",
-    );
-    Ok(Json(json!({
-        "dry_run": runtime.engine.dry_run(),
-        "enforcement_active": runtime.engine.enforcement_active(),
-    })))
-}
-
-async fn disarm(
-    State(state): State<ApiState>,
-    Extension(auth): Extension<AuthInfo>,
-) -> Result<Json<Value>, ApiError> {
-    let runtime = require_runtime(&state)?;
-    let before = runtime.engine.mode();
-    runtime
-        .engine
-        .set_mode(Mode::Monitor)
-        .map_err(|err| ApiError::internal(format!("{err:#}")))?;
-    runtime.engine.set_dry_run(true);
-    audit(
-        &runtime,
-        &auth,
-        "enforcement.disarm",
-        "mode",
-        format!("emergency disarm: mode {before} -> monitor, dry-run enabled"),
-        "ok",
-    );
-    Ok(Json(json!({
-        "mode": runtime.engine.mode().to_string(),
-        "dry_run": runtime.engine.dry_run(),
-        "enforcement_active": runtime.engine.enforcement_active(),
-        "message": "enforcement disarmed: monitor mode with dry-run enabled",
-    })))
-}
-
-async fn impact(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
-    let runtime = require_runtime(&state)?;
-    let engine = runtime.engine.clone();
-    let value = tokio::task::spawn_blocking(move || {
-        let flows = engine.flows().snapshots(2_000);
-        let mut top_rules: BTreeMap<String, usize> = BTreeMap::new();
-        let mut would_drop = 0usize;
-        let mut by_generation = 0usize;
-        let mut sampled = 0usize;
-        for flow in &flows {
-            let action = match flow.action.as_str() {
-                "drop" => Some(Action::Drop),
-                "reject" => Some(Action::Reject),
-                "allow" => Some(Action::Allow),
-                "monitor" => Some(Action::Monitor),
-                "log" => Some(Action::Log),
-                _ => None,
-            };
-            if let Some(action) = action {
-                if action.is_blocking() {
-                    would_drop += 1;
-                    *top_rules
-                        .entry(flow.matched_rule.clone().unwrap_or_else(|| "policy default".into()))
-                        .or_insert(0) += 1;
-                    if flow.analysis_is_heuristic_generation() {
-                        by_generation += 1;
-                    }
-                }
-                sampled += 1;
-            }
-        }
-        json!({
-            "window_ms": 300_000,
-            "sampled_flows": sampled,
-            "would_drop": would_drop,
-            "by_rule": top_rules,
-            "heuristic_generation": by_generation,
-            "mode": engine.mode().to_string(),
-            "dry_run": engine.dry_run(),
-            "enforcement_active": engine.enforcement_active(),
-            "caveat": "This is a windowed estimate over currently retained flows, not a guarantee of future traffic. Early packets or fragments may already pass before classification.",
-        })
-    })
-    .await
-    .map_err(|err| ApiError::internal(format!("impact task failed: {err}")))?;
-    Ok(Json(value))
-}
-
-trait FlowAnalysisExt {
-    fn analysis_is_heuristic_generation(&self) -> bool;
-}
-
-impl FlowAnalysisExt for crate::flow::FlowSnapshot {
-    fn analysis_is_heuristic_generation(&self) -> bool {
-        self.findings.iter().any(|f| {
-            matches!(f.category.as_str(), "proxy_transport" | "obfuscation")
-                || f.evidence_strength == "weak_heuristic"
-        }) || self
-            .categories
-            .keys()
-            .any(|key| matches!(key.as_str(), "proxy_transport" | "obfuscation"))
-    }
 }

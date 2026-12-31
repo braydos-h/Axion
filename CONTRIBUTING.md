@@ -1,9 +1,10 @@
 # Contributing to Axion
 
-Thanks for helping improve Axion. This project is a Rust-native DPI and Linux
-traffic-enforcement engine with an embedded Svelte operator console. Please
-keep changes honest about what encrypted traffic can and cannot reveal, and
-keep safety and bounded-resource guarantees intact.
+Thanks for helping improve Axion. This project is a Rust-native passive deep
+packet inspection and detection engine with an embedded Svelte operator
+console. Please keep changes honest about what encrypted traffic can and cannot
+reveal, and keep bounded-resource guarantees intact. Axion is detection-only:
+rules are label-only and capture never alters traffic.
 
 ## Getting started
 
@@ -15,12 +16,14 @@ keep safety and bounded-resource guarantees intact.
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets --locked -- -D warnings
+cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --locked
 node tests/web-ui.cjs
 (cd web && npm ci && npm run check && npm test && npm run build)
 git diff --exit-code -- src/api/web
+cargo build --release --locked
 bash scripts/smoke-test.sh target/release/axion
+bash scripts/test-installer.sh
 ```
 
 If you change `web/src/`, commit the rebuilt `src/api/web/` bundle together with
@@ -32,15 +35,19 @@ assets.
 - Keep PRs focused and explain motivation, behavior changes, tests and docs.
 - UI changes should include a screenshot or short screen recording and work in
   read-only mode (no management token) as well as authenticated mode.
-- API changes should document request/response shape, auth/read-only/demo
-  behavior and error codes in `docs/API.md`.
+- API changes should document request/response shape, auth/read-only behavior
+  and error codes in `docs/API.md`.
 - Config changes must update validation, `config/*.toml` examples and
-  `docs/RULES.md`.
-- Parser/detector changes need malformed/truncated input tests and honest
-  confidence/limitation notes in `docs/DETECTION.md`.
+  `docs/RULES.md`; removed sections/keys must stay rejected.
+- Parser/detector changes need malformed/truncated-input tests and honest
+  confidence/limitation notes in `docs/DETECTION.md`. Findings carry per-finding
+  confidence and never borrow confidence from another finding.
+- Do not add traffic-blocking actions, enforcement modes, firewall/NFQUEUE
+  integration, packet alteration or outbound network integrations; this project
+  is passive and detection-only. Rule actions are `allow`, `log` and `monitor`.
 - Add a `CHANGELOG.md` entry for user-visible changes.
-- Ensure CI is green; the `privileged` job exercises real AF_PACKET/libpcap and
-  NFQUEUE behavior on Ubuntu.
+- Ensure CI is green; the `privileged` job exercises real AF_PACKET/libpcap
+  passive capture on Ubuntu.
 
 ## Security
 

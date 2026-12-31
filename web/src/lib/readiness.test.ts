@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  configuredEffectiveLabel,
   formatLastPacket,
   formatScopeDirections,
   isDegradedVisibility,
-  modeLabel,
   readinessStateLabel,
   readinessStateMeta,
   readinessStateTone,
@@ -13,18 +11,11 @@ import {
 import type { Readiness } from './types';
 
 const baseReadiness = (overrides: Partial<Readiness> = {}): Readiness => ({
-  version: '2.0.0',
+  version: '2.5.0',
   ready: false,
   state: 'waiting_for_traffic',
   next_action: 'Send test traffic',
-  configured_mode: 'monitor',
-  effective_mode: 'monitor',
-  mode_configured: 'monitor',
-  mode_effective: 'monitor',
-  restart_pending: false,
-  dry_run: false,
-  dry_run_configured: false,
-  dry_run_effective: false,
+  mode: 'detect',
   backend: 'af_packet',
   configured_backend: 'auto',
   interface: 'eth0',
@@ -37,15 +28,6 @@ const baseReadiness = (overrides: Partial<Readiness> = {}): Readiness => ({
     finished: false,
     last_error: null,
   },
-  enforcement: {
-    available: true,
-    running: false,
-    queue_num: 0,
-    fail_open: true,
-    mode: 'monitor',
-    dry_run: false,
-    active: false,
-  },
   console_url: 'http://127.0.0.1:8787/',
   ssh_forward_command: 'ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 HOST',
   traffic_check_available: true,
@@ -54,14 +36,16 @@ const baseReadiness = (overrides: Partial<Readiness> = {}): Readiness => ({
   packets_total: 0,
   bytes_total: 0,
   capture_drops: 0,
-  queue_drops: 0,
-  enforcement_errors: 0,
   parser_truncations: 0,
   reassembly_truncations: 0,
   budget_exhaustions: 0,
   flow_expirations: 0,
   ambiguities: 0,
   finalized_flows: 0,
+  finalized_dropped: 0,
+  events_dropped: 0,
+  fragment_drops: 0,
+  flow_reuses: 0,
   observed_scope: {
     interface: 'eth0',
     backend: 'auto',
@@ -69,7 +53,6 @@ const baseReadiness = (overrides: Partial<Readiness> = {}): Readiness => ({
     include_outgoing: true,
     promiscuous: true,
     directions: ['client_to_server', 'server_to_client'],
-    wireguard_tunnel: null,
   },
   warnings: [],
   checks: [],
@@ -78,12 +61,10 @@ const baseReadiness = (overrides: Partial<Readiness> = {}): Readiness => ({
 });
 
 describe('readiness helpers', () => {
-  it('labels every readiness state explicitly', () => {
+  it('labels every detection-only readiness state explicitly', () => {
     expect(readinessStateLabel('setup_pending')).toBe('Setup pending');
     expect(readinessStateLabel('waiting_for_traffic')).toBe('Waiting for traffic');
     expect(readinessStateLabel('monitoring')).toBe('Monitoring');
-    expect(readinessStateLabel('inline_dry_run')).toBe('Inline dry run');
-    expect(readinessStateLabel('enforcing')).toBe('Enforcing');
     expect(readinessStateLabel('api_only')).toBe('API only');
     expect(readinessStateLabel('degraded')).toBe('Degraded visibility');
     expect(readinessStateLabel('error')).toBe('Capture error');
@@ -92,17 +73,11 @@ describe('readiness helpers', () => {
     expect(readinessStateTone('monitoring')).toBe('ok');
     expect(readinessStateTone('error')).toBe('danger');
     expect(readinessStateTone('setup_pending')).toBe('warn');
-    expect(readinessStateTone('inline_dry_run')).toBe('info');
+    expect(readinessStateTone('stopped')).toBe('neutral');
     expect(readinessStateMeta('monitoring').description).toContain('Passive capture');
   });
 
-  it('formats modes, last-packet age and observed scope', () => {
-    expect(modeLabel('monitor')).toBe('Passive monitor');
-    expect(modeLabel('enforce', true)).toBe('Inline enforcement (dry run)');
-    expect(modeLabel('enforce')).toBe('Inline enforcement');
-    expect(configuredEffectiveLabel('monitor', 'enforce', false, true)).toBe(
-      'Passive monitor configured · Inline enforcement (dry run) effective',
-    );
+  it('formats last-packet age and observed scope', () => {
     expect(formatLastPacket({ last_packet_ms: null, last_packet_age_ms: null })).toBe(
       'No packet observed yet',
     );
@@ -115,7 +90,6 @@ describe('readiness helpers', () => {
         include_outgoing: true,
         promiscuous: false,
         directions: ['client_to_server', 'server_to_client'],
-        wireguard_tunnel: null,
       }),
     ).toBe('client → server & server → client');
   });
@@ -124,6 +98,7 @@ describe('readiness helpers', () => {
     expect(isDegradedVisibility(baseReadiness())).toBe(false);
     expect(isDegradedVisibility(baseReadiness({ capture_drops: 2 }))).toBe(true);
     expect(isDegradedVisibility(baseReadiness({ budget_exhaustions: 1 }))).toBe(true);
+    expect(isDegradedVisibility(baseReadiness({ fragment_drops: 1 }))).toBe(true);
     expect(isDegradedVisibility(baseReadiness({ state: 'degraded' }))).toBe(true);
     expect(isDegradedVisibility(null)).toBe(false);
   });

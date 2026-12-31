@@ -184,7 +184,7 @@ impl LibpcapSource {
             let rc = unsafe { set_direction(source.handle, PCAP_D_IN) };
             if rc != 0 {
                 return Err(io::Error::other(format!(
-                    "cannot enforce incoming-only libpcap capture: {}",
+                    "incoming-only libpcap capture is not supported: {}",
                     source.error_string()
                 )));
             }

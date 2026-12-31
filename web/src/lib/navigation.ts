@@ -1,20 +1,14 @@
 import {
-  BellRing,
-  ChartNoAxesCombined,
-  Eye,
   BookOpen,
   Cable,
-  CirclePlay,
-  Database,
+  ChartNoAxesCombined,
+  Eye,
   FlaskConical,
   LayoutDashboard,
   Network,
-  Plug,
-  RefreshCw,
   Server,
   Siren,
   SlidersHorizontal,
-  Waypoints,
 } from '@lucide/svelte';
 
 export interface NavItem {
@@ -34,20 +28,17 @@ export const navGroups: NavGroup[] = [
     label: 'Monitor',
     items: [
       { id: 'overview', label: 'Overview', description: 'Sensor health, traffic and recent activity', icon: LayoutDashboard },
-      { id: 'flows', label: 'Flows', description: 'Search traffic and inspect why a verdict happened', icon: Network },
+      { id: 'flows', label: 'Flows', description: 'Search traffic and inspect why a label was applied', icon: Network },
       { id: 'detections', label: 'Detections', description: 'Triage detection events and evidence', icon: Siren },
       { id: 'accuracy', label: 'Detection Accuracy', description: 'Review independent laboratory evaluations', icon: ChartNoAxesCombined },
       { id: 'visibility', label: 'Visibility', description: 'Explore observed encryption and evidence', icon: Eye },
-      { id: 'history', label: 'Traffic History', description: 'Searchable persisted flows, totals, retention and purge', icon: Database },
     ],
   },
   {
     label: 'Control',
     items: [
-      { id: 'policies', label: 'Policies', description: 'Edit, simulate, diff and apply rules', icon: SlidersHorizontal },
-      { id: 'capture', label: 'Capture & Enforcement', description: 'Interfaces, queue health and the enforcement ladder', icon: Cable },
-      { id: 'integrations', label: 'Integrations', description: 'Optional Pi-hole DNS visibility and flow correlation', icon: Plug },
-      { id: 'wireguard', label: 'WireGuard', description: 'Generate WireGuard client configs and feed tunnel traffic into DPI', icon: Waypoints },
+      { id: 'policies', label: 'Policies', description: 'Edit, simulate, diff and apply label-only rules', icon: SlidersHorizontal },
+      { id: 'capture', label: 'Capture', description: 'Passive capture interfaces and source status', icon: Cable },
     ],
   },
   {
@@ -59,15 +50,12 @@ export const navGroups: NavGroup[] = [
   {
     label: 'Operate',
     items: [
-      { id: 'alerts', label: 'Alerts', description: 'Inbox, rules and webhook delivery', icon: BellRing },
       { id: 'system', label: 'System', description: 'Health, logs, audit, backups and configuration', icon: Server },
-      { id: 'updates', label: 'Updates', description: 'Check for releases and install signed updates', icon: RefreshCw },
     ],
   },
   {
     label: 'Learn',
     items: [
-      { id: 'demos', label: 'Demo Lab', description: 'Guided replays through the real analysis pipeline', icon: CirclePlay },
       { id: 'reference', label: 'Reference', description: 'Detection matrix, rule fields and shortcuts', icon: BookOpen },
     ],
   },
@@ -75,19 +63,13 @@ export const navGroups: NavGroup[] = [
 
 export const pageMeta: Record<string, { title: string; description: string }> = {
   overview: { title: 'Overview', description: 'Live sensor state, traffic shape and recent evidence.' },
-  flows: { title: 'Flows', description: 'Search observed flows and trace exactly why a verdict was reached.' },
+  flows: { title: 'Flows', description: 'Search observed flows and trace why a label was applied.' },
   detections: { title: 'Detections', description: 'Triage events with the evidence, confidence and rule that produced them.' },
   accuracy: { title: 'Detection Accuracy', description: 'Independent laboratory evaluation and uncertainty.' },
   visibility: { title: 'Visibility', description: 'Observed encryption layers and evidence.' },
-  history: { title: 'Traffic History', description: 'Searchable finalized flow history with bounded persistence, retention and purge.' },
-  policies: { title: 'Policies', description: 'Build rules, simulate against observed traffic and apply atomically.' },
-  capture: { title: 'Capture & Enforcement', description: 'Control the data path and move deliberately from monitor to enforcement.' },
-  integrations: { title: 'Integrations', description: 'Optional read-only Pi-hole DNS integration, analytics and flow correlation.' },
-  wireguard: { title: 'WireGuard', description: 'Client WireGuard configs, peer management and decrypted-traffic capture.' },
-  pcap: { title: 'PCAP Lab', description: 'Replay a capture through an isolated monitor-only engine.' },
-  alerts: { title: 'Alerts', description: 'In-app alerts and opt-in webhook delivery.' },
+  policies: { title: 'Policies', description: 'Build label-only rules, simulate against observed traffic and apply atomically.' },
+  capture: { title: 'Capture', description: 'Control passive capture and inspect the observation path.' },
+  pcap: { title: 'PCAP Lab', description: 'Replay a capture through an isolated detection-only engine.' },
   system: { title: 'System', description: 'Logs, audit trail, configuration, backups and support diagnostics.' },
-  updates: { title: 'Updates', description: 'Check for signed Axion releases and install updates from the console.' },
-  demos: { title: 'Demo Lab', description: 'Watch the real parser, DPI and rule engine process embedded captures.' },
   reference: { title: 'Reference', description: 'What Axion observes, what it cannot prove, and how to write rules.' },
 };

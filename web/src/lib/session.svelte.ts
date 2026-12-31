@@ -7,8 +7,6 @@ interface SessionInfo {
   actor: string;
   csrf_token: string | null;
   auth_method: string;
-  demo_only: boolean;
-  demo_enabled: boolean;
   setup_required: boolean;
   version: string;
 }
@@ -21,8 +19,6 @@ class SessionState {
   actor = $state('anonymous');
   csrf = $state<string | null>(null);
   authMethod = $state('none');
-  demoOnly = $state(false);
-  demoEnabled = $state(false);
   setupRequired = $state(false);
   version = $state('');
   error = $state<string | null>(null);
@@ -52,8 +48,6 @@ class SessionState {
     this.actor = info.actor;
     this.csrf = info.csrf_token;
     this.authMethod = info.auth_method;
-    this.demoOnly = info.demo_only;
-    this.demoEnabled = info.demo_enabled;
     this.setupRequired = info.setup_required;
     this.version = info.version;
   }

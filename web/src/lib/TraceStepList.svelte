@@ -21,7 +21,7 @@
             {#if step.matched}<span class="badge accent">matched</span>{:else}<span class="badge plain">did not match</span>{/if}
           </div>
           <div class="step-reason">
-            {step.matched ? '' : 'Why this claim failed: '}{step.reason}
+            {step.matched ? '' : 'Did not match: '}{step.reason}
           </div>
           {#if step.finding_protocol}
             <div class="step-finding">

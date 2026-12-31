@@ -59,6 +59,35 @@ direct-proxy findings (SOCKS4/4a, SOCKS5, HTTP CONNECT, plaintext VLESS and
 Trojan when complete/positive) and shown as metadata in findings/catalog/Decision
 Trace. Nothing acts on it automatically.
 
+### Detection coverage at a glance
+
+| Signal | What is observable | Typical confidence | Built-in monitor (>= 0.50)? |
+|---|---|---:|---|
+| SOCKS5 negotiation / request | Greeting, method/auth outcome, request/reply/established/refused stages | 0.97 complete request; 0.72 other stages; 0.60 incomplete/invalid | Yes (all stages above 0.50) |
+| SOCKS4 / 4a | Validated user terminator, sentinel address, bounded hostname and command | 0.97 complete request; 0.60-0.72 weaker stages | Yes (all stages above 0.50) |
+| SOCKS5 UDP shape | SOCKS5 UDP request header shape only (`socks_udp_shape_only`); `auto_action_eligible = false` | 0.80 structural | Yes |
+| HTTP CONNECT | Request line/headers, authority, IPv6/port, 2xx/407/refusal stages, inner TLS SNI | 0.97 | Yes; incomplete/truncated requests are never `auto_action_eligible` |
+| HTTP forward proxy | Absolute-form request target; queries and credentials redacted | 0.42 structural | No (below threshold; explicit rule only) |
+| Plaintext VLESS | Version, UUID, command and target | 0.84-0.95 | Yes |
+| Plaintext Trojan | 56-hex password hash, command and target | 0.97 | Yes |
+| TLS | ClientHello/ServerHello metadata, SNI, ALPN, offered vs negotiated version, JA3, JA3S and JA4 | 0.99 client hello; 0.94 server pairing; lower for partial/truncated records | No (category `encrypted`; metadata only) |
+| QUIC Initial | Long header and reassembled CRYPTO/TLS ClientHello metadata | 0.40-0.99 | No (category `encrypted`; metadata only) |
+| HTTP/1, HTTP/2, WebSocket, gRPC | Request/frame/handshake metadata | 0.80-0.99 | No (category `http`; metadata only) |
+| WebSocket / gRPC transport | Upgrade or content-type hint; inner payload opaque | 0.30-0.32 transport hint | No (below threshold; explicit rule only) |
+| Opaque encrypted stream (VMess, Shadowsocks, encrypted VLESS/Trojan) | Protocol-neutral, port-independent bounded high-entropy TCP/UDP analysis; never attributed to VMess/Shadowsocks | 0.12-0.22 weak | No (below threshold; explicit scoped rule only) |
+| REALITY / XTLS | TLS mimicry and long-flow heuristics | 0.15-0.28 / 0.15 | No (below threshold) |
+| WireGuard, OpenVPN, IKEv2, DTLS, SSH, ESP | Structural handshake/banner/transport metadata only | 0.72-0.97 structural | No (category `encrypted`; metadata only) |
+| V2Ray/Xray VMess, VLESS-TLS/REALITY/XTLS/WS/gRPC/XHTTP, Trojan-TLS; Shadowsocks AEAD-2017/2022 TCP+UDP | Encrypted/obscured: deterministic recognition is unavailable except observable plaintext VLESS/Trojan headers; transport/TLS metadata or `opaque-encrypted-stream` only | n/a | No (explicit operator rule only; no protocol attribution) |
+
+Traffic categories exposed to rules are `proxy`, `proxy_transport`,
+`obfuscation`, `encrypted`, `http` and `dns`. Protocol IDs live in the shared
+registry and are exposed live by `GET /api/v1/catalog` (including the
+`proxy_coverage` matrix and `legacy_aliases` such as `vmess-suspected` ->
+`opaque-encrypted-stream`); the full coverage matrix is in the section below and
+in [RULES.md](RULES.md). `vmess-suspected` is no longer emitted; legacy rules
+referencing it continue to match the protocol-neutral opaque-stream finding, and
+no unsubstantiated `shadowsocks-suspected` finding is emitted.
+
 ## Incremental reanalysis and bounds
 
 Flows are analyzed on new contiguous data rather than at a fixed large byte
@@ -498,8 +527,8 @@ or plugin framework is involved.
 
 ## Research views
 
-The Detection Accuracy view reports supported labelled policy matrices separately
-from unavailable flow classification outcomes. The Visibility view reports
-observed encryption layers and evidence without treating confidence as
-probability. See [Detection Accuracy](DETECTION-ACCURACY.md) and
+The Visibility view reports observed encryption layers and evidence without
+treating confidence as probability. Offline evaluation design, metrics and
+limitations are documented in [DETECTION-ACCURACY.md](DETECTION-ACCURACY.md)
+and [RESEARCH-METHODOLOGY.md](RESEARCH-METHODOLOGY.md). See
 [Visibility](VISIBILITY.md).

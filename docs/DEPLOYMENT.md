@@ -79,6 +79,40 @@ start` replay a file instead of opening live capture: runtime replay enables the
 capture-timestamp replay clock and a single-worker ordered pipeline, and
 stopping capture resets the replay clock. It remains label-only.
 
+## CLI reference
+
+```bash
+axion start [--interface IFACE] [--no-api] [--state-dir DIR]
+axion status [--json]                          # query a running instance
+axion rules list [--json]                      # compiled rules and live hits
+axion rules reload                             # hot reload policy from disk
+axion rules validate                           # compile config/rules without a daemon
+axion inspect --pcap FILE [--json|--jsonl|--packet-jsonl]
+axion inspect --pcap FILE --serve [--bind ADDR] # loopback read-only workbench
+axion config example                           # print the annotated sample config
+axion config check                             # validate config and rules
+axion doctor [--json]                          # environment/deployment preflight
+axion readiness [--json] [--allow-waiting]     # strict readiness; non-zero when not ready
+```
+
+Global options are `--config FILE` and `--verbose` (`-v` repeat for
+debug/trace). When `--config` is omitted, Axion checks `$AXION_CONFIG`, then
+`./axion.toml`, then `/etc/axion/axion.toml`. `start` also accepts
+`--state-dir DIR`. There are no `demo`, `history` or `updater-helper` commands
+and no `--mode`, `--inline` or `--dry-run` flags; the only mode is detection
+(`mode: "detect"`).
+
+### Offline inspection
+
+`axion inspect --pcap FILE` replays the capture through an isolated, label-only
+engine and prints a summary by default. `--json` prints the full report (flows,
+finalized flow records, events, metrics and bounded packet timeline); `--jsonl`
+streams finalized flow-instance records; `--packet-jsonl` streams decoded
+per-frame header metadata in capture order; `--limit N` bounds retained
+flow/event output (max 100,000) while `finalized_total`/`finalized_dropped`
+report complete totals. `--serve` replays the capture then serves the embedded
+console read-only on loopback (`--bind` must be loopback).
+
 ## Install
 
 `install.sh` is a standalone passive detection-only installer. It accepts a

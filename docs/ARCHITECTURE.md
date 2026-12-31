@@ -75,6 +75,17 @@ src/
 committed production build embedded with `rust-embed`, so `cargo build` never
 needs Node.js.
 
+## Technology stack
+
+| Layer | Technology |
+|---|---|
+| Engine and CLI | Rust 1.95+ (edition 2021), synchronous workers, custom bounded parsers/reassembly, `dashmap`, `parking_lot`, `arc-swap` |
+| Management plane | Tokio, Axum 0.8, SSE, `serde`, `toml`/`toml_edit`, `tracing` |
+| Operator console | Svelte 5, TypeScript, Vite, IBM Plex UI assets, embedded with `rust-embed` |
+| Capture | Native Linux AF_PACKET with `recvmmsg`, optional runtime-loaded libpcap, pcap/pcapng reader |
+| Crypto/fingerprints | `aes`, `aes-gcm`, `hkdf`, `hmac`, `sha2`, `md-5`; JA3/JA3S/JA4 and QUIC Initial key derivation |
+| Tooling | Cargo, Criterion, Svelte Check, Vitest, ShellCheck, `cargo-fuzz` |
+
 ## Process model
 
 ```text
@@ -368,9 +379,9 @@ and policy remain centralized.
 
 ## Detection transparency views
 
-The console derives Detection Accuracy, Visibility and Packet Explorer from
-local imports or existing bounded flow/catalog/PCAP job responses. The browser
-lab workload tooling is not shipped in this detection-only tree; archived
-research notes and sanitized aggregates remain under `docs/research/`. See
-[Visibility](VISIBILITY.md), [Packet Explorer](PACKET-EXPLORER.md) and
-[Detection Accuracy](DETECTION-ACCURACY.md).
+The console derives Visibility and Packet Explorer from existing bounded
+flow/catalog/PCAP job responses. The browser lab workload tooling is not
+shipped in this detection-only tree; archived research notes, sanitized
+aggregates and offline accuracy evaluation methodology remain under
+`docs/research/` and [DETECTION-ACCURACY.md](DETECTION-ACCURACY.md). See
+[Visibility](VISIBILITY.md) and [Packet Explorer](PACKET-EXPLORER.md).

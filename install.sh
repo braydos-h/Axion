@@ -319,10 +319,10 @@ take_backup() {
   dir="$LIVE_BACKUP_ROOT/$ts"
   run_or_echo mkdir -p "$dir"
   chmod 700 "$dir" 2>/dev/null || true
-  [[ -f "$LIVE_BIN" ]] && run_or_echo cp -a "$LIVE_BIN" "$dir/axion" || true
-  [[ -f "$LIVE_CONFIG" ]] && run_or_echo cp -a "$LIVE_CONFIG" "$dir/axion.toml" || true
-  [[ -f "$LIVE_UNIT" ]] && run_or_echo cp -a "$LIVE_UNIT" "$dir/axion.service" || true
-  [[ -f "$LIVE_MAN" ]] && run_or_echo cp -a "$LIVE_MAN" "$dir/axion.1" || true
+  if [[ -f "$LIVE_BIN" ]]; then run_or_echo cp -a "$LIVE_BIN" "$dir/axion"; fi
+  if [[ -f "$LIVE_CONFIG" ]]; then run_or_echo cp -a "$LIVE_CONFIG" "$dir/axion.toml"; fi
+  if [[ -f "$LIVE_UNIT" ]]; then run_or_echo cp -a "$LIVE_UNIT" "$dir/axion.service"; fi
+  if [[ -f "$LIVE_MAN" ]]; then run_or_echo cp -a "$LIVE_MAN" "$dir/axion.1"; fi
   printf '%s' "$dir"
 }
 
@@ -394,7 +394,7 @@ do_install() {
 
   if [[ ! -d "$DESTDIR/etc/axion" ]]; then
     run_or_echo install -d -m 0750 "$DESTDIR/etc/axion"
-    [[ -z "$DESTDIR" ]] && run_or_echo chown root:axion "$DESTDIR/etc/axion" 2>/dev/null || true
+    if [[ -z "$DESTDIR" ]]; then run_or_echo chown root:axion "$DESTDIR/etc/axion" 2>/dev/null || true; fi
   fi
 
   local wrote_config=0
@@ -403,14 +403,14 @@ do_install() {
   else
     if [[ "$PROFILE" == "api-only" ]]; then
       render_bootstrap_config | write_atomic "$LIVE_CONFIG" 0640 root axion
-      [[ -z "$DESTDIR" ]] && chown root:axion "$LIVE_CONFIG" 2>/dev/null || true
+      if [[ -z "$DESTDIR" ]]; then chown root:axion "$LIVE_CONFIG" 2>/dev/null || true; fi
       log "wrote bootstrap configuration (HTTP console on 127.0.0.1:8787; complete setup in the browser)"
     else
       local token; token="$(generate_token)"
       render_quick_monitor_config "$iface" "$token" | write_atomic "$LIVE_CONFIG" 0640 root axion
       printf '%s\n' "$token" | write_atomic "$LIVE_TOKEN" 0600 root root
-      [[ -z "$DESTDIR" ]] && chown root:axion "$LIVE_CONFIG" 2>/dev/null || true
-      [[ -z "$DESTDIR" ]] && chown root:root "$LIVE_TOKEN" 2>/dev/null || true
+      if [[ -z "$DESTDIR" ]]; then chown root:axion "$LIVE_CONFIG" 2>/dev/null || true; fi
+      if [[ -z "$DESTDIR" ]]; then chown root:root "$LIVE_TOKEN" 2>/dev/null || true; fi
       log "wrote $LIVE_CONFIG (interface $iface, loopback console 127.0.0.1:8787)"
       log "management token stored in $LIVE_TOKEN (root-only); read with: sudo cat $LIVE_TOKEN"
     fi
@@ -445,20 +445,20 @@ do_repair() {
   [[ -f "$LIVE_BIN" ]] || die "no binary found at $LIVE_BIN; run install first"
   ensure_service_user
   run_or_echo chmod 0750 "$DESTDIR/etc/axion"
-  [[ -z "$DESTDIR" ]] && run_or_echo chown root:axion "$DESTDIR/etc/axion" 2>/dev/null || true
+  if [[ -z "$DESTDIR" ]]; then run_or_echo chown root:axion "$DESTDIR/etc/axion" 2>/dev/null || true; fi
   run_or_echo chmod 0640 "$LIVE_CONFIG"
-  [[ -z "$DESTDIR" ]] && run_or_echo chown root:axion "$LIVE_CONFIG" 2>/dev/null || true
+  if [[ -z "$DESTDIR" ]]; then run_or_echo chown root:axion "$LIVE_CONFIG" 2>/dev/null || true; fi
   if grep -Eq '^[[:space:]]*token[[:space:]]*=[[:space:]]*"[^"]+' "$LIVE_CONFIG"; then
     local token; token="$(awk -F'"' '/^[[:space:]]*token[[:space:]]*=/{print $2; exit}' "$LIVE_CONFIG")"
     printf '%s\n' "$token" | write_atomic "$LIVE_TOKEN" 0600 root root
-    [[ -z "$DESTDIR" ]] && chown root:root "$LIVE_TOKEN" 2>/dev/null || true
+    if [[ -z "$DESTDIR" ]]; then chown root:root "$LIVE_TOKEN" 2>/dev/null || true; fi
     log "restored root-only token copy at $LIVE_TOKEN"
   fi
   if [[ "$USE_SYSTEMD" == 1 ]]; then
     render_unit "$PREFIX/bin/axion" "$CONFIG_PATH" | write_atomic "$LIVE_UNIT" 0644 root root
     if systemd_available; then
       run_or_echo systemctl daemon-reload
-      [[ "$ENABLE_SERVICE" == 1 ]] && run_or_echo systemctl enable "$SERVICE_NAME" >/dev/null || true
+      if [[ "$ENABLE_SERVICE" == 1 ]]; then run_or_echo systemctl enable "$SERVICE_NAME" >/dev/null || true; fi
       if [[ "$START_SERVICE" == 1 ]]; then run_or_echo systemctl restart "$SERVICE_NAME"; fi
     fi
   fi

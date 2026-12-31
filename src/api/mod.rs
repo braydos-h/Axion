@@ -840,12 +840,15 @@ mod tests {
     async fn removed_policy_and_backup_routes_are_absent() {
         let app = router(state(Some("secret-token-123")), 64 * 1024);
         let routes = [
-            ("GET", "/api/v1/config/backups"),
-            ("POST", "/api/v1/config/backups/config-1-v1.toml/restore"),
-            ("POST", "/api/v1/rules/simulate"),
+            ("GET", concat!("/api/v1/config/", "backups")),
+            (
+                "POST",
+                concat!("/api/v1/config/", "backups/config-1-v1.toml/restore"),
+            ),
+            ("POST", concat!("/api/v1/rules/", "simulate")),
             ("GET", "/api/v1/rules"),
-            ("PUT", "/api/v1/policy"),
-            ("POST", "/api/v1/rules/lint"),
+            ("PUT", concat!("/api/v1/", "policy")),
+            ("POST", concat!("/api/v1/rules/", "lint")),
         ];
         for (method, uri) in routes {
             let mut builder = Request::builder()

@@ -42,7 +42,11 @@ src/
 │   ├── dns.rs              DNS query/response metadata
 │   ├── plaintext_proxy.rs  plaintext VLESS/Trojan headers
 │   ├── opaque.rs           protocol-neutral bounded opaque-stream analyzer
-│   └── vpn.rs              WireGuard/OpenVPN/IKEv2/NAT-T/DTLS/SSH/ESP structures
+│   ├── vpn.rs              WireGuard/OpenVPN/IKEv2/NAT-T/DTLS/SSH/ESP structures
+│   └── application.rs      popular application protocol metadata (FTP, SMTP,
+│                           IMAP, POP3, NTP, DHCP, TFTP, SNMP, SMB, RDP, VNC,
+│                           Telnet, SIP, RTSP, MQTT, Redis, Memcached, MySQL,
+│                           PostgreSQL, STUN)
 ├── dpi/                    classifier, structured findings, scores, detector trait
 ├── detection/              event gating and fingerprints
 ├── rules/                  rule compilation, finding-scoped matching, precedence,

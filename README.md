@@ -27,6 +27,7 @@ Axion is a passive network sensor for Linux. It captures traffic on an interface
 - ✅ **Proxy detection** — SOCKS4, SOCKS4a, SOCKS5, SOCKS5 UDP shape, HTTP CONNECT, HTTP forward proxy, plaintext VLESS and plaintext Trojan.
 - ✅ **Protocol metadata** — TLS (SNI, ALPN, JA3, JA3S, JA4), QUIC Initial, HTTP/1, HTTP/2, gRPC, WebSocket and DNS.
 - ✅ **VPN and encrypted protocol recognition** — WireGuard, OpenVPN, IKEv2/NAT-T, DTLS, SSH and ESP (outer handshake/banner metadata only).
+- ✅ **Popular application protocols** — bounded structural metadata for FTP, SMTP, IMAP, POP3, NTP, DHCP, TFTP, SNMP, SMB, RDP, VNC, Telnet, SIP, RTSP, MQTT, Redis, Memcached, MySQL, PostgreSQL and STUN.
 - ✅ **Honest heuristics** — opaque encrypted streams, REALITY-like TLS and XTLS-like long flows get low-confidence findings, never fake certainty.
 - ✅ **Label-only rules** — `allow`, `log` and `monitor` rules with hot reload, linting, simulation, backups and a Decision Trace explaining every result.
 - ✅ **Embedded operator console** — Overview, Flows, Detections, Visibility, Policies, Capture, PCAP Lab, Reference and System. No Node.js runtime or external assets needed.

@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod application;
 pub mod coverage;
 pub mod dns;
 pub mod http;

@@ -30,6 +30,7 @@ pub const CAT_DNS: &str = "dns";
 pub const CAT_PROXY: &str = "proxy";
 pub const CAT_PROXY_TRANSPORT: &str = "proxy_transport";
 pub const CAT_OBFUSCATION: &str = "obfuscation";
+pub const CAT_APPLICATION: &str = "application";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Finding {
@@ -1005,6 +1006,33 @@ pub fn analyze(input: AnalysisInput<'_>, config: &DetectionConfig) -> FlowAnalys
         }
     }
 
+    // --- Widely used application protocols (metadata only) -----------------
+    {
+        use crate::protocols::application::{self, Transport as AppTransport};
+        let app_transport = match input.transport {
+            IpProtocol::TCP => Some(AppTransport::Tcp),
+            IpProtocol::UDP => Some(AppTransport::Udp),
+            _ => None,
+        };
+        if let Some(transport) = app_transport {
+            for (data, direction) in [(client, "client_to_server"), (server, "server_to_client")] {
+                if let Some(obs) = application::detect(data, transport) {
+                    out.incomplete |= obs.incomplete;
+                    add_directed(
+                        &mut out,
+                        obs.protocol,
+                        CAT_APPLICATION,
+                        obs.confidence,
+                        vec![obs.evidence],
+                        direction,
+                        obs.stage,
+                        &[obs.reason_code],
+                    );
+                }
+            }
+        }
+    }
+
     // --- Heuristics (never treated as proof) ------------------------------
     if config.enable_heuristics {
         if let Some(tls) = out.tls.clone() {
@@ -1576,6 +1604,112 @@ mod tests {
         let tls = a.tls.expect("tls metadata");
         assert!(tls.ja3.is_none());
         assert!(tls.ja3_hash.is_none());
+    }
+
+    #[test]
+    fn popular_application_protocols_are_metadata_only_findings() {
+        let mut smb = vec![0u8; 64];
+        smb[0..4].copy_from_slice(b"\xfeSMB");
+        let mut rdp = vec![0x03, 0x00, 0x00, 0x13, 0x0e, 0xe0];
+        rdp.extend_from_slice(&[0; 13]);
+        let mut mysql_payload = vec![0x0a];
+        mysql_payload.extend_from_slice(b"8.0.36\0");
+        mysql_payload.extend_from_slice(&[1, 0, 0, 0]);
+        mysql_payload.extend_from_slice(&[0; 8]);
+        mysql_payload.push(0);
+        mysql_payload.extend_from_slice(&[0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let mut mysql = (mysql_payload.len() as u32).to_le_bytes()[..3].to_vec();
+        mysql.push(0);
+        mysql.extend_from_slice(&mysql_payload);
+        let mut pg = vec![0, 0, 0, 24];
+        pg.extend_from_slice(&196608u32.to_be_bytes());
+        pg.extend_from_slice(b"user\0alice\0database\0db\0\0");
+        let mut mqtt = vec![0x10, 0x0c, 0x00, 0x04];
+        mqtt.extend_from_slice(b"MQTT");
+        mqtt.extend_from_slice(&[4, 2, 0, 60, 0, 16]);
+        let mut dhcp = vec![0u8; 240];
+        dhcp[0] = 1;
+        dhcp[1] = 1;
+        dhcp[2] = 6;
+        dhcp[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        dhcp.extend_from_slice(&[53, 1, 1, 255]);
+        let mut stun = vec![0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xa4, 0x42];
+        stun.extend_from_slice(&[0x11; 12]);
+        let mut snmp = vec![
+            0x30, 0x1a, 0x02, 0x01, 0x01, 0x04, 0x06, b'p', b'u', b'b', b'l', b'i', b'c', 0xa0,
+            0x0d, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 0x30, 0x02, 0x05, 0x00,
+        ];
+        snmp[1] = (snmp.len() - 2) as u8;
+        let mut ntp = vec![0u8; 48];
+        ntp[0] = 0x23;
+        ntp[2] = 6;
+        ntp[3] = 0xec;
+        let mut tftp = vec![0x00, 0x01];
+        tftp.extend_from_slice(b"file.txt\0octet\0");
+
+        let tcp_cases: Vec<(&str, Vec<u8>)> = vec![
+            ("ftp", b"220 (vsFTPd 3.0.5)\r\n".to_vec()),
+            ("smtp", b"220 mail.example.com ESMTP Postfix\r\n".to_vec()),
+            (
+                "imap",
+                b"* OK [CAPABILITY IMAP4rev1 STARTTLS] Dovecot ready.\r\n".to_vec(),
+            ),
+            ("pop3", b"+OK Dovecot ready.\r\n".to_vec()),
+            ("smb", smb),
+            ("rdp", rdp),
+            ("vnc", b"RFB 003.008\n".to_vec()),
+            ("telnet", vec![0xff, 0xfd, 0x18, 0xff, 0xfb, 0x01]),
+            (
+                "sip",
+                b"INVITE sip:bob@example.com SIP/2.0\r\n\r\n".to_vec(),
+            ),
+            (
+                "rtsp",
+                b"DESCRIBE rtsp://example.com/stream RTSP/1.0\r\n\r\n".to_vec(),
+            ),
+            ("mqtt", mqtt),
+            ("redis", b"*2\r\n$3\r\nGET\r\n$5\r\nhello\r\n".to_vec()),
+            ("memcached", b"set key 0 60 5\r\nhello\r\n".to_vec()),
+            ("mysql", mysql),
+            ("postgresql", pg),
+        ];
+        for (protocol, payload) in tcp_cases {
+            let a = analyze(input(&[], &payload), &config());
+            let finding = a
+                .findings
+                .iter()
+                .find(|f| f.protocol == protocol)
+                .unwrap_or_else(|| panic!("missing {protocol}; got {:?}", a.detected_protocols));
+            assert_eq!(finding.category, CAT_APPLICATION, "{protocol}");
+            assert!(!finding.auto_action_eligible, "{protocol}");
+            assert!(!finding.is_auto_action_eligible(), "{protocol}");
+            assert!(crate::protocols::registry::lookup(protocol).is_some());
+            assert_eq!(a.proxy_score, 0.0, "{protocol}");
+        }
+
+        let udp_cases: Vec<(&str, Vec<u8>)> = vec![
+            ("ntp", ntp),
+            ("dhcp", dhcp),
+            ("tftp", tftp),
+            ("snmp", snmp),
+            ("stun", stun),
+            ("sip", b"REGISTER sip:example.com SIP/2.0\r\n\r\n".to_vec()),
+        ];
+        for (protocol, payload) in udp_cases {
+            let mut i = input(&payload, &[]);
+            i.transport = IpProtocol::UDP;
+            let a = analyze(i, &config());
+            let finding = a
+                .findings
+                .iter()
+                .find(|f| f.protocol == protocol)
+                .unwrap_or_else(|| {
+                    panic!("missing UDP {protocol}; got {:?}", a.detected_protocols)
+                });
+            assert_eq!(finding.category, CAT_APPLICATION, "{protocol}");
+            assert!(!finding.auto_action_eligible, "{protocol}");
+            assert_eq!(a.proxy_score, 0.0, "{protocol}");
+        }
     }
 
     #[test]

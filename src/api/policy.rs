@@ -827,7 +827,7 @@ async fn catalog(State(state): State<ApiState>) -> Result<Json<Value>, ApiError>
         "protocol_registry": registry,
         "legacy_aliases": crate::protocols::registry::legacy_aliases_json(),
         "proxy_coverage": crate::protocols::coverage::catalog_json(),
-        "categories": ["proxy", "proxy_transport", "obfuscation", "encrypted", "http", "dns"],
+        "categories": ["proxy", "proxy_transport", "obfuscation", "encrypted", "http", "dns", "application"],
         "finding_fields": [
             "protocol", "family", "category", "observed_layer", "direction",
             "handshake_stage", "evidence_strength", "confidence", "score",

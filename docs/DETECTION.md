@@ -15,7 +15,7 @@ Each `Finding` carries:
 |---|---|
 | `protocol` | Stable protocol ID from the shared registry (for example `socks5`, `http-connect`, `tls`, `reality-suspected`, `wireguard`). |
 | `family` | Broad family used in evaluation/confusion matrices (`socks`, `http_proxy`, `vless`, `tls`, `ipsec`, ...). |
-| `category` | `proxy`, `proxy_transport`, `obfuscation`, `encrypted`, `http` or `dns`. |
+| `category` | `proxy`, `proxy_transport`, `obfuscation`, `encrypted`, `http`, `dns` or `application`. |
 | `observed_layer` | Layer actually observed (`proxy`, `tls`, `http`, `dns`, `transport`, `application`, `vpn`, `heuristic`). |
 | `direction` | `client_to_server`, `server_to_client` or `either`. |
 | `handshake_stage` | What was actually decoded (greeting, request, auth outcome, reply, established, refused, client_hello, connect_request, connect_established, connect_auth_required, connect_refused, absolute_form_request, identification, ike_sa_init, ...). |
@@ -47,7 +47,7 @@ flow-level maximum (legacy semantics).
 strongest finding in `proxy`, `proxy_transport` or `obfuscation` with
 confidence `> 0` and labels it `monitor` when its confidence is at least
 `general.monitor_confidence` (default `0.50`). It never labels findings in other
-categories (`encrypted`, `http`, `dns`); those are metadata and require explicit
+categories (`encrypted`, `http`, `dns`, `application`); those are metadata and require explicit
 `monitor`/`log` rules if they should appear as events. Weak heuristics
 (`opaque-encrypted-stream` 0.12–0.22, `reality-suspected` 0.15–0.28,
 `xtls-suspected` 0.15, `websocket-transport` 0.32, `grpc-transport` 0.30) and
@@ -77,10 +77,11 @@ Trace. Nothing acts on it automatically.
 | Opaque encrypted stream (VMess, Shadowsocks, encrypted VLESS/Trojan) | Protocol-neutral, port-independent bounded high-entropy TCP/UDP analysis; never attributed to VMess/Shadowsocks | 0.12-0.22 weak | No (below threshold; explicit scoped rule only) |
 | REALITY / XTLS | TLS mimicry and long-flow heuristics | 0.15-0.28 / 0.15 | No (below threshold) |
 | WireGuard, OpenVPN, IKEv2, DTLS, SSH, ESP | Structural handshake/banner/transport metadata only | 0.72-0.97 structural | No (category `encrypted`; metadata only) |
+| Popular application protocols (20) | FTP, SMTP, IMAP, POP3, NTP, DHCP, TFTP, SNMP, SMB, RDP, VNC, Telnet, SIP, RTSP, MQTT, Redis, Memcached, MySQL, PostgreSQL, STUN | 0.72-0.99 structural | No (category `application`; metadata only) |
 | V2Ray/Xray VMess, VLESS-TLS/REALITY/XTLS/WS/gRPC/XHTTP, Trojan-TLS; Shadowsocks AEAD-2017/2022 TCP+UDP | Encrypted/obscured: deterministic recognition is unavailable except observable plaintext VLESS/Trojan headers; transport/TLS metadata or `opaque-encrypted-stream` only | n/a | No (explicit operator rule only; no protocol attribution) |
 
 Traffic categories exposed to rules are `proxy`, `proxy_transport`,
-`obfuscation`, `encrypted`, `http` and `dns`. Protocol IDs live in the shared
+`obfuscation`, `encrypted`, `http`, `dns` and `application`. Protocol IDs live in the shared
 registry and are exposed live by `GET /api/v1/catalog` (including the
 `proxy_coverage` matrix and `legacy_aliases` such as `vmess-suspected` ->
 `opaque-encrypted-stream`); the full coverage matrix is in the section below and
@@ -438,6 +439,37 @@ Bounded structural recognizers report observable outer metadata in the
 A port number, packet length, hosting provider, entropy value or long connection
 alone cannot prove VPN use. All these findings are category `encrypted`,
 metadata-only for the built-in monitor, and have `auto_action_eligible = false`.
+
+## Popular application protocols
+
+`src/protocols/application.rs` adds bounded, port-independent structural
+recognition for twenty widely used application protocols in the `application`
+category. All are `auto_action_eligible = false`, never trigger the built-in
+monitor at default thresholds (the category is not security-relevant), and
+never inspect credentials or payload content beyond the signature fields:
+
+- **Text/line protocols (TCP):** FTP (220 banner or command sequence), SMTP
+  (220 banner or mail commands), IMAP (greeting/capability or tagged command),
+  POP3 (`+OK` status or maildrop commands), Telnet (IAC option negotiation),
+  SIP (request/response start line), RTSP (request/response start line).
+- **Framed/control protocols (TCP):** SMB (SMB1/SMB2/3 magic, optionally over
+  NetBIOS session), RDP (TPKT/X.224 connection request/confirm), VNC (RFB
+  version banner), MQTT (CONNECT/CONNACK), Redis (RESP array command),
+  Memcached (text-protocol storage/retrieval or STAT/VERSION response), MySQL
+  (protocol 10 server greeting), PostgreSQL (startup, SSL/GSSENC or cancel
+  request), STUN (RFC 5389 magic cookie).
+- **UDP protocols:** NTP (48-byte request/response header), DHCPv4 (BOOTP
+  magic cookie plus bounded option 53 message type), TFTP (RRQ/WRQ/ERROR
+  structure), SNMP (bounded ASN.1 message/PDU framing, v1/v2c/v3), STUN, and
+  SIP.
+
+These findings are metadata for Visibility, rules and offline reports. Matching
+is based on observable structure rather than a port number alone; ambiguous
+partial lines carry lower confidence or are marked `incomplete`. Encrypted
+variants (FTPS, SMTPS, IMAPS, POP3S, SMB over QUIC, TLS-wrapped MySQL/PostgreSQL,
+etc.) expose only existing TLS/QUIC metadata and are never claimed as plaintext
+application protocols. Community strings, credentials, keys, values and message
+contents are never recorded in findings.
 
 ## Transport and flow heuristics
 

@@ -42,7 +42,7 @@ installer reports 2.5.0. No published release is claimed.
 - CLI reduced to `start`, `status`, `rules list|reload|validate`,
   `inspect --pcap ...`, `config example|check`, `doctor` and `readiness`.
 - Console reduced to Overview, Flows, Detections, Visibility, Policies
-  (label-only), Capture (monitor-only), PCAP Lab, Reference and System.
+  (label-only TOML editor), Capture (monitor-only), PCAP Lab and System.
 - README and documentation rewritten for the detection-only scope; obsolete
   feature/release/planning docs and demo screenshot removed.
 - Scripts reduced to fixture generation, smoke test, installer test and the
@@ -78,6 +78,24 @@ installer reports 2.5.0. No published release is claimed.
   profiles. Quick Monitor remains the default workflow. Existing TOML configs
   containing `setup_wizard` must delete that line (and configure capture/token
   if it was a bootstrap config); see `docs/RULES.md` and `docs/DEPLOYMENT.md`.
+- Policy simulation: removed the simulation console UI and
+  `/api/v1/rules/simulate` endpoint along with dedicated simulation helpers and
+  tests; rule evaluation, validation, hot reload and Decision Trace remain.
+- Visual rule builder: replaced `RuleEditor.svelte` and draft/lint rule CRUD UI
+  with a straightforward validated TOML editor on Policies; removed the
+  visual-builder utilities, `/api/v1/rules` CRUD, `/api/v1/rules/lint` and
+  `/api/v1/policy` routes. Automatic pre-apply backups and failed-write
+  recovery remain internal.
+- Configuration backups UI: removed the System Backups tab, manual restore
+  controls, `/api/v1/config/backups` and restore endpoints while preserving
+  automatic backups internally.
+- Command palette: removed `CommandPalette.svelte`, keyboard shortcuts, state,
+  styles and unused helpers; standard sidebar navigation and accessibility
+  remain.
+- Console Reference page: removed `Reference.svelte`, its route, navigation
+  entry and shortcut; protocol metadata remains in `/api/v1/catalog` and
+  operational reference content moved to `docs/DETECTION.md` and
+  `docs/RULES.md`.
 
 ## Historical summary
 

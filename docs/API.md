@@ -31,7 +31,7 @@ Axion is a **single-operator** console. There are no user accounts or roles.
 
 | Configuration | Behaviour |
 |---|---|
-| `api.token` unset | Console and API are read-only: GET/HEAD plus side-effect-free POSTs (`/api/v1/config/validate`, `/api/v1/rules/lint`, `/api/v1/rules/simulate`, `/api/v1/readiness/test`). Every other mutation returns `403 read_only`. |
+| `api.token` unset | Console and API are read-only: GET/HEAD plus side-effect-free POSTs (`/api/v1/config/validate`, `/api/v1/readiness/test`). Every other mutation returns `403 read_only`. |
 | `api.token` set | API requests need a bearer token or a login session. The browser exchanges the token for an `HttpOnly; SameSite=Strict` session cookie. Tokens must be at least 12 characters (12–1024 printable characters). |
 | `axion inspect --serve` | Always loopback, label-only, token cleared, mutations rejected. |
 
@@ -298,13 +298,12 @@ Missing, disabled, truncated or malformed hellos have null fingerprints. JA3
 values change for ClientHellos where cipher suites, extensions or supported
 groups contained GREASE; the parser retains raw GREASE metadata in
 `tls_grease_count` and `tls_grease`. Fingerprint rule selectors use the four
-value fields and are available in rule evaluation, simulation and Decision
-Trace.
+value fields and are available in rule evaluation and Decision Trace.
 
 ### Structured findings
 
-Flow snapshots, flow detail, events, Decision Trace, simulation results,
-exports and PCAP reports carry findings from the shared protocol registry:
+Flow snapshots, flow detail, events, Decision Trace, exports and PCAP reports
+carry findings from the shared protocol registry:
 
 ```json
 {
@@ -374,24 +373,14 @@ uses the policy version (`expected_version`); stale writes return `409` with
 | `GET` | `/api/v1/config` | `{version, path, writable, state_dir, raw, config, token_configured, environment_overrides}`. Raw TOML and effective config omit/redact `api.token`; `environment_overrides` lists active env var names. |
 | `PUT` | `/api/v1/config` | `{"raw":"<TOML>","expected_version":N}` - validate, compile, back up and apply. Returns `{version, restart_required, backup}`. `__AXION_REDACTED__` token placeholder is replaced with the config-file token (not an environment override). |
 | `POST` | `/api/v1/config/validate` | `{"raw":"<TOML>"}` - returns `{valid, issues}` without writing. Allowed in read-only mode. |
-| `GET` | `/api/v1/config/backups` | `{backups: [{name, size, modified_ms}]}` in the state directory. |
-| `POST` | `/api/v1/config/backups/{name}/restore` | Validate and apply a previous backup; returns the apply outcome. Names are validated (safe characters, <=128, no `..`). |
-| `GET` | `/api/v1/rules` | Requires full runtime. Returns `{version, rules, policy, thresholds: {monitor_confidence, detection_enabled}, allow_overrides, compiled_count}`. Each rule includes `compiled`, `hits`, `last_hit_ms` and optional `expires_ms`. |
-| `POST` | `/api/v1/rules` | Create one `RuleConfig` (name conflicts return `409`); returns rules payload plus `outcome`. |
-| `PUT` | `/api/v1/rules` | Bulk replace `{rules, policy?, monitor_confidence?, detection_enabled?, expected_version?}` - the Policy Studio apply action. Returns rules payload plus `outcome`. There is no `auto_block_confidence` or endpoint-policy field. |
-| `PUT` / `DELETE` | `/api/v1/rules/{name}` | Update or delete one rule by name. |
-| `POST` | `/api/v1/rules/{name}/toggle` | `{"enabled": true}` or `{"enabled": false}`. |
-| `POST` | `/api/v1/rules/lint` | `{rules, allow_overrides?}` - returns `{warnings:[{rule, severity, message}]}` without writing. Allowed in read-only mode. |
-| `POST` | `/api/v1/rules/simulate` | `{rules?, policy?, monitor_confidence?, detection_enabled?, source: "recent_flows"\|"fixture"\|"pcap_job", sample_id?, job_id?, limit?}` - evaluates a draft in isolation and returns `{source, evaluated, changed, rule_changed, truncated, items, lint, candidate, what_this_does_not_prove}`. Each item has `flow`, `current`, `candidate`, `changed`, `rule_changed`, `candidate_trace`, `current_trace`. Allowed in read-only mode; unknown sources return 400. `pcap_job` uses the completed report's flows truncated to `limit`; `fixture` defaults to sample `benign-tls`. Items are capped at 200 with `truncated: true`. |
-| `PUT` | `/api/v1/policy` | `{policy: {allow_overrides, allowlist_cidrs}, monitor_confidence?, detection_enabled?, expected_version?}` - update policy/thresholds without replacing rules. Returns rules payload plus `outcome`. |
 | `GET` | `/api/v1/catalog` | Actions (`allow`, `log`, `monitor`), transports, directions, protocol registry, legacy aliases, `proxy_coverage` V2Ray/Xray/Shadowsocks matrix, categories, finding fields, match fields and semantics. |
-| `GET` | `/api/v1/samples` | `{samples: [{id, name, description, bytes}]}` embedded sample captures for simulation and PCAP Lab. |
+| `GET` | `/api/v1/samples` | `{samples: [{id, name, description, bytes}]}` embedded sample captures for PCAP Lab. |
 
 Rule `expires_ms` is an optional absolute Unix-millisecond timestamp evaluated
 on the engine clock (capture timestamps during replay). Once `now_ms >
 expires_ms` the rule is skipped; Decision Trace records a `rule expired` step.
-Expiry does not rewrite the config file; delete the rule or restore a backup for
-rollback.
+Expiry does not rewrite the config file; delete the rule or edit the
+configuration TOML for rollback.
 
 Config changes that affect policy, rules, thresholds, allowlist and detection
 toggles hot-apply immediately. Capture, API, telemetry sampling/rate-history
@@ -434,9 +423,8 @@ inputs with more than 64 interface blocks are rejected. `InspectReport` includes
 `pcap, records, link_types, metrics, flows, flow_records, finalized_total,
 finalized_dropped, finalized_classification, processing_ms, events,
 packet_timeline` (first at most 1,000 capture-order metadata observations) and
-`packet_timeline_omitted`. Note: the job manager uses a fixed 2,000-flow report
-cap; `POST /api/v1/rules/simulate` with `source: "pcap_job"` can further limit
-to its `limit`. Timeline records contain decoded header fields/offsets,
+`packet_timeline_omitted`. The job manager uses a fixed 2,000-flow report
+cap. Timeline records contain decoded header fields/offsets,
 direction, reassembly counters and conservative sequence observations — never
 raw payload bytes.
 

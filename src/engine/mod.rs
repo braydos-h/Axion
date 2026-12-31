@@ -157,7 +157,7 @@ impl Engine {
     }
 
     /// Use capture timestamps as the engine clock. Called by offline replay
-    /// (`inspect`, PCAP Lab, policy simulation) before processing records.
+    /// (`inspect`, PCAP Lab) before processing records.
     pub fn set_replay_clock(&self, enabled: bool) {
         self.replay_clock.store(enabled, Ordering::Relaxed);
     }

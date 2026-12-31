@@ -1,5 +1,4 @@
 import {
-  BookOpen,
   Cable,
   Eye,
   FlaskConical,
@@ -35,7 +34,7 @@ export const navGroups: NavGroup[] = [
   {
     label: 'Control',
     items: [
-      { id: 'policies', label: 'Policies', description: 'Edit, simulate, diff and apply label-only rules', icon: SlidersHorizontal },
+      { id: 'policies', label: 'Policies', description: 'Edit and apply label-only rules as TOML', icon: SlidersHorizontal },
       { id: 'capture', label: 'Capture', description: 'Passive capture interfaces and source status', icon: Cable },
     ],
   },
@@ -48,13 +47,7 @@ export const navGroups: NavGroup[] = [
   {
     label: 'Operate',
     items: [
-      { id: 'system', label: 'System', description: 'Health, logs, audit, backups and configuration', icon: Server },
-    ],
-  },
-  {
-    label: 'Learn',
-    items: [
-      { id: 'reference', label: 'Reference', description: 'Detection matrix, rule fields and shortcuts', icon: BookOpen },
+      { id: 'system', label: 'System', description: 'Health, logs, audit and configuration', icon: Server },
     ],
   },
 ];
@@ -64,9 +57,8 @@ export const pageMeta: Record<string, { title: string; description: string }> = 
   flows: { title: 'Flows', description: 'Search observed flows and trace why a label was applied.' },
   detections: { title: 'Detections', description: 'Triage events with the evidence, confidence and rule that produced them.' },
   visibility: { title: 'Visibility', description: 'Observed encryption layers and evidence.' },
-  policies: { title: 'Policies', description: 'Build label-only rules, simulate against observed traffic and apply atomically.' },
+  policies: { title: 'Policies', description: 'Edit label-only policy rules as TOML and apply atomically.' },
   capture: { title: 'Capture', description: 'Control passive capture and inspect the observation path.' },
   pcap: { title: 'PCAP Lab', description: 'Replay a capture through an isolated detection-only engine.' },
-  system: { title: 'System', description: 'Logs, audit trail, configuration, backups and support diagnostics.' },
-  reference: { title: 'Reference', description: 'What Axion observes, what it cannot prove, and how to write rules.' },
+  system: { title: 'System', description: 'Logs, audit trail, configuration and support diagnostics.' },
 };

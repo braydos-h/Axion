@@ -37,7 +37,7 @@ bind = "127.0.0.1:8787"
 # Optional management token, at least 12 characters (use a long random value).
 # Required for non-loopback bind unless explicitly allowed below.
 # AXION_API_TOKEN overrides this value. Without a token the console is served
-# read-only (GET requests and validation/simulation only).
+# read-only (GET requests and validation only).
 # token = "replace-with-a-long-random-token"
 allow_insecure_remote = false
 request_body_limit = 65536

@@ -34,11 +34,6 @@
     token_configured: boolean;
     environment_overrides: string[];
   }
-  interface BackupInfo {
-    name: string;
-    size: number;
-    modified_ms: number;
-  }
   interface LogEntry {
     ts_ms: number;
     level: string;
@@ -74,16 +69,15 @@
     capture: CaptureState;
   }
 
-  type TabId = 'config' | 'logs' | 'audit' | 'backups' | 'diagnostics';
+  type TabId = 'config' | 'logs' | 'audit' | 'diagnostics';
   const tabs: { id: TabId; label: string }[] = [
     { id: 'config', label: 'Configuration' },
     { id: 'logs', label: 'Logs' },
     { id: 'audit', label: 'Audit trail' },
-    { id: 'backups', label: 'Backups' },
     { id: 'diagnostics', label: 'About & diagnostics' },
   ];
 
-  let tab = $state<TabId>(['config', 'logs', 'audit', 'backups', 'diagnostics'].includes(router.route.query.tab) ? (router.route.query.tab as TabId) : 'config');
+  let tab = $state<TabId>(['config', 'logs', 'audit', 'diagnostics'].includes(router.route.query.tab) ? (router.route.query.tab as TabId) : 'config');
   let config = $state<ConfigPayload | null>(null);
   let raw = $state('');
   let validation = $state<{ valid: boolean; issues: ValidationIssue[] } | null>(null);
@@ -91,8 +85,6 @@
   let configError = $state<string | null>(null);
   let confirmConfigApply = $state(false);
   let applyOutcome = $state<{ version: number; restart_required: string[]; backup: string | null } | null>(null);
-  let backups = $state<BackupInfo[]>([]);
-  let restoreTarget = $state<string | null>(null);
   let logs = $state<LogEntry[]>([]);
   let logLevel = $state('');
   let logsLoading = $state(false);
@@ -114,15 +106,6 @@
       configError = null;
     } catch (err) {
       configError = err instanceof Error ? err.message : 'Unable to load configuration';
-    }
-  }
-
-  async function loadBackups() {
-    try {
-      const data = await apiFetch<{ backups: BackupInfo[] }>('/api/v1/config/backups');
-      backups = data.backups;
-    } catch (err) {
-      toasts.error(err instanceof Error ? err.message : 'Unable to load backups');
     }
   }
 
@@ -186,7 +169,6 @@
     router.setQuery({ tab: next === 'config' ? undefined : next });
     if (next === 'logs') void loadLogs();
     if (next === 'audit') void loadAudit();
-    if (next === 'backups') void loadBackups();
     if (next === 'diagnostics') {
       void loadAbout();
       void loadReadiness();
@@ -218,14 +200,13 @@
 
   $effect(() => {
     const requested = router.route.query.tab;
-    const next: TabId = ['config', 'logs', 'audit', 'backups', 'diagnostics'].includes(requested ?? '')
+    const next: TabId = ['config', 'logs', 'audit', 'diagnostics'].includes(requested ?? '')
       ? (requested as TabId)
       : 'config';
     if (next === tab) return;
     tab = next;
     if (next === 'logs') void loadLogs();
     if (next === 'audit') void loadAudit();
-    if (next === 'backups') void loadBackups();
     if (next === 'diagnostics') {
       void loadAbout();
       void loadReadiness();
@@ -285,27 +266,6 @@
       if (apiErr.details?.current_version) {
         await loadConfig();
       }
-    } finally {
-      configBusy = null;
-    }
-  }
-
-  async function restoreBackup() {
-    if (!restoreTarget) return;
-    const name = restoreTarget;
-    restoreTarget = null;
-    configBusy = 'restore';
-    try {
-      const outcome = await apiFetch<{ version: number; restart_required: string[]; backup: string | null }>(
-        `/api/v1/config/backups/${encodeURIComponent(name)}/restore`,
-        { method: 'POST' },
-      );
-      applyOutcome = outcome;
-      toasts.ok(`Restored ${name}`);
-      await loadConfig();
-      await loadBackups();
-    } catch (err) {
-      toasts.error(err instanceof Error ? err.message : 'Restore failed');
     } finally {
       configBusy = null;
     }
@@ -389,10 +349,10 @@
 <div class="page-header">
   <div>
     <h2>System</h2>
-    <p>Configuration, logs, audit trail, backups and a redacted support bundle. Secrets never leave the host except through your own configuration edits.</p>
+    <p>Configuration, logs, audit trail and a redacted support bundle. Secrets never leave the host except through your own configuration edits.</p>
   </div>
   <div class="page-actions">
-    <button class="btn" onclick={() => { void loadConfig(); void loadReadiness(); void loadDoctor(); void status.refresh(); if (tab === 'logs') void loadLogs(); if (tab === 'audit') void loadAudit(); if (tab === 'backups') void loadBackups(); if (tab === 'diagnostics') { void loadAbout(); void loadReadiness(); void loadDoctor(); } }}>
+    <button class="btn" onclick={() => { void loadConfig(); void loadReadiness(); void loadDoctor(); void status.refresh(); if (tab === 'logs') void loadLogs(); if (tab === 'audit') void loadAudit(); if (tab === 'diagnostics') { void loadAbout(); void loadReadiness(); void loadDoctor(); } }}>
       <RefreshCw size={14} /> Refresh
     </button>
   </div>
@@ -404,7 +364,7 @@
     <div class="grow">
       <strong>Degraded visibility.</strong>
       {vpsProfile.degradedReasons.length > 0 ? vpsProfile.degradedReasons.join(' · ') : 'Dropped or truncated samples reduce visibility.'}
-      Classifications and rule simulations can miss traffic. Review the small-VPS profile in <a href="#/system?tab=diagnostics">About &amp; diagnostics</a> and the data path in <a href="#/capture">Capture</a>.
+      Classifications and rules can miss traffic. Review the small-VPS profile in <a href="#/system?tab=diagnostics">About &amp; diagnostics</a> and the data path in <a href="#/capture">Capture</a>.
     </div>
   </div>
 {/if}
@@ -428,7 +388,7 @@
 {#if tab === 'config'}
   <div class="stack mt-16">
     {#if !session.canManage}
-      <div class="notice info"><TriangleAlert size={15} /><span>Configuration is read-only in this session. You can validate the loaded file; unlock management to edit, apply or restore changes.</span></div>
+      <div class="notice info"><TriangleAlert size={15} /><span>Configuration is read-only in this session. You can validate the loaded file; unlock management to edit or apply changes.</span></div>
     {:else if config && !config.writable}
       <div class="notice warn"><TriangleAlert size={15} /><span>The configuration file is not writable by the Axion process. Edits from the console will be rejected. Make the file/directory writable to the service user or edit it on the host.</span></div>
     {/if}
@@ -487,7 +447,7 @@
           <div class="notice info small"><span>The token value is replaced with <span class="code-inline">"__AXION_REDACTED__"</span> in this editor. Leave that placeholder unchanged to keep the current token, or type a new token to rotate it.</span></div>
         {/if}
         <textarea class="textarea code" spellcheck="false" bind:value={raw} disabled={!session.canManage} aria-label="TOML configuration"></textarea>
-        <p class="hint">Raw TOML edits preserve comments and are validated with the same parser as <span class="code-inline">axion config check</span>. A backup is written before every successful apply. Policy and threshold changes hot-apply; capture, API and limit changes report as restart-required rather than silently half-applying.</p>
+        <p class="hint">Raw TOML edits preserve comments and are validated with the same parser as <span class="code-inline">axion config check</span>. An automatic backup is written before every successful apply. Policy and threshold changes hot-apply; capture, API and limit changes report as restart-required rather than silently half-applying.</p>
       </div>
     </section>
   </div>
@@ -554,32 +514,6 @@
                 <td class="mono small">{entry.target}</td>
                 <td class="small wrap-any">{entry.summary}</td>
                 <td><span class="badge {entry.result === 'ok' ? 'ok' : 'danger'}">{entry.result}</span></td>
-              </tr>
-            {/each}
-          {/if}
-        </tbody>
-      </table>
-    </div>
-  </section>
-{:else if tab === 'backups'}
-  <section class="panel mt-16">
-    <div class="panel-head">
-      <div><h3>Configuration backups</h3><div class="sub">Every successful apply or restore saves the previous file here. Backups can contain secrets such as api.token and are stored owner-only.</div></div>
-      <button class="btn small" onclick={() => void loadBackups()}><RefreshCw size={13} /> Refresh</button>
-    </div>
-    <div class="table-wrap">
-      <table class="data">
-        <thead><tr><th>Backup</th><th class="right">Size</th><th>Created</th><th></th></tr></thead>
-        <tbody>
-          {#if backups.length === 0}
-            <tr><td colspan="4" class="empty-row">No backups yet. Applying a configuration change creates one when a state directory is available.</td></tr>
-          {:else}
-            {#each backups as backup (backup.name)}
-              <tr>
-                <td class="mono small">{backup.name}</td>
-                <td class="num">{formatBytes(backup.size)}</td>
-                <td class="mono muted small">{formatDateTime(backup.modified_ms)}</td>
-                <td class="right"><button class="btn small" onclick={() => (restoreTarget = backup.name)} disabled={!canEditConfig || !!configBusy}><RotateCcw size={13} /> Restore</button></td>
               </tr>
             {/each}
           {/if}
@@ -808,25 +742,13 @@
       {#if configRisk.sections.length > 0}
         <p class="small muted">Changed sections: <span class="mono">{configRisk.sections.join(', ')}</span></p>
       {/if}
-      <p class="small muted">A backup is written before applying. Policy and threshold changes hot-apply; capture, API or limit changes are reported as restart-required.</p>
+      <p class="small muted">An automatic backup is written before applying. Policy and threshold changes hot-apply; capture, API or limit changes are reported as restart-required.</p>
       <div class="row between">
         <button class="btn" onclick={() => (confirmConfigApply = false)} disabled={!!configBusy}>Cancel</button>
         <button class="btn primary" onclick={() => void applyConfig()} disabled={!!configBusy}>
           {#if configBusy === 'apply'}<span class="spinner"></span>{/if}
           Confirm and apply
         </button>
-      </div>
-    </div>
-  </Modal>
-{/if}
-
-{#if restoreTarget}
-  <Modal title="Restore configuration backup?" onclose={() => (restoreTarget = null)}>
-    <div class="stack">
-      <p>Restore <span class="mono">{restoreTarget}</span> into the configuration file? The current file is backed up first and the restored file is validated before it is applied.</p>
-      <div class="row between">
-        <button class="btn" onclick={() => (restoreTarget = null)} disabled={!!configBusy}>Cancel</button>
-        <button class="btn primary" onclick={() => void restoreBackup()} disabled={!!configBusy}>Restore backup</button>
       </div>
     </div>
   </Modal>

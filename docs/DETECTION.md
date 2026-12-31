@@ -27,8 +27,7 @@ Each `Finding` carries:
 | `auto_action_eligible` | Metadata: true only for complete, positive, deterministic direct proxy handshakes. In this detection-only build it does not cause automatic action. |
 | `evidence` | Bounded human-readable supporting observations; no credentials/payloads. |
 
-Findings are preserved through flows, events, Decision Trace, simulation and
-APIs. For display, findings are deduplicated per protocol and category and
+Findings are preserved through flows, events, Decision Trace and APIs. For display, findings are deduplicated per protocol and category and
 category scores combine with noisy-OR for ranking/monitoring:
 
 ```text
@@ -393,8 +392,8 @@ substantial benign control traffic; controlled evaluation reports calibration
 and held-out sessions separately and records abstention rates and false
 positives. For suspected encrypted traffic, operators can create explicit
 scoped `monitor` or `log` rules (for example `protocols =
-["opaque-encrypted-stream"]` with a conservative threshold) and preview/
-simulate in Policy Studio. Axion never blocks traffic.
+["opaque-encrypted-stream"]` with a conservative threshold) in the Policies TOML
+editor. Axion never blocks traffic.
 
 ## REALITY / XTLS
 

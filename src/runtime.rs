@@ -6,7 +6,6 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
 
 use anyhow::{bail, Context, Result};
 use parking_lot::Mutex;
@@ -32,13 +31,6 @@ pub struct CaptureState {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct BackupInfo {
-    pub name: String,
-    pub size: u64,
-    pub modified_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct ConfigApplyOutcome {
     pub version: u64,
     pub restart_required: Vec<String>,
@@ -50,7 +42,6 @@ pub enum ConfigApplyError {
     Invalid(Vec<ValidationIssue>),
     Conflict(u64),
     ReadOnly,
-    BadRequest(String),
     Io(String),
     Runtime(String),
 }
@@ -76,7 +67,6 @@ impl std::fmt::Display for ConfigApplyError {
             Self::ReadOnly => f.write_str(
                 "the configuration file is not writable by this process; edits are read-only",
             ),
-            Self::BadRequest(message) => write!(f, "invalid request: {message}"),
             Self::Io(message) => write!(f, "configuration storage error: {message}"),
             Self::Runtime(message) => write!(f, "configuration could not be applied: {message}"),
         }
@@ -443,75 +433,6 @@ impl Runtime {
         result
     }
 
-    pub fn backups(&self) -> Vec<BackupInfo> {
-        let Some(dir) = &self.state_dir else {
-            return Vec::new();
-        };
-        let backups = dir.join("backups");
-        let Ok(entries) = fs::read_dir(&backups) else {
-            return Vec::new();
-        };
-        let mut out: Vec<BackupInfo> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let meta = entry.metadata().ok()?;
-                if !meta.is_file() {
-                    return None;
-                }
-                let name = entry.file_name().to_string_lossy().to_string();
-                let modified_ms = meta
-                    .modified()
-                    .ok()?
-                    .duration_since(UNIX_EPOCH)
-                    .ok()?
-                    .as_millis() as u64;
-                Some(BackupInfo {
-                    name,
-                    size: meta.len(),
-                    modified_ms,
-                })
-            })
-            .collect();
-        out.sort_by_key(|backup| std::cmp::Reverse(backup.modified_ms));
-        out.truncate(100);
-        out
-    }
-
-    fn backup_path(&self, name: &str) -> PathBuf {
-        self.state_dir
-            .as_ref()
-            .map(|dir| dir.join("backups").join(name))
-            .unwrap_or_default()
-    }
-
-    pub fn restore_backup(
-        &self,
-        name: &str,
-        actor: &str,
-        remote: Option<String>,
-    ) -> std::result::Result<ConfigApplyOutcome, ConfigApplyError> {
-        if !is_safe_backup_name(name) {
-            return Err(ConfigApplyError::BadRequest(
-                "invalid backup name".to_string(),
-            ));
-        }
-        let expected_version = self.config_revision();
-        let path = self.backup_path(name);
-        let text =
-            fs::read_to_string(&path).map_err(|err| ConfigApplyError::Io(err.to_string()))?;
-        let outcome =
-            self.apply_config_text(&text, Some(expected_version), actor, remote.clone())?;
-        self.audit.record(
-            actor,
-            "config.restore",
-            name,
-            format!("restored configuration backup; version {}", outcome.version),
-            "ok",
-            remote,
-        );
-        Ok(outcome)
-    }
-
     pub fn state_usage(&self) -> Option<(u64, u64)> {
         let dir = self.state_dir.as_ref()?;
         let total = dir_size(dir);
@@ -560,15 +481,6 @@ fn toml_value(config: &Config, section: &str) -> Option<toml::Value> {
     toml::Value::try_from(config)
         .ok()
         .and_then(|value| value.get(section).cloned())
-}
-
-fn is_safe_backup_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
-        && !name.contains("..")
 }
 
 pub fn config_path_is_writable(path: &Path) -> bool {

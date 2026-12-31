@@ -104,7 +104,7 @@ export function buildVpsProfile(input: VpsProfileInput): VpsProfile {
   }
   if (degradedVisibility) {
     notes.push(
-      'Degraded visibility: dropped or truncated samples mean classifications and rule simulations can miss traffic. Reduce load, narrow capture scope, or raise bounded limits deliberately.',
+      'Degraded visibility: dropped or truncated samples mean classifications can miss traffic. Reduce load, narrow capture scope, or raise bounded limits deliberately.',
     );
   }
 

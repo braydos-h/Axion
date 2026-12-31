@@ -67,7 +67,7 @@ src/
     ├── mod.rs              router, session/auth, security headers, legacy routes
     ├── auth.rs             token compare, sessions, host/origin validation
     ├── query.rs            overview, flows/events, detail, stream, exports
-    ├── policy.rs           config, rule CRUD, lint, simulation, catalog/samples
+    ├── policy.rs           validated TOML config, catalog/samples
     ├── pcap.rs             PCAP Lab upload/sample/job lifecycle
     ├── system.rs           doctor, readiness/readiness-test, logs, audit,
     │                       diagnostics, operations, monitor-only capture control
@@ -115,14 +115,16 @@ Runtime control plane + Axum API/SSE + embedded Svelte console
 - **Hot path:** capture worker threads call into `Engine`. No Tokio task
   touches a flow lock while doing I/O.
 - **Control plane:** `Runtime` supervises the passive capture pipeline, owns
-  the config file apply/backup/restore lock, PCAP jobs, audit and log buffer.
-  API handlers call blocking runtime operations via `spawn_blocking`.
+  the config file apply lock with automatic pre-apply backups and failed-write
+  recovery, PCAP jobs, audit and log buffer. API handlers call blocking runtime
+  operations via `spawn_blocking`.
 - **Console:** static assets are public; all `/api/*` data/control calls carry
   token/session credentials and same-origin checks. Browser sessions use
   HttpOnly cookies + CSRF headers; scripts use bearer headers.
 - **State directory:** owner-only `0700` directory (default
   `$XDG_STATE_HOME/axion`, `~/.local/state/axion` or `/var/lib/axion`) stores
-  `audit.jsonl`, `backups/` and temporary PCAP uploads/jobs. If unavailable the
+  `audit.jsonl`, automatic pre-apply `backups/` and temporary PCAP uploads/jobs.
+  If unavailable the
   runtime degrades to memory-only/temp storage and reports it. Installer
   snapshots live separately under root-only `/var/lib/axion-install-backups`.
 - **Installation:** `install.sh` uses Quick Monitor, writing a complete passive
@@ -224,8 +226,9 @@ Runtime control plane + Axum API/SSE + embedded Svelte console
   `Runtime::reload_policy_from_disk` validate and compile before swapping and
   keep the previous policy on failure.
 - Console/API mutations write through `Runtime::apply_config_text`: validate ->
-  compile -> lock -> version check -> backup current file -> atomic private
-  write -> swap policy -> audit. `restart_required` reports settings that only
+  compile -> lock -> version check -> automatic backup of current file ->
+  atomic private write -> swap policy -> audit. `restart_required` reports
+  settings that only
   take effect after a process restart (`capture`, `api`, `telemetry` sampling/
   rate-history, engine limits, logging).
 - A failed write or compile restores the previous config file and keeps the
@@ -242,7 +245,8 @@ Runtime control plane + Axum API/SSE + embedded Svelte console
   bad_host`). All other `/api/*` routes pass through one guard: optional
   token/bearer/cookie resolution (`401 unauthorized` when a token is configured
   and absent), read-only rejection when no token is configured (`403 read_only`
-  except side-effect-free validation/lint/simulation POSTs), origin/host checks,
+  except side-effect-free config validation and readiness-test POSTs),
+  origin/host checks,
   cookie CSRF validation and security headers/body limits.
 - Sessions live in memory (max 64, 8-hour idle expiry) with rate-limited login
   per peer (10 failed attempts/minute, at most 4,096 peers). Tokens are compared
@@ -270,8 +274,6 @@ Runtime control plane + Axum API/SSE + embedded Svelte console
   reports are capped at 2,000 flows and detail GETs share an
   `Arc<InspectReport>`. Reports include the first at most 1,000 capture-order
   packet observations plus `packet_timeline_omitted`.
-- Policy simulation evaluates a candidate rule set over retained flows, an
-  embedded sample or a completed PCAP job without mutating live state.
 - Runtime capture configured with `capture.pcap_file` uses the replay clock and
   a single-worker ordered pipeline; capture stop resets the replay clock.
 
@@ -341,8 +343,8 @@ truncation, budget pressure and visibility loss are visible rather than silent.
   authority/port syntax, record sequences and opcode/length ranges; query
   strings, credentials and proxy authentication values are dropped at
   classification time and never serialized into findings/logs/exports.
-- Config/API paths validate rule names, CIDRs, ports, file names (backup names,
-  PCAP uploads), symlink targets, body sizes and interfaces. File writes use
+- Config/API paths validate rule names, CIDRs, ports, file names (PCAP
+  uploads), symlink targets, body sizes and interfaces. File writes use
   owner-only temporary files + atomic rename and reject symlinks.
 - `unsafe` is limited to OS FFI in `capture/af_packet.rs`, `capture/libpcap.rs`,
   `diagnostics.rs` capability/ifaddr helpers, `/proc` clock ticks and Linux

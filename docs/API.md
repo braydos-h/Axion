@@ -8,11 +8,12 @@ there are no update checks, alert webhooks or integrations.
 This is a **detection-only** API. `/api/status` and `/api/v1/overview` report
 `mode: "detect"`; there are no dry-run, enforcement, mode-switching,
 auto-block, demo, history, alert, update, integration or endpoint-policy
-fields/routes. Removed routes return `404` with `{error, code: "not_found"}`.
+fields/routes, and the browser setup wizard endpoints (`/api/v1/setup`,
+`/api/v1/setup/apply`) have been removed. Removed routes return `404` with
+`{error, code: "not_found"}`.
 
 - [Authentication and safety model](#authentication-and-safety-model)
 - [Conventions](#conventions)
-- [First-boot setup](#first-boot-setup)
 - [Session endpoints](#session-endpoints)
 - [Readiness and visibility](#readiness-and-visibility)
 - [Status and query endpoints](#status-and-query-endpoints)
@@ -30,7 +31,7 @@ Axion is a **single-operator** console. There are no user accounts or roles.
 
 | Configuration | Behaviour |
 |---|---|
-| `api.token` unset | Console and API are read-only: GET/HEAD plus side-effect-free POSTs (`/api/v1/config/validate`, `/api/v1/rules/lint`, `/api/v1/rules/simulate`, `/api/v1/readiness/test`). Every other mutation returns `403 read_only`, except the direct-loopback first-boot `POST /api/v1/setup/apply` while `general.setup_wizard` is true. |
+| `api.token` unset | Console and API are read-only: GET/HEAD plus side-effect-free POSTs (`/api/v1/config/validate`, `/api/v1/rules/lint`, `/api/v1/rules/simulate`, `/api/v1/readiness/test`). Every other mutation returns `403 read_only`. |
 | `api.token` set | API requests need a bearer token or a login session. The browser exchanges the token for an `HttpOnly; SameSite=Strict` session cookie. Tokens must be at least 12 characters (12–1024 printable characters). |
 | `axion inspect --serve` | Always loopback, label-only, token cleared, mutations rejected. |
 
@@ -73,7 +74,7 @@ generation fails closed.
 - Cookie-authenticated unsafe requests require a matching `X-Axion-CSRF`
   (`403 bad_csrf`).
 - Without a token, mutations return `403 read_only` except the read-only POSTs
-  above and the first-boot setup apply exception.
+  above.
 - `api.token` is never returned by an endpoint; config responses redact it as
   `__AXION_REDACTED__`. Findings, events and exports never contain proxy
   authentication values, SOCKS user IDs, VLESS identifiers, Trojan secrets,
@@ -110,40 +111,12 @@ conflict` (stale config version or invalid state), `413 payload_too_large`,
 `422 validation_failed`, `429 rate_limited`, `500 internal_error`, `503
 stream_limit`. List endpoints return `{items, total, limit, offset, facets}`.
 
-## First-boot setup
-
-`install.sh` defaults to Quick Monitor, which writes a complete passive config
-(`capture.backend = "auto"`, interface, loopback API, generated token,
-`general.setup_wizard = false`) and `/etc/axion/axion.token`. The browser setup
-path is installed with `install.sh --profile api-only` (alias `bootstrap`),
-which writes `general.setup_wizard = true`, `capture.backend = "none"` and no
-token. The console gates the normal UI on these endpoints until setup is
-applied. See [CONSOLE.md](CONSOLE.md#first-boot-setup).
-
-| Method | Path | Notes |
-|---|---|---|
-| `GET` | `/api/v1/setup` | `{required, allowed, config_path, config_writable, state_dir_available, version, interfaces, capabilities, current, capture}`. `capabilities` has `uid, euid, is_root, cap_net_raw, libpcap_present`. `current` has `interface, backend, promiscuous, api_bind, token_configured`. No tokens are returned. |
-| `POST` | `/api/v1/setup/apply` | Body (unknown fields rejected): `{interface, backend?, promiscuous?, api_bind?, api_token?}`. `api_token` omitted/`null` keeps the current token, `""` clears it, any other value (minimum 12 chars) installs it. Returns `{message, restart_required, token_applied, capture, initial_restart_required}`. |
-
-`apply` is the only mutation accepted without a token in read-only mode, and
-only from a direct loopback connection while setup is still required: the TCP
-peer must be loopback, the request must carry an explicit loopback `Host`
-header (`localhost`, `127.0.0.0/8` or `::1`), and it must not contain
-reverse-proxy forwarding headers (`Forwarded`, `X-Forwarded-For`,
-`X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, `X-Client-IP`,
-`CF-Connecting-IP`, `True-Client-IP`). Once `setup_wizard` is false it returns
-`409`. `backend` defaults to `auto` unless an explicit non-bootstrap value
-exists. A non-loopback `api_bind` requires a token unless
-`allow_insecure_remote` is set. `api_bind` changes require a restart; a token
-chosen in setup takes effect immediately. If starting the selected capture path
-fails, the previous configuration is restored and the wizard stays available.
-
 ## Session endpoints
 
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/api/health` | Public liveness: `{status: "ok", service: "axion", version}`. Exempt from `Host` checks. |
-| `GET` | `/api/v1/session` | Host-validated. Returns `authenticated`, `auth_required`, `read_only`, `actor`, `csrf_token` (when cookie-authenticated), `auth_method`, `setup_required`, `version`. |
+| `GET` | `/api/v1/session` | Host-validated. Returns `authenticated`, `auth_required`, `read_only`, `actor`, `csrf_token` (when cookie-authenticated), `auth_method`, `version`. |
 | `POST` | `/api/v1/session` | `{"token":"..."}` - creates a browser session cookie and returns `{authenticated: true, csrf_token, expires_in_seconds, version}`. `401 unauthorized` on wrong token, `429 rate_limited`, `409 read_only` when no token is configured. |
 | `DELETE` | `/api/v1/session` | Removes the current session, expires the cookie, returns `{authenticated: false}`. |
 
@@ -182,7 +155,7 @@ readiness.
   `include_outgoing`, `promiscuous`, `directions`
 - `warnings` (non-loopback interface scope; configured worst-case reassembly
   budget above available host memory)
-- `checks`: `[{id, status: "pass"|"warn"|"fail"|"info", detail}]` for `setup`,
+- `checks`: `[{id, status: "pass"|"warn"|"fail"|"info", detail}]` for
   `config`, `observation_path`, `privileges`, `traffic_observed`,
   `visibility_budget`, `memory_budget`, `service_context`
 - `limitations` (encrypted payloads stay opaque; passive capture never blocks;
@@ -193,7 +166,6 @@ readiness.
 
 | State | Meaning |
 |---|---|
-| `setup_pending` | `general.setup_wizard` is still true. |
 | `error` | Capture reported a last error. |
 | `api_only` | No capture path active and configured `capture.backend = "none"` with no `pcap_file`. |
 | `stopped` | No passive capture path active and not configured API-only. |

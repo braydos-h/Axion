@@ -21,11 +21,11 @@ echo "[smoke] binary: $BIN"
 "$BIN" --version
 "$BIN" --help >/dev/null
 
-echo "[smoke] bootstrap config validates"
-"$BIN" --config "$ROOT/config/axion.bootstrap.toml" config check >/dev/null
+echo "[smoke] example config validates"
+"$BIN" --config "$ROOT/config/axion.example.toml" config check >/dev/null
 
 echo "[smoke] offline pcap inspection"
-"$BIN" --config "$ROOT/config/axion.bootstrap.toml" inspect --pcap "$ROOT/tests/fixtures/benign_tls.pcap" --json > "$TMP/tls.json"
+"$BIN" --config "$ROOT/config/axion.example.toml" inspect --pcap "$ROOT/tests/fixtures/benign_tls.pcap" --json > "$TMP/tls.json"
 python3 - "$TMP/tls.json" <<'PY'
 import json, sys
 report = json.load(open(sys.argv[1]))
@@ -138,7 +138,7 @@ grep -q "mode=detect" "$TMP/cli-status.txt"
 grep -q "rules compiled" "$TMP/cli-rules.txt"
 
 echo "[smoke] detection fixture"
-"$BIN" --config "$ROOT/config/axion.bootstrap.toml" inspect --pcap "$ROOT/tests/fixtures/proxy_socks5.pcap" --json > "$TMP/socks.json"
+"$BIN" --config "$ROOT/config/axion.example.toml" inspect --pcap "$ROOT/tests/fixtures/proxy_socks5.pcap" --json > "$TMP/socks.json"
 python3 - "$TMP/socks.json" <<'PY'
 import json, sys
 report = json.load(open(sys.argv[1]))

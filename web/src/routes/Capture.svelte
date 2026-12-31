@@ -22,7 +22,7 @@
     ReadinessTestResult,
   } from '../lib/types';
   import { formatLastPacket, formatScopeDirections, readinessStateMeta, visibilityResultView } from '../lib/readiness';
-  import { backendLabel } from '../lib/setup';
+  import { backendLabel } from '../lib/config';
   import { formatBytes, formatNumber } from '../lib/format';
 
   interface CapturePayload {

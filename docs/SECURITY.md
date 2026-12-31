@@ -28,7 +28,7 @@ mirrors it.
   `/etc/axion/axion.toml` (`0640 root:axion`) and a root-only operator copy
   `/etc/axion/axion.token` (`0600 root:root`). It never prints, logs, puts
   tokens in URLs/arguments/history/screenshots/diagnostics, or passes them on
-  command lines. Configured/setup management tokens must be 12–1024 printable
+  command lines. Configured management tokens must be 12–1024 printable
   characters.
 - The installed binary is `0755 root:root`; setuid/setgid/sticky and group/
   world write bits are not inherited. Reinstalls preserve existing config
@@ -102,25 +102,9 @@ mirrors it.
 - **Tokenless read-only mode:** without `api.token`, GET/HEAD endpoints and the
   side-effect-free POSTs (`/api/v1/config/validate`, `/api/v1/rules/lint`,
   `/api/v1/rules/simulate`, `/api/v1/readiness/test`) work; every state-changing
-  request returns `403 read_only`, except direct-loopback first-boot setup
-  below.
-- **First-boot setup:** while `general.setup_wizard` is true (the explicit
-  `--profile api-only`/bootstrap path), `POST /api/v1/setup/apply` is
-  additionally accepted without a token, but only from a **direct loopback
-  connection**: loopback TCP peer, explicit loopback `Host` header (`localhost`,
-  `127.0.0.0/8`, `::1`), and no reverse-proxy forwarding headers (`Forwarded`,
-  `X-Forwarded-*`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, etc.). A
-  local reverse proxy with an allowed external Host or forwarding headers is
-  rejected so it cannot complete setup on a remote client's behalf. The request
-  accepts only `interface`, `backend`, `promiscuous`, `api_bind` and
-  `api_token`; it validates the config, writes atomically, starts passive
-  capture as selected and clears the flag. A capture start failure restores the
-  previous configuration and keeps the wizard open. A management token chosen in
-  the wizard must be at least 12 characters, is installed in the running server
-  immediately, and is never returned by the API. Quick Monitor installs a
-  complete passive config (`setup_wizard = false`) with its token in restricted
-  files and never exposes tokenless setup mutation. See
-  [CONSOLE.md](CONSOLE.md#first-boot-setup).
+  request returns `403 read_only`. There is no tokenless setup mutation path;
+  Quick Monitor installs a complete passive config with its token in restricted
+  files.
 - **Readiness visibility probe:** `POST /api/v1/readiness/test` sends a bounded
   harmless UDP probe (<=3 small datagrams to the RFC 5737 documentation address
   or loopback discard port), only reports whether engine packet counters changed
@@ -129,8 +113,8 @@ mirrors it.
   it does not mutate configuration or capture state.
 - **Token mode:** every other `/api/*` request needs `X-Axion-Token`,
   `Authorization: Bearer`, or a valid `axion_session` cookie. Token comparison is
-  constant-time over SHA-256 digests. Configuration validation and setup require
-  at least 12 characters for `api.token`.
+  constant-time over SHA-256 digests. Configuration validation requires at least
+  12 characters for `api.token`.
 - **Browser sessions:** `POST /api/v1/session` exchanges the token for a random
   256-bit `axion_session` cookie (`HttpOnly; SameSite=Strict; Path=/`, 8-hour
   idle TTL, `Secure` when `api.cookie_secure = true`) and a random CSRF token.
@@ -155,8 +139,7 @@ mirrors it.
   (`__AXION_REDACTED__`) and diagnostics bundles and omitted from log fields/
   messages. Secret-bearing config files are written owner-only (`0600`).
   Changing `api.token` through the console requires a process restart before the
-  new token is accepted; the current token remains active until then. The setup
-  wizard token takes effect immediately.
+  new token is accepted; the current token remains active until then.
 
 ## Config/policy write safety
 

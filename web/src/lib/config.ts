@@ -1,3 +1,16 @@
+export function backendLabel(backend: string): string {
+  switch (backend) {
+    case 'af_packet':
+      return 'AF_PACKET (native)';
+    case 'libpcap':
+      return 'libpcap';
+    case 'none':
+      return 'No capture';
+    default:
+      return 'Auto (AF_PACKET, then libpcap)';
+  }
+}
+
 export interface ConfigChangeRisk {
   changed: boolean;
   sections: string[];

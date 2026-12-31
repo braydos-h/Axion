@@ -29,7 +29,7 @@ Axion is a passive network sensor for Linux. It captures traffic on an interface
 - ✅ **VPN and encrypted protocol recognition** — WireGuard, OpenVPN, IKEv2/NAT-T, DTLS, SSH and ESP (outer handshake/banner metadata only).
 - ✅ **Honest heuristics** — opaque encrypted streams, REALITY-like TLS and XTLS-like long flows get low-confidence findings, never fake certainty.
 - ✅ **Label-only rules** — `allow`, `log` and `monitor` rules with hot reload, linting, simulation, backups and a Decision Trace explaining every result.
-- ✅ **Embedded operator console** — Overview, Flows, Detections, Visibility, Policies, Capture, PCAP Lab, Reference, System and Setup. No Node.js runtime or external assets needed.
+- ✅ **Embedded operator console** — Overview, Flows, Detections, Visibility, Policies, Capture, PCAP Lab, Reference and System. No Node.js runtime or external assets needed.
 - ✅ **Try it without root** — `axion inspect --pcap FILE --serve` opens a read-only workbench for any capture.
 - ✅ **Small and private** — one Rust binary, bounded memory, no outbound network calls or telemetry, and a loopback-only management API by default.
 
@@ -80,7 +80,7 @@ ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 <host>
 sudo cat /etc/axion/axion.token   # enter this token on the login screen
 ```
 
-Then open `http://127.0.0.1:8787/`. Installer profiles (Quick Monitor and api-only setup wizard), service setup and lifecycle commands are covered in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+Then open `http://127.0.0.1:8787/`. The install uses the Quick Monitor workflow; service setup, lifecycle commands and the migration path for old `setup_wizard` configs are covered in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Documentation
 

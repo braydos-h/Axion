@@ -28,7 +28,7 @@ and `scripts/make-fixtures.py`. There is no browser E2E script or two-VPS lab in
 this detection-only tree.
 
 `scripts/smoke-test.sh` runs without root: binary `--version`/`--help`,
-bootstrap config validation, offline pcap inspection assertions, starts an
+example config validation, offline pcap inspection assertions, starts an
 API-only instance (`capture.backend = "none"`), verifies the embedded console
 bundle contains no removed pages/features, checks `/api/status` and
 `/api/v1/overview` report `mode: "detect"` with no enforcement fields, confirms
@@ -42,9 +42,9 @@ Quick Monitor install writes binary/config/token/man, config has no removed
 sections/keys, token matches config with `0600`, unit grants only
 `CAP_NET_RAW` (no `CAP_NET_ADMIN`), reinstall preserves existing config,
 `--force-config` replaces, `--status` reports detection-only, `--repair`,
-`--uninstall` keeps config, `--uninstall --purge` removes config/state, and
-`api-only` writes bootstrap config (`setup_wizard = true`, `backend = "none"`)
-without a token.
+`--uninstall` keeps config, `--uninstall --purge` removes config/state, the
+removed `api-only`/`bootstrap` setup profile is absent from `--help` and rejected,
+and generated configs contain no `setup_wizard` field.
 
 ## Privileged tests
 
@@ -80,14 +80,13 @@ installed. The CI privileged job runs after the checks job in
 | Classifier/scoring | `src/dpi`, `src/detection` | structured finding fields/metadata, per-finding scores (no confidence borrowing), categories, noisy-OR display aggregation, custom detector trait, event gating/fingerprints |
 | Rules | `src/rules` | priority, allow override, CIDR/SNI/direction, finding-scoped protocol/category/min-max matching, legacy flow-level semantics, threshold-0/no-evidence, built-in monitor (`builtin:monitor-suspicion`, `builtin_monitor`), default allow (`default_allow`), rule expiry |
 | Flow/replay | `src/flow`, `tests/replay.rs`, `tests/detection_quality.rs` | bounded incremental reanalysis (64 KiB/direction cap, 256-run bound), UDP 16-length window without payload duplication, 64 pending out-of-order segments, tuple reuse finalization, batched capacity eviction/GC freshness, replay capture timestamps (missing/backwards/identical), runtime `pcap_file` replay clock, mixed-flow replay independent of speed, finalized totals/dropped independent of event ring |
-| Engine/runtime/API | `src/engine`, `src/runtime`, `src/api`, `src/audit`, `src/logbuf`, `src/pcap_jobs`, `src/diagnostics` | multi-packet flows, detection-only labels, token 12-char validation, first-boot direct loopback Host/forwarding-header rejection and config restore, setup request validation, auth/session/CSRF, `/api/v1/session` Host validation, host/origin checks, read-only guards, CSP, config apply/backup/rollback, redaction, PCAP jobs/report bounds/Arc detail, audit in-process rotation, readiness/readiness-test, memory/small-VPS profile |
-| First-boot setup | `src/api/setup.rs`, `src/api/mod.rs`, `web/src/lib/setup.ts` | bootstrap vs Quick Monitor backend selection, config status, loopback-only apply exception in read-only mode, proxy Host/forwarding-header rejection, token minimum, validated TOML write, setup flag cleared, prior-config restore on data-path failure, post-setup rejection, setup UI helpers |
+| Engine/runtime/API | `src/engine`, `src/runtime`, `src/api`, `src/audit`, `src/logbuf`, `src/pcap_jobs`, `src/diagnostics` | multi-packet flows, detection-only labels, token 12-char validation, auth/session/CSRF, `/api/v1/session` Host validation, host/origin checks, read-only guards, CSP, config apply/backup/rollback, redaction, PCAP jobs/report bounds/Arc detail, audit in-process rotation, readiness/readiness-test, memory/small-VPS profile |
 | CLI/API E2E | `tests/cli.rs` | inspect pcap/pcapng/json/jsonl/packet-jsonl, read-only `inspect --serve` workbench, non-loopback bind rejection, config round-trip, live API-only daemon, embedded console, token, status/readiness/rules CLI, hot reload, SIGTERM |
 | Flow E2E | `tests/flows.rs` | SYN+out-of-order TCP reassembly, split ClientHello reanalysis, SNI log rule, fingerprint rule on complete hello, benign TLS not built-in monitored, plaintext CONNECT built-in monitor label |
 | Quality | `tests/detection_quality.rs` | labelled fixtures checked by exact protocol/stage/built-in-monitor disposition (must monitor / must not monitor, no blocking labels), no-secret/redaction, TLS pairing, CONNECT auth challenge, tuple reuse, multi-datagram DNS, opaque TCP/segmented/UDP protocol-neutral controls (port-independent, no VMess/Shadowsocks attribution, never built-in monitored), segmented plaintext VLESS reassembly, finalized-flow replay determinism |
-| Installer | `scripts/test-installer.sh` | staged `install.sh` Quick Monitor/api-only profiles, detection-only config/unit, token permissions, config preservation/force-config, status/repair/uninstall/purge |
+| Installer | `scripts/test-installer.sh` | staged `install.sh` Quick Monitor workflow, removed setup profile rejection, detection-only config/unit, token permissions, config preservation/force-config, status/repair/uninstall/purge |
 | Console static/bundle | `tests/web-ui.cjs` | committed asset presence, no legacy dashboard files/removed pages, console source/API route markers, no removed feature strings, CSP/no inline scripts/external assets |
-| Console unit/typecheck | `web/src/lib/*.test.ts`, `npm run check` | format/finding/readiness/setup/feedback/VPS/config-change-risk helpers, visibility/packet projections, rule reorder/expiry serialization, setup token/capability helpers, Svelte/TS diagnostics |
+| Console unit/typecheck | `web/src/lib/*.test.ts`, `npm run check` | format/finding/readiness/feedback/VPS/config-change-risk helpers, visibility/packet projections, rule reorder/expiry serialization, capture backend labels, Svelte/TS diagnostics |
 | Privileged | `tests/live_capture.rs` | real AF_PACKET/libpcap passive capture on loopback; strict `AXION_REQUIRE_PRIVILEGED_TESTS=1` fails rather than skips |
 
 There is no enforcement test suite, demo playback suite, WireGuard or

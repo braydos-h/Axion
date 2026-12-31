@@ -62,7 +62,6 @@ const baseReadiness = (overrides: Partial<Readiness> = {}): Readiness => ({
 
 describe('readiness helpers', () => {
   it('labels every detection-only readiness state explicitly', () => {
-    expect(readinessStateLabel('setup_pending')).toBe('Setup pending');
     expect(readinessStateLabel('waiting_for_traffic')).toBe('Waiting for traffic');
     expect(readinessStateLabel('monitoring')).toBe('Monitoring');
     expect(readinessStateLabel('api_only')).toBe('API only');
@@ -72,7 +71,6 @@ describe('readiness helpers', () => {
     expect(readinessStateLabel('something_new')).toBe('Something New');
     expect(readinessStateTone('monitoring')).toBe('ok');
     expect(readinessStateTone('error')).toBe('danger');
-    expect(readinessStateTone('setup_pending')).toBe('warn');
     expect(readinessStateTone('stopped')).toBe('neutral');
     expect(readinessStateMeta('monitoring').description).toContain('Passive capture');
   });

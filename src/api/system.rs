@@ -160,14 +160,11 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
     let has_traffic = metrics.packets_total > 0 && metrics.last_packet_ms.is_some();
     let loss = metrics.capture_drops;
     let observing = capture.running;
-    let setup_pending = config.general.setup_wizard;
     let api_only = config.capture.backend == crate::config::CaptureBackend::None
         && config.capture.pcap_file.is_none();
     let degraded = loss > 0;
 
-    let state = if setup_pending {
-        "setup_pending"
-    } else if capture.last_error.is_some() {
+    let state = if capture.last_error.is_some() {
         "error"
     } else if !observing {
         if api_only {
@@ -184,15 +181,6 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
     };
 
     let mut checks = Vec::new();
-    checks.push(readiness_check(
-        "setup",
-        if setup_pending { "fail" } else { "pass" },
-        if setup_pending {
-            "first-boot setup has not been completed"
-        } else {
-            "setup flag cleared"
-        },
-    ));
     checks.push(readiness_check(
         "config",
         "pass",
@@ -333,8 +321,7 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         None
     };
 
-    let ready = !setup_pending
-        && observing
+    let ready = observing
         && has_traffic
         && capture.last_error.is_none()
         && !degraded
@@ -344,11 +331,10 @@ pub(crate) fn readiness_value(runtime: &Runtime) -> Value {
         );
 
     let next_action = match state {
-        "setup_pending" => "Complete setup at the console URL (loopback or SSH-forwarded).".to_string(),
         "waiting_for_traffic" => format!(
             "Send harmless test traffic through {interface} or run the Visibility Check on the dashboard to see whether packets reach the engine."
         ),
-        "api_only" => "Choose a capture interface in Setup/Capture; API-only cannot inspect traffic.".to_string(),
+        "api_only" => "Choose a capture interface in Capture; API-only cannot inspect traffic.".to_string(),
         "degraded" => "Capture drops were recorded. Reduce load, increase capture buffer/queue limits, or narrow the capture scope.".to_string(),
         "error" => capture
             .last_error
@@ -460,7 +446,7 @@ fn run_visibility_test(runtime: &Runtime) -> Value {
         return json!({
             "traversed": false,
             "error": "capture is not active; start passive capture before running the check",
-            "hint": "Complete setup or start capture on the chosen interface, then retry."
+            "hint": "Start capture on the chosen interface, then retry."
         });
     }
     let before = engine.telemetry().metrics.snapshot(engine.active_flows());

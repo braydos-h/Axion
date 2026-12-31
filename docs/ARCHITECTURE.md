@@ -67,7 +67,6 @@ src/
     ├── pcap.rs             PCAP Lab upload/sample/job lifecycle
     ├── system.rs           doctor, readiness/readiness-test, logs, audit,
     │                       diagnostics, operations, monitor-only capture control
-    ├── setup.rs            first-boot setup status/apply (loopback-only)
     └── web/                committed Vite/Svelte build (rust-embed)
 ```
 
@@ -122,19 +121,13 @@ Runtime control plane + Axum API/SSE + embedded Svelte console
   `audit.jsonl`, `backups/` and temporary PCAP uploads/jobs. If unavailable the
   runtime degrades to memory-only/temp storage and reports it. Installer
   snapshots live separately under root-only `/var/lib/axion-install-backups`.
-- **First boot:** `install.sh` defaults to Quick Monitor, writing a complete
-  passive config (`capture.backend = "auto"`, interface, loopback API, generated
-  token, `setup_wizard = false`) and root-only `/etc/axion/axion.token`. The
-  browser wizard is used with `--profile api-only`/`bootstrap`: a minimal config
-  with `general.setup_wizard = true`, `capture.backend = "none"` and no token.
-  The wizard accepts only `interface`, `backend`, `promiscuous`, `api_bind` and
-  `api_token`; it validates, writes through `Runtime::apply_config_text`, starts
-  capture as selected and clears the flag. A capture start failure restores the
-  previous configuration. `ApiToken` is shared by cloned API states so a token
-  created by the wizard takes effect without a restart; bind changes still need
-  one. Configured/setup tokens must be at least 12 characters.
-- **Readiness:** `readiness_value` derives state (`setup_pending`, `error`,
-  `api_only`, `stopped`, `waiting_for_traffic`, `degraded`, `monitoring`),
+- **Installation:** `install.sh` uses Quick Monitor, writing a complete passive
+  config (`capture.backend = "auto"`, interface, loopback API, generated token)
+  and root-only `/etc/axion/axion.token`. There is no browser setup wizard; the
+  console opens directly to Overview or the login screen. Configured management
+  tokens must be at least 12 characters.
+- **Readiness:** `readiness_value` derives state (`error`, `api_only`,
+  `stopped`, `waiting_for_traffic`, `degraded`, `monitoring`),
   checks, warnings, observed scope, last packet, console URL/SSH command,
   next action and loss counters from live runtime/engine state. It reads
   `/proc/meminfo` and includes `host_memory` and an advisory
@@ -245,9 +238,8 @@ Runtime control plane + Axum API/SSE + embedded Svelte console
   bad_host`). All other `/api/*` routes pass through one guard: optional
   token/bearer/cookie resolution (`401 unauthorized` when a token is configured
   and absent), read-only rejection when no token is configured (`403 read_only`
-  except side-effect-free validation/lint/simulation POSTs and direct-loopback
-  first-boot setup), origin/host checks, cookie CSRF validation and security
-  headers/body limits.
+  except side-effect-free validation/lint/simulation POSTs), origin/host checks,
+  cookie CSRF validation and security headers/body limits.
 - Sessions live in memory (max 64, 8-hour idle expiry) with rate-limited login
   per peer (10 failed attempts/minute, at most 4,096 peers). Tokens are compared
   via SHA-256 digests in constant time. Session IDs/CSRF tokens and other random

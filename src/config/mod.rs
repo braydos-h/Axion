@@ -58,10 +58,6 @@ pub struct GeneralConfig {
     pub event_capacity: usize,
     pub monitor_confidence: f32,
     pub log_level: String,
-    /// First-run setup mode: the console shows the setup wizard and the API
-    /// exposes the bounded setup endpoints until it has been completed. Set by
-    /// the bootstrap configuration installed on a fresh deployment.
-    pub setup_wizard: bool,
 }
 
 impl Default for GeneralConfig {
@@ -77,7 +73,6 @@ impl Default for GeneralConfig {
             event_capacity: 4096,
             monitor_confidence: 0.50,
             log_level: "info".to_string(),
-            setup_wizard: false,
         }
     }
 }
@@ -340,16 +335,6 @@ fn valid_fingerprint(field: &str, value: &str) -> bool {
 pub struct ValidationIssue {
     pub field: String,
     pub message: String,
-}
-
-pub(crate) fn valid_interface_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 15
-        && name != "."
-        && name != ".."
-        && name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
 impl Config {
@@ -748,16 +733,6 @@ mod tests {
     #[test]
     fn defaults_validate() {
         Config::default().validate().expect("defaults are valid");
-        assert!(!Config::default().general.setup_wizard);
-    }
-
-    #[test]
-    fn setup_wizard_flag_round_trips() {
-        let cfg: Config = toml::from_str("[general]\nsetup_wizard = true\n").unwrap();
-        assert!(cfg.general.setup_wizard);
-        let text = cfg.to_toml().unwrap();
-        let reparsed: Config = toml::from_str(&text).unwrap();
-        assert!(reparsed.general.setup_wizard);
     }
 
     #[test]
@@ -807,6 +782,7 @@ mod tests {
     fn removed_sections_are_rejected() {
         for bad in [
             "[general]\nmode = \"monitor\"\n",
+            "[general]\nsetup_wizard = true\n",
             "[firewall]\nqueue_num = 0\n",
             "[wireguard]\nenabled = false\n",
             "[integrations]\nenabled = false\n",

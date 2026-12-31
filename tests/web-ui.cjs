@@ -37,6 +37,7 @@ for (const removedRoute of [
   "History.svelte",
   "Updates.svelte",
   "DetectionAccuracy.svelte",
+  "Setup.svelte",
 ]) {
   if (fs.existsSync(path.join(web, "src/routes", removedRoute))) {
     errors.push(`removed console page still exists: web/src/routes/${removedRoute}`);
@@ -47,6 +48,8 @@ for (const removedUtility of [
   "accuracy.test.ts",
   "quality.ts",
   "quality.test.ts",
+  "setup.ts",
+  "setup.test.ts",
 ]) {
   if (fs.existsSync(path.join(web, "src/lib", removedUtility))) {
     errors.push(`removed console utility still exists: web/src/lib/${removedUtility}`);
@@ -92,7 +95,6 @@ for (const marker of [
   "/api/v1/capture/configure",
   "/api/v1/pcap/jobs",
   "/api/v1/system/doctor",
-  "/api/v1/setup/apply",
   "PCAP Lab",
   "Policies",
   "Visibility",
@@ -121,8 +123,6 @@ for (const route of [
   '"/api/v1/pcap/jobs"',
   '"/api/v1/capture/configure"',
   '"/api/v1/system/doctor"',
-  '"/api/v1/setup"',
-  '"/api/v1/setup/apply"',
 ]) {
   if (!apiSource.includes(route)) errors.push(`API route missing ${route}`);
 }
@@ -144,6 +144,9 @@ for (const removed of [
   "/api/v1/gateway",
   "Detection Accuracy",
   "axion-accuracy-aggregate",
+  "First boot setup",
+  "setup_pending",
+  "setupRequired",
 ]) {
   if (source.includes(removed)) errors.push(`console source still contains removed feature: ${removed}`);
   if (bundle.includes(removed)) errors.push(`console bundle still contains removed feature: ${removed}`);
@@ -159,6 +162,8 @@ for (const removedRoute of [
   '"/api/demo/',
   '"/api/mode"',
   '"/api/dry-run"',
+  '"/api/v1/setup"',
+  '"/api/v1/setup/apply"',
 ]) {
   if (apiSource.includes(removedRoute)) errors.push(`removed API route still present: ${removedRoute}`);
 }
@@ -184,9 +189,12 @@ if (!apiSource.includes("X_FRAME_OPTIONS")) errors.push("API is missing X-Frame-
 if (!apiSource.includes("DefaultBodyLimit")) errors.push("API is missing request body limits");
 if (/script-src[^;]*unsafe-eval/.test(apiSource)) errors.push("CSP must not allow unsafe-eval");
 if (!apiSource.includes("WebAssets")) errors.push("API does not embed the built console");
-if (!apiSource.includes("setup_apply_allowed")) errors.push("API is missing the first-boot setup guard");
-if (!apiSource.includes("setup_required(state)")) errors.push("first-boot setup must be gated on setup_required");
-if (!rustSource.includes("setup_wizard")) errors.push("first-boot setup state flag is missing");
+for (const removedSetup of ["pub setup_wizard", "setup_required", "setup_apply_allowed", "setup_pending", "mod setup;", "setup::router"]) {
+  if (rustSource.includes(removedSetup)) errors.push(`removed setup logic still present in Rust source: ${removedSetup}`);
+}
+if (fs.existsSync(path.join(root, "config/axion.bootstrap.toml"))) {
+  errors.push("removed bootstrap config still exists: config/axion.bootstrap.toml");
+}
 
 if (errors.length) {
   console.error("console checks failed:");

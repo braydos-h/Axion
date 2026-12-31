@@ -277,6 +277,7 @@ async function phaseSetup(browser) {
     await next.click();
     ok(await explorer.getByRole('button', { name: 'Select packet 2' }).getAttribute('aria-pressed') === 'true', 'packet playback advances to the next observation');
   }
+  await visible(explorer.getByText('Recorded policy explanation'), 'capture-time policy explanation is shown');
   await visible(explorer.getByText('TCP stream reassembly at this packet'), 'packet reassembly counters are shown');
   await visible(explorer.getByText('Observed flow timeline'), 'packet timeline is visible');
   await explorer.getByText('TCP', { exact: true }).click();
@@ -284,11 +285,11 @@ async function phaseSetup(browser) {
   await sourceField.click();
   ok(await sourceField.getAttribute('aria-pressed') === 'true', 'decoded header field can be selected');
   await explorer.getByText('Redacted byte map', { exact: true }).click();
-  const byte = explorer.getByRole('button', { name: 'Byte offset 34, redacted' });
+  const byte = explorer.getByRole('button', { name: /Byte offset 34, (redacted|projected)/ });
   ok(await byte.getAttribute('aria-pressed') === 'true', 'field selection highlights the corresponding redacted byte');
   await byte.focus();
   await page.keyboard.press('ArrowRight');
-  ok(await explorer.getByRole('button', { name: 'Byte offset 35, redacted' }).getAttribute('aria-pressed') === 'true', 'masked byte map supports keyboard navigation');
+  ok(await explorer.getByRole('button', { name: /Byte offset 35, (redacted|projected)/ }).getAttribute('aria-pressed') === 'true', 'masked byte map supports keyboard navigation');
   ok((await explorer.getByLabel('Redacted packet byte offsets').innerText()).includes('••'), 'packet byte values remain redacted');
   await explorer.getByText('Redacted byte map', { exact: true }).click();
   const present = explorer.getByRole('button', { name: /Presentation/ });
@@ -347,11 +348,12 @@ async function phaseInspect(browser) {
   ok((await page.getByText('Pi-hole DNS integration').count()) === 0, 'pi-hole panel is hidden on overview');
 
   // Contrast in dark mode on the real console shell, including muted/footer/badge text.
-  await assertContrast(page, ['h2', '.nav-item.active', '.btn.primary', '.sidebar-footer', '.badge'], 'console dark');
+  await assertContrast(page, ['h2', '.nav-item.active', '.sidebar-footer', '.badge'], 'console dark');
 
   // Flows list from a real capture fixture.
   await navLink(page, 'Flows').click();
   await page.getByRole('main').getByRole('heading', { name: 'Flows', exact: true }).waitFor({ state: 'visible' });
+  await assertContrast(page, ['.btn.primary'], 'flow filter dark');
   const firstRow = page.locator('[role="link"][aria-label^="Open flow"]').first();
   await firstRow.waitFor({ state: 'visible' });
   ok((await page.locator('[role="link"][aria-label^="Open flow"]').count()) >= 1, 'capture workbench lists observed flows');
@@ -527,6 +529,29 @@ async function phaseInspect(browser) {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.getByRole('heading', { name: 'Flows', exact: true }).first().waitFor({ state: 'visible' });
   await firstRow.waitFor({ state: 'visible' });
+
+  // Local synthetic evaluation import is independent of ignored lab report files.
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto(`${baseUrl}/#/accuracy`, { waitUntil: 'domcontentloaded' });
+  await page.locator('#accuracy-import').setInputFiles(path.join(repoRoot, 'tests', 'fixtures', 'accuracy-synthetic.json'));
+  await page.getByText('Recognized', { exact: false }).first().waitFor({ state: 'visible' });
+  ok((await page.locator('strong').allTextContents()).some(text => text.includes('1 / 1')), 'accuracy view scores the independently labelled synthetic flow');
+  ok((await page.getByText('Offline replay overrides the default loopback bypass', { exact: false }).count()) > 0, 'accuracy view discloses the loopback replay override');
+  ok((await page.getByText('Capture timestamps include userspace queueing', { exact: false }).count()) > 0, 'accuracy view explains capture latency limitations');
+  for (const [width, height] of [[1366, 768], [1920, 1080]]) {
+    await page.setViewportSize({ width, height });
+    await noHorizontalOverflow(page, `accuracy ${width}x${height}`);
+    if (process.env.AXION_E2E_SCREENSHOTS === '1') await page.screenshot({ path: path.join(repoRoot, 'docs', 'assets', `accuracy-synthetic-${width}x${height}.png`) });
+  }
+  await page.goto(`${baseUrl}/#/visibility`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('heading', { name: 'Encrypted traffic visibility' }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Plaintext layer observed' }).click();
+  ok((await page.getByText('Plaintext layer observed · 1 matches').count()) > 0, 'visibility category selects matching flows');
+  for (const [width, height] of [[1366, 768], [1920, 1080]]) {
+    await page.setViewportSize({ width, height });
+    await noHorizontalOverflow(page, `visibility ${width}x${height}`);
+    if (process.env.AXION_E2E_SCREENSHOTS === '1') await page.screenshot({ path: path.join(repoRoot, 'docs', 'assets', `visibility-synthetic-${width}x${height}.png`) });
+  }
 
   await assertNoPageErrors(pageErrors, 'inspect context');
   await context.close();

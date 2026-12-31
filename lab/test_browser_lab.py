@@ -75,6 +75,39 @@ class BrowserLabTest(unittest.TestCase):
         fake.shutdown.assert_called_once()
         fake.server_close.assert_called_once()
 
+    def test_cache_requires_verified_parent_namespace_fd_and_loopback_only(self):
+        from unittest.mock import patch
+        def links(path):
+            return {"/proc/self/ns/net": "net:[2]", "/proc/self/fd/9": "net:[1]",
+                    "/proc/1/ns/net": "net:[1]"}[path]
+        with patch.object(lab.platform, "system", return_value="Linux"), \
+             patch.object(lab.os, "readlink", side_effect=links), \
+             patch.object(lab.socket, "if_nameindex", return_value=[(1, "lo")]):
+            self.assertTrue(lab.isolated_loopback_only(9))
+            self.assertFalse(lab.isolated_loopback_only(None))
+        with patch.object(lab.platform, "system", return_value="Linux"), \
+             patch.object(lab.os, "readlink", side_effect=links), \
+             patch.object(lab.socket, "if_nameindex", return_value=[(1, "lo"), (2, "eth0")]):
+            self.assertFalse(lab.isolated_loopback_only(9))
+        with patch.object(lab.platform, "system", return_value="Linux"), \
+             patch.object(lab.os, "readlink", return_value="net:[1]"), \
+             patch.object(lab.socket, "if_nameindex", return_value=[(1, "lo")]):
+            self.assertFalse(lab.isolated_loopback_only(9))
+
+    def test_media_origin_range_response_is_real_fixture(self):
+        origin = lab.Origin()
+        threading.Thread(target=origin.serve_forever, daemon=True).start()
+        self.addCleanup(lab.close_servers, {"http": origin})
+        sid = "a" * 32
+        origin.active_sessions.add(sid)
+        url = f"http://127.0.0.1:{origin.server_port}/media/audio?sid={sid}"
+        request = urllib.request.Request(url, headers={"Range": "bytes=0-63"})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.status, 206)
+            self.assertEqual(response.headers["Content-Range"], "bytes 0-63/32044")
+            self.assertEqual(len(response.read()), 64)
+        self.assertEqual(origin.events[0]["path"], "/media/audio")
+
     def test_suite_bounds_and_known_exclusions(self):
         self.assertEqual(lab.SIZES, {"smoke": 20, "small": 100, "standard": 1000, "extended": 10000})
         self.assertIn("http3", lab.UNSUPPORTED)

@@ -15,6 +15,7 @@ import os
 import pathlib
 import platform
 import random
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -32,14 +33,33 @@ SCENARIOS = ("https", "http1", "http2", "http3", "tls12", "tls13", "websocket",
              "cache", "images", "json", "compression", "redirect", "background")
 UNSUPPORTED = {
     "http3": "the built-in origin has no QUIC/HTTP/3 endpoint",
-    "media": "no independently verified audio and video streaming origin is configured",
     "background": "normal browser background activity is not controlled or independently verified",
-    "cache": "request isolation disables the browser HTTP cache, so cache behavior cannot be verified",
 }
 
 
 def timestamp():
     return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def isolated_loopback_only(parent_fd):
+    """Verify a launcher-inherited parent namespace FD differs, and only lo exists."""
+    if platform.system() != "Linux" or parent_fd is None:
+        return False
+    try:
+        current = os.readlink("/proc/self/ns/net")
+        parent = os.readlink(f"/proc/self/fd/{parent_fd}")
+        if not (parent.startswith("net:[") and parent.endswith("]") and parent != current):
+            return False
+        # In unprivileged WSL user namespaces /proc/1/ns/net is often not
+        # readable. If it is accessible, it must also differ from this namespace.
+        try:
+            if os.readlink("/proc/1/ns/net") == current:
+                return False
+        except PermissionError:
+            pass
+        return {name for _, name in socket.if_nameindex()} == {"lo"}
+    except OSError:
+        return False
 
 
 def command(*args):
@@ -163,6 +183,27 @@ class Handler(BaseHTTPRequestHandler):
             headers["Content-Disposition"] = 'attachment; filename="controlled.txt"'
         elif path == "/upload":
             payload = str(len(body)).encode()
+        elif path in ("/media/audio", "/media/video"):
+            filename = "controlled-audio.wav" if path.endswith("audio") else "controlled-video.webm"
+            payload = (ROOT / "lab" / "fixtures" / filename).read_bytes()
+            content_type = "audio/wav" if path.endswith("audio") else "video/webm"
+            headers["Accept-Ranges"] = "bytes"
+            requested = self.headers.get("Range")
+            if requested:
+                import re
+                match = re.fullmatch(r"bytes=(\d+)-(\d*)", requested.strip())
+                if not match:
+                    self.send_error(416)
+                    return
+                begin = int(match.group(1))
+                end = int(match.group(2)) if match.group(2) else len(payload) - 1
+                if begin >= len(payload) or begin > end:
+                    self.send_error(416)
+                    return
+                end = min(end, len(payload) - 1)
+                headers["Content-Range"] = f"bytes {begin}-{end}/{len(payload)}"
+                payload = payload[begin:end + 1]
+                status = 206
         elif path == "/image":
             payload = b'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="blue"/></svg>'
             content_type = "image/svg+xml"
@@ -175,19 +216,29 @@ class Handler(BaseHTTPRequestHandler):
             payload = b"<!doctype html><title>Axion controlled origin</title><p>ready</p>"
             content_type = "text/html"
         with self.server.lock:
-            self.server.events.append({"session_id": session, "path": path,
+            event = {"session_id": session, "path": path,
                 "connection_id": "%s:%d" % self.client_address, "server_port": self.server.server_port,
                 "http_version": self.request_version,
                 "tls_version": self.connection.version() if isinstance(self.connection, ssl.SSLSocket) else None,
                 "alpn": self.connection.selected_alpn_protocol() if isinstance(self.connection, ssl.SSLSocket) else None,
-                "status": status, "received_bytes": len(body)})
+                "status": status, "received_bytes": len(body), "sent_bytes": 0}
+            self.server.events.append(event)
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         for key, value in headers.items():
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(payload)
+        sent = 0
+        for start in range(0, len(payload), 1024):
+            part = payload[start:start + 1024]
+            self.wfile.write(part)
+            sent += len(part)
+            if path.startswith("/media/"):
+                self.wfile.flush()
+                time.sleep(0.003)
+        with self.server.lock:
+            event["sent_bytes"] = sent
 
     do_GET = handle_request
     do_POST = handle_request
@@ -272,6 +323,38 @@ async def exercise(page, scenario, base, sid):
         })""", url("/websocket"))
         if value != "controlled echo":
             raise RuntimeError("unexpected WebSocket echo")
+    elif scenario == "cache":
+        result = await page.evaluate("""async url => {
+            performance.clearResourceTimings();
+            for (let i = 0; i < 2; i++) {
+                const response = await fetch(url);
+                if (!response.ok || !(await response.text()).length) throw new Error('cache request failed');
+            }
+            const entries = performance.getEntriesByName(url);
+            return {count: entries.length, finalTransfer: entries.at(-1)?.transferSize,
+                    finalDecoded: entries.at(-1)?.decodedBodySize};
+        }""", url("/image"))
+        if result["count"] < 2 or result["finalTransfer"] != 0 or not result["finalDecoded"]:
+            raise RuntimeError("browser resource timing did not confirm a cache hit")
+    elif scenario == "media":
+        result = await page.evaluate("""async ([audioUrl, videoUrl]) => {
+            const audio = document.createElement('audio');
+            const video = document.createElement('video');
+            audio.muted = video.muted = true;
+            audio.src = audioUrl; video.src = videoUrl;
+            document.body.append(audio, video);
+            await Promise.all([audio.play(), video.play()]);
+            await new Promise((resolve, reject) => {
+                let timer = setInterval(() => {
+                    if (audio.error || video.error) { clearInterval(timer); reject(new Error('media decode failed')); }
+                    else if (audio.currentTime > 0 && video.currentTime > 0 && video.videoWidth > 0) { clearInterval(timer); resolve(); }
+                }, 25);
+            });
+            const verified = {audioTime: audio.currentTime, videoTime: video.currentTime, videoWidth: video.videoWidth};
+            audio.pause(); video.pause(); return verified;
+        }""", [url("/media/audio"), url("/media/video")])
+        if result["audioTime"] <= 0 or result["videoTime"] <= 0 or result["videoWidth"] <= 0:
+            raise RuntimeError("audio/video playback was not verified")
     elif scenario == "images":
         await page.evaluate("""url => Promise.all(Array.from({length:12}, (_, i) => new Promise((resolve, reject) => {
             let image = new Image(); image.onload = resolve; image.onerror = reject;
@@ -313,7 +396,7 @@ async def run_sessions(args, out, manifest):
                 async def one(index, scenario, browser_name):
                     async with semaphore:
                         sid = uuid.uuid4().hex
-                        expected = "http1" if scenario == "http1" else "tls"
+                        expected = "http1" if scenario in ("http1", "cache") else "tls"
                         record = {"run_id": manifest["run_id"], "session_id": sid, "sequence": index,
                                   "scenario_id": scenario, "browser": browser_name, "browser_version": None,
                                   "operating_system": platform.platform(), "axion_version": manifest["axion_version"],
@@ -328,6 +411,8 @@ async def run_sessions(args, out, manifest):
                                   "cohort": manifest["cohort"], "timestamp": timestamp(),
                                   "connections": [], "requests": [], "flows": [], "capture_error": None, "capture_metadata": None}
                         unsupported_reason = UNSUPPORTED.get(scenario)
+                        if scenario == "cache" and not isolated_loopback_only(args.namespace_fd):
+                            unsupported_reason = "browser cache requires an isolated network namespace with only loopback"
                         if scenario == "http2" and "h2" not in origins:
                             unsupported_reason = "controlled HTTP/2 origin unavailable; install pinned h2 dependencies"
                         if unsupported_reason:
@@ -337,7 +422,7 @@ async def run_sessions(args, out, manifest):
                             capture = None
                             capture_dir = tempfile.TemporaryDirectory(prefix="axion-browser-capture-") if args.capture else None
                             capture_path = pathlib.Path(capture_dir.name) / "session.pcap" if capture_dir else None
-                            selected = "http" if scenario == "http1" else ("h2" if scenario == "http2" else ("tls12" if scenario == "tls12" else "tls13"))
+                            selected = "http" if scenario in ("http1", "cache") else ("h2" if scenario == "http2" else ("tls12" if scenario == "tls12" else "tls13"))
                             origin = origins[selected]
                             if args.capture:
                                 try:
@@ -361,7 +446,10 @@ async def run_sessions(args, out, manifest):
                                         await route.abort()
                                     else:
                                         await route.continue_()
-                                await context.route("**/*", local_only)
+                                # Playwright routing disables the HTTP cache. For this one
+                                # scenario, OS network namespace isolation replaces routing.
+                                if scenario != "cache":
+                                    await context.route("**/*", local_only)
                                 page = await context.new_page()
                                 with origin.lock:
                                     origin.active_sessions.add(sid)
@@ -389,6 +477,14 @@ async def run_sessions(args, out, manifest):
                             record["requests"] = events
                             record["connections"] = sorted(set(e["connection_id"] for e in events))
                             record["server_confirmed_outcome"] = bool(events) and all(e["status"] < 400 for e in events)
+                            if scenario == "cache" and record["status"] == "completed":
+                                cache_requests = [e for e in events if e["path"] == "/image"]
+                                if len(cache_requests) != 1 or cache_requests[0]["status"] != 200:
+                                    record.update(status="blocked", failure_or_exclusion_reason="origin did not verify a single request for two browser fetches")
+                            if scenario == "media" and record["status"] == "completed":
+                                paths = {e["path"] for e in events if e.get("sent_bytes", 0) > 0 and e["status"] < 400}
+                                if not {"/media/audio", "/media/video"} <= paths:
+                                    record.update(status="blocked", failure_or_exclusion_reason="origin did not confirm audio and video transmission")
                             if scenario == "http2" and record["status"] == "completed" and not (events and all(e["alpn"] == "h2" and e["http_version"] == "HTTP/2" for e in events)):
                                 record.update(status="blocked", failure_or_exclusion_reason="origin did not verify HTTP/2 ALPN and frames")
                             if scenario == "persistent" and record["status"] == "completed" and len(record["connections"]) != 1:
@@ -409,6 +505,11 @@ async def run_sessions(args, out, manifest):
                                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                                     record["capture_error"] = f"Axion replay unavailable: {type(error).__name__}: {error}"[:400]
                                     record["capture_completeness"] = "unavailable"
+                            if args.capture and record["capture_error"]:
+                                from browser_capture import correlate
+                                record["flows"] = correlate(record, None, {"flows": []}, manifest["run_id"])
+                                for flow in record["flows"]:
+                                    flow["exclusion_reason"] = record["capture_error"]
                             if capture_dir:
                                 capture_dir.cleanup()
                         async with write_lock:
@@ -468,9 +569,17 @@ def main():
     parser.add_argument("--timeout", type=float, default=30)
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--namespace-fd", type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--capture", action="store_true", help="capture loopback and replay through Axion; requires CAP_NET_RAW")
     parser.add_argument("--axion-binary", type=pathlib.Path, default=ROOT / "target" / "release" / "axion")
     args = parser.parse_args()
+    if args.namespace_fd is not None:
+        if not isolated_loopback_only(args.namespace_fd):
+            parser.error("cannot prove a separate loopback-only network namespace")
+        try:
+            subprocess.run(["ip", "link", "set", "lo", "up"], check=True, timeout=5)
+        except (OSError, subprocess.SubprocessError) as error:
+            parser.error(f"could not enable isolated loopback: {error}")
     browsers = args.browsers.split(",")
     if not browsers or len(set(browsers)) != len(browsers) or any(b not in ("chromium", "firefox", "webkit", "edge") for b in browsers):
         parser.error("browsers must be unique comma-separated chromium,firefox,webkit,edge")
@@ -482,6 +591,7 @@ def main():
     if not run_id or len(run_id) > 80 or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for c in run_id):
         parser.error("invalid run ID")
     out = ROOT / "lab" / "reports" / run_id
+    git_status = command("git", "status", "--porcelain")
     manifest = {"schema": 1, "run_id": run_id, "size": SIZES[args.size], "seed": args.seed,
                 "browsers": browsers, "cohort": args.cohort, "axion_commit": command("git", "rev-parse", "HEAD"),
                 "axion_version": command(str(args.axion_binary), "--version") if args.capture else None,
@@ -490,14 +600,18 @@ def main():
                 "runner_sha256": hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest(),
                 "capture_module_sha256": hashlib.sha256((ROOT / "lab" / "browser_capture.py").read_bytes()).hexdigest() if args.capture else None,
                 "http2_module_sha256": hashlib.sha256((ROOT / "lab" / "browser_h2.py").read_bytes()).hexdigest(),
-                "source_worktree_dirty": bool(command("git", "status", "--porcelain")),
+                "namespace_launcher_sha256": hashlib.sha256((ROOT / "lab" / "browser_isolated.py").read_bytes()).hexdigest(),
+                "media_asset_sha256": {name: hashlib.sha256((ROOT / "lab" / "fixtures" / name).read_bytes()).hexdigest()
+                                       for name in ("controlled-audio.wav", "controlled-video.webm")},
+                "source_worktree_dirty": None if git_status is None else bool(git_status),
                 "dataset_origin": "controlled-browser-lab",
-                "offline_replay_config": {"firewall.bypass_cidrs": []} if args.capture else None}
+                "offline_replay_config": {"firewall.bypass_cidrs": []} if args.capture else None,
+                "cache_isolation": "OS loopback-only network namespace; otherwise unsupported"}
     if out.exists():
         if not args.resume:
             parser.error("report directory exists; use --resume")
         saved = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-        for key in ("run_id", "size", "seed", "browsers", "cohort", "axion_commit", "runner_sha256", "capture_module_sha256", "http2_module_sha256", "capture_enabled", "axion_binary_sha256", "offline_replay_config"):
+        for key in ("run_id", "size", "seed", "browsers", "cohort", "axion_commit", "runner_sha256", "capture_module_sha256", "http2_module_sha256", "namespace_launcher_sha256", "media_asset_sha256", "capture_enabled", "axion_binary_sha256", "offline_replay_config"):
             if saved.get(key) != manifest[key]:
                 parser.error("resume configuration differs: " + key)
         manifest = saved

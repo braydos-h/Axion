@@ -4,6 +4,11 @@ All notable changes to Axion are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased — detection transparency
+
+- Correlate controlled browser-origin sockets with bounded isolated offline captures and Axion replay, with explicit exclusions and simulated-policy labeling.
+- Extend local Detection Accuracy reporting and Visibility views, and add capture-time packet decision details and redacted header projections. These features remain incomplete; see the v2.5 checklist.
+
 ## [2.4.3] - 2026-12-30
 
 ### Added

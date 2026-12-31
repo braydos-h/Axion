@@ -154,20 +154,54 @@ class LoopbackCapture:
 
 
 def analyze(path, binary, timeout):
-    """Replay through Axion; bounded output is never persisted outside temp dir."""
+    """Replay through Axion, aborting the child as soon as output exceeds its cap."""
     # Default Axion config intentionally bypasses loopback. Override only the
     # offline replay config; never change the live sensor or host settings.
-    with tempfile.NamedTemporaryFile(mode='w', suffix='.toml') as config, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.toml') as config:
         config.write('[firewall]\nbypass_cidrs = []\n')
         config.flush()
-        subprocess.run([str(binary), '--config', config.name, 'inspect', '--pcap', str(path), '--json', '--limit', '100000'],
-                       stdout=out, stderr=err, check=True, timeout=timeout)
-        if out.tell() > MAX_REPORT_BYTES:
+        proc = subprocess.Popen([str(binary), '--config', config.name, 'inspect', '--pcap', str(path),
+                                 '--json', '--limit', '100000'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        chunks = []
+        size = 0
+        exceeded = threading.Event()
+
+        def read_bounded():
+            nonlocal size
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    return
+                size += len(chunk)
+                if size > MAX_REPORT_BYTES:
+                    exceeded.set()
+                    proc.kill()
+                    return
+                chunks.append(chunk)
+
+        reader = threading.Thread(target=read_bounded, daemon=True)
+        reader.start()
+        try:
+            status = proc.wait(timeout=timeout)
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        finally:
+            reader.join(timeout=3)
+            proc.stdout.close()
+        if reader.is_alive():
+            raise ValueError('Axion report reader did not terminate')
+        if exceeded.is_set():
             raise ValueError('Axion report exceeds 32 MiB limit')
-        out.seek(0)
-        result = json.load(out)
-    if result.get('finalized_dropped', 0) or result.get('metrics', {}).get('packet_truncations', 0):
-        raise ValueError('Axion reports dropped flow records or truncated packets')
+        if status != 0:
+            raise subprocess.CalledProcessError(status, proc.args)
+        result = json.loads(b''.join(chunks))
+    metrics = result.get('metrics', {})
+    incomplete = any(metrics.get(name, 0) for name in ('packet_truncations', 'parser_truncations',
+        'reassembly_truncations', 'budget_exhaustions', 'fragment_drops', 'ambiguities'))
+    if result.get('finalized_dropped', 0) or incomplete:
+        raise ValueError('Axion reports dropped flows, truncated inspection, ambiguity or exhausted budgets')
     return result
 
 
@@ -183,7 +217,7 @@ def correlate(record, capture, report, run_id):
     for event in events:
         groups[(event['connection_id'], event['server_port'])].append(event)
     snapshots = report.get('flows', [])
-    digest = hashlib.sha256(capture.path.read_bytes()).hexdigest()
+    digest = hashlib.sha256(capture.path.read_bytes()).hexdigest() if capture else None
     for (peer, server_port), requests in groups.items():
         peer_host, _, peer_port = peer.rpartition(':')
         try:
@@ -197,18 +231,16 @@ def correlate(record, capture, report, run_id):
         http = {e.get('http_version') for e in requests}
         expected = 'tls' if None not in versions and versions <= {'TLSv1.2', 'TLSv1.3'} else (
             'http1' if versions == {None} and http == {'HTTP/1.1'} else None)
-        completeness = capture.completeness(peer_port)
+        completeness = capture.completeness(peer_port) if capture else 'unavailable'
         if record.get('status') != 'completed' or not record.get('server_confirmed_outcome'):
-            completeness = 'partial'
+            completeness = 'partial' if capture else 'unavailable'
         if len(matches) != 1:
-            completeness = 'partial'
+            completeness = 'partial' if capture else 'unavailable'
         f = matches[0] if len(matches) == 1 else None
         findings = f.get('findings', []) if f else []
         finding = next((x for x in findings if x.get('protocol') == expected), None)
-        if finding is None and findings:
-            finding = max(findings, key=lambda x: x.get('confidence', 0))
         duplicate_group = f'{run_id}:{peer}:{server_port}'
-        capture_reasons = capture.incomplete_reasons(peer_port) if hasattr(capture, 'incomplete_reasons') else []
+        capture_reasons = capture.incomplete_reasons(peer_port) if hasattr(capture, 'incomplete_reasons') else (['capture or replay unavailable'] if capture is None else [])
         if len(matches) != 1:
             capture_reasons.append('Axion flow match missing or ambiguous')
         if not record.get('server_confirmed_outcome') or record.get('status') != 'completed':

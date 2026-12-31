@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "description": "Sanitized aggregate of a controlled, correlated browser evaluation; not Internet-wide accuracy.",
+  "run_id": "browser-correlation-small-verified-wsl-20261230",
+  "seed": 2028,
+  "cohort": "held_out",
+  "axion_version": "axion 2.4.3",
+  "axion_binary_sha256": "8bec7acbe2ae6b0ff497dd59a6a3c22ee7ebafd1809c5ea1d0c06689b853ef7c",
+  "source_commit": "43ce978bc6a521eb0f4ddd312eebdce548944c26",
+  "source_worktree_dirty": null,
+  "sessions_scheduled": 100,
+  "sessions_completed": 90,
+  "sessions_unsupported": 10,
+  "origin_connection_observations": 108,
+  "matched_observations": 103,
+  "eligible_flow_observations": 15,
+  "expected_outer_protocol_present": 15,
+  "eligible_expected_protocols": {
+    "http1": 10,
+    "tls": 5
+  },
+  "tls_flows_with_reality_suspected_label": 5,
+  "excluded_flow_observations": 93,
+  "actual_policy_accuracy": null,
+  "actual_enforcement_accuracy": null,
+  "false_positive_rate": null,
+  "offline_configuration": "firewall.bypass_cidrs=[]; simulated policy, no enforcement",
+  "warnings": [
+    "Finite correlated controlled samples; no Internet-wide inference.",
+    "Source worktree status was not available and is unknown.",
+    "Unmatched, incomplete, ambiguous and truncated captures are excluded.",
+    "TLS identifies only the observable outer layer; encrypted HTTP/2 is not independently identified by Axion.",
+    "The reality-suspected label is a weak heuristic, not a proven application identity or an automatic block."
+  ]
+}

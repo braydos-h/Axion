@@ -69,3 +69,9 @@ captured session is not automatically complete: it must meet the strict TCP
 handshake, close, no-loss and unique-tuple conditions in [Browser Lab](BROWSER-LAB.md).
 The small controlled run is a development smoke test, not a held-out or
 Internet-wide accuracy estimate.
+
+## Held-out correlated browser run
+
+The subsequent isolated WSL run `browser-correlation-small-verified-wsl-20261230` scheduled 100 sessions, with 90 completed and ten unsupported. It matched 103 of 108 origin-connection observations to Axion offline flows; fifteen had a complete capture and independently verified outer protocol, and all fifteen contained the expected protocol. The remaining 93 observations were excluded. This is a selectively observed controlled sample, not an estimate of Internet-wide accuracy. HTTP/2, audio/video and browser-cache outcomes were verified at the controlled origin or browser independently; encrypted HTTP/2 payload identification was not credited to Axion. The offline replay config explicitly removes the default loopback CIDR bypass and policy results are simulated.
+
+The source worktree status is unknown. Capture times were sampled on userspace AF_PACKET receipt and include scheduling and queueing; they are not parser-only or precise wire latency. A [sanitized aggregate](research/browser-heldout-small-sanitized.json) records the counts and binary digest. The local report's provenance correction explains the unavailable status field and identifies the originally measured runner digest. Resource measurement around the launcher was 98.30 seconds wall time and 100,020 KiB maximum child RSS; that is not total browser-process-tree memory.

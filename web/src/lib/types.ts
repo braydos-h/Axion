@@ -655,6 +655,9 @@ export interface PacketObservation {
   findings: PacketFinding[];
   decision: string;
   matched_rule: string | null;
+  matched_protocol?: string | null;
+  matched_confidence?: number | null;
+  decision_reason_codes?: string[];
 }
 
 export interface InspectReport {

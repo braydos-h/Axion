@@ -1,5 +1,6 @@
 import {
   BellRing,
+  ChartNoAxesCombined,
   Eye,
   BookOpen,
   Cable,
@@ -35,6 +36,7 @@ export const navGroups: NavGroup[] = [
       { id: 'overview', label: 'Overview', description: 'Sensor health, traffic and recent activity', icon: LayoutDashboard },
       { id: 'flows', label: 'Flows', description: 'Search traffic and inspect why a verdict happened', icon: Network },
       { id: 'detections', label: 'Detections', description: 'Triage detection events and evidence', icon: Siren },
+      { id: 'accuracy', label: 'Detection Accuracy', description: 'Review independent laboratory evaluations', icon: ChartNoAxesCombined },
       { id: 'visibility', label: 'Visibility', description: 'Explore observed encryption and evidence', icon: Eye },
       { id: 'history', label: 'Traffic History', description: 'Searchable persisted flows, totals, retention and purge', icon: Database },
     ],
@@ -75,6 +77,7 @@ export const pageMeta: Record<string, { title: string; description: string }> = 
   overview: { title: 'Overview', description: 'Live sensor state, traffic shape and recent evidence.' },
   flows: { title: 'Flows', description: 'Search observed flows and trace exactly why a verdict was reached.' },
   detections: { title: 'Detections', description: 'Triage events with the evidence, confidence and rule that produced them.' },
+  accuracy: { title: 'Detection Accuracy', description: 'Independent laboratory evaluation and uncertainty.' },
   visibility: { title: 'Visibility', description: 'Observed encryption layers and evidence.' },
   history: { title: 'Traffic History', description: 'Searchable finalized flow history with bounded persistence, retention and purge.' },
   policies: { title: 'Policies', description: 'Build rules, simulate against observed traffic and apply atomically.' },

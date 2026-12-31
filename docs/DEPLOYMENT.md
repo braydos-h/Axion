@@ -354,9 +354,9 @@ applies.
 
 ### Read-only vs unlocked console
 
-Without `api.token` the console/API are **read-only**: GET endpoints and config
-validation work, while every mutation is rejected with `403 read_only`. Set
-`api.token` (or `AXION_API_TOKEN`) and restart Axion
+Without `api.token`, the console and API allow reads, config validation and the
+visibility probe. Configuration and capture changes return `403 read_only`.
+Set `api.token` (or `AXION_API_TOKEN`) and restart Axion
 to enable rule/config edits and capture controls. The browser exchanges the
 token for an `HttpOnly; SameSite=Strict` session cookie plus a per-session CSRF
 token; the token is never stored in browser storage. Scripts can use

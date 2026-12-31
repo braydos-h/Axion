@@ -4,8 +4,9 @@ Axion exposes a small HTTP management API and serves the embedded operator
 console from the same listener (default `127.0.0.1:8787`). There are no CORS
 headers or externally hosted frontend assets.
 
-`/api/status` and `/api/v1/overview` report `mode: "detect"`. Unknown API
-paths return `404` with `{error, code: "not_found"}`.
+`/api/status` and `/api/v1/overview` report `mode: "detect"`. Requests to
+unknown API paths that pass the access checks return `404` with
+`{error, code: "not_found"}`.
 
 - [Authentication and safety model](#authentication-and-safety-model)
 - [Conventions](#conventions)
@@ -26,7 +27,7 @@ Axion is a **single-operator** console. There are no user accounts or roles.
 
 | Configuration | Behaviour |
 |---|---|
-| `api.token` unset | Console and API are read-only: GET/HEAD plus side-effect-free POSTs (`/api/v1/config/validate`, `/api/v1/readiness/test`). Every other mutation returns `403 read_only`. |
+| `api.token` unset | Console and API are read-only: GET/HEAD plus POSTs for config validation (`/api/v1/config/validate`) and the visibility probe (`/api/v1/readiness/test`). Configuration and capture mutations return `403 read_only`. |
 | `api.token` set | API requests need a bearer token or a login session. The browser exchanges the token for an `HttpOnly; SameSite=Strict` session cookie. Tokens must be at least 12 characters (12–1024 printable characters). |
 | `axion inspect --serve` | Always loopback, label-only, token cleared, mutations rejected. |
 

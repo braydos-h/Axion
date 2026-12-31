@@ -118,9 +118,10 @@ Runtime control plane + Axum API/SSE + embedded Svelte console
   the config file apply lock with automatic pre-apply backups and failed-write
   recovery, PCAP jobs, audit and log buffer. API handlers call blocking runtime
   operations via `spawn_blocking`.
-- **Console:** static assets are public; all `/api/*` data/control calls carry
-  token/session credentials and same-origin checks. Browser sessions use
-  HttpOnly cookies + CSRF headers; scripts use bearer headers.
+- **Console:** static assets are public. When a management token is configured,
+  data and control routes require authentication. Browser sessions use
+  HttpOnly cookies and send a CSRF header on mutations. Scripts can send
+  bearer headers.
 - **State directory:** owner-only `0700` directory (default
   `$XDG_STATE_HOME/axion`, `~/.local/state/axion` or `/var/lib/axion`) stores
   `audit.jsonl`, automatic pre-apply `backups/` and temporary PCAP uploads/jobs.
@@ -245,7 +246,7 @@ Runtime control plane + Axum API/SSE + embedded Svelte console
   bad_host`). All other `/api/*` routes pass through one guard: optional
   token/bearer/cookie resolution (`401 unauthorized` when a token is configured
   and absent), read-only rejection when no token is configured (`403 read_only`
-  except side-effect-free config validation and readiness-test POSTs),
+  except config validation and visibility probe POSTs),
   origin/host checks,
   cookie CSRF validation and security headers/body limits.
 - Sessions live in memory (max 64, 8-hour idle expiry) with rate-limited login

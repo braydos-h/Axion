@@ -136,7 +136,7 @@ ports = [443, 8443]                # matches either endpoint port
 src_ports = [50000]                # source/client port only
 transports = ["tcp"]               # tcp | udp | icmp | icmpv6
 protocols = ["socks5", "http-connect", "xray-vless", "trojan-plaintext"]
-categories = ["proxy"]             # proxy | proxy_transport | obfuscation | encrypted | http | dns
+categories = ["proxy"]             # proxy | proxy_transport | obfuscation | encrypted | http | dns | application
 sni = ["*.partner.example", "exact.example"]
 dns = ["*.tracker.example"]
 tls_ja3 = ["d7720554cd77bf9e8de39b62315becf7"]
@@ -214,6 +214,10 @@ never `auto_action_eligible`, and uses no port score. Rules referencing
 `opaque-encrypted-stream`. No `shadowsocks-suspected` finding is emitted.
 
 Categories: `proxy`, `proxy_transport`, `obfuscation`, `encrypted`, `http`,
+`dns`, `application` (the `application` category holds metadata-only findings
+for FTP, SMTP, IMAP, POP3, NTP, DHCP, TFTP, SNMP, SMB, RDP, VNC, Telnet, SIP,
+RTSP, MQTT, Redis, Memcached, MySQL, PostgreSQL and STUN and is never
+auto-monitored at default thresholds).
 `dns`. Only complete, deterministic direct-proxy findings in `proxy` with
 `auto_action_eligible = true` carry that metadata flag (for example complete
 SOCKS4/5, HTTP CONNECT, plaintext VLESS/Trojan). In this detection-only build

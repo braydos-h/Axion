@@ -137,19 +137,34 @@ Options:
 --binary FILE        Install this prebuilt axion binary.
 --archive FILE       Install axion from a local .tar.gz release archive.
 --interface IFACE    Capture interface (default: auto-detect default route).
+--port PORT          Loopback console/API port (default: 8787).
+--log-level LEVEL    trace | debug | info | warn | error (default: info).
+--no-promiscuous     Do not enable promiscuous capture mode.
+--no-outgoing        Do not capture outgoing packets.
 --config FILE        Configuration path (default: /etc/axion/axion.toml).
 --prefix DIR         Install prefix (default: /usr/local).
 --destdir DIR        Stage files under DIR instead of the live root.
 --force-config       Replace an existing configuration (a backup is kept).
 --offline            Never access the network (local artifacts only).
+--opentunnel         Expose the loopback console through an OpenTunnel HTTPS
+                     route (https://github.com/anomalyco/opentunnel).
+--opentunnel-name NAME
+                     Random secret route label, or @ for the bare hostname.
+--opentunnel-version VERSION
+                     Pin the OpenTunnel CLI release (default: latest).
+--opentunnel-bin FILE
+                     Use a local OpenTunnel CLI binary instead of downloading.
 --no-systemd         Do not install or manage a systemd unit.
 --no-enable          Do not enable the systemd service.
 --no-start           Do not start the service.
 --yes, --non-interactive
                      Accept defaults without prompting.
 --dry-run            Print the plan without changing files.
---status             Show installation and service status.
---repair             Repair ownership, permissions, token copy and unit.
+--quiet              Reduce installer decoration and progress output.
+--no-color           Disable ANSI colors (also honors NO_COLOR).
+--check              Run a read-only preflight environment check.
+--status             Show installation, service and OpenTunnel status.
+--repair             Repair ownership, permissions, token copy and units.
 --uninstall          Remove binary, unit and man page; keep config/state.
 --purge              With --uninstall, also remove config/state/user after a
                      root-only backup under /root.
@@ -184,11 +199,38 @@ sudo ./install.sh --uninstall --purge --yes  # backup config/state under /root, 
 ```
 
 `--uninstall --purge` first creates a root-only `0600` archive
-`/root/axion-purge-backup-<timestamp>.tar.gz` containing `/etc/axion` and
-`/var/lib/axion` when present; it refuses to purge if the backup cannot be
-created, then removes config/state/user/group. `--uninstall` without `--purge`
-keeps configuration, state and installer snapshots. There is no `--update`,
-`--rollback`, `--diagnostics`, `--opentunnel` or `--bundle` option.
+`/root/axion-purge-backup-<timestamp>.tar.gz` containing `/etc/axion`,
+`/var/lib/axion` and `/var/lib/axion-opentunnel` when present; it refuses to
+purge if the backup cannot be created, then removes config/state/user/group.
+`--uninstall` without `--purge` keeps configuration, state and installer
+snapshots. There is no `--update`, `--rollback`, `--diagnostics` or `--bundle`
+option.
+
+### Optional OpenTunnel remote console
+
+Pass `--opentunnel` to expose the authenticated loopback console through an
+[OpenTunnel](https://github.com/anomalyco/opentunnel) HTTPS route:
+
+```bash
+sudo ./install.sh --binary ./axion --interface eth0 --opentunnel --yes
+# Optional readable route label; default is a random unguessable name:
+sudo ./install.sh --binary ./axion --interface eth0 --opentunnel --opentunnel-name api --yes
+```
+
+The installer verifies the downloaded OpenTunnel CLI against the project's
+published `SHA256SUMS`, installs it under `/usr/local/lib/axion/opentunnel`,
+runs it as the unprivileged `axion` user under `axion-opentunnel.service`, adds
+the assigned `*.opentunnel.xyz` hostname to `api.allowed_hosts`, sets
+`api.cookie_secure = true`, validates and reloads the Axion config, and prints
+the HTTPS URL. The management token is still required; keep both the URL and
+token private. Route names are the only secret in an OpenTunnel URL, so prefer
+the default random name unless a readable one is required. Use
+`--opentunnel-bin FILE` or `--offline` with a local binary in air-gapped
+environments. This option requires a live systemd host, a config with
+`api.token`, and cannot be combined with `--destdir` staging or `--no-systemd`.
+The OpenTunnel tunnel identity lives in `/var/lib/axion-opentunnel`; normal
+uninstall removes the service and binary but keeps that identity, while
+`--purge` removes it after the backup.
 
 ## Run as a service
 
@@ -291,7 +333,8 @@ stored in `/etc/axion/axion.toml` (`0640 root:axion`) and `/etc/axion/axion.toke
 (`0600 root:root`), loopback API `127.0.0.1:8787`, and no blocking code. It
 prints the exact SSH forwarding command for remote hosts and a status card. Read
 the token with `sudo cat /etc/axion/axion.token`; do not paste it into URLs or
-logs.
+logs. For secure remote access without SSH tunneling, opt in to
+`--opentunnel` (see above).
 
 #### Migrating deprecated `setup_wizard` configurations
 

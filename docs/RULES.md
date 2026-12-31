@@ -62,12 +62,6 @@ allow_overrides = true          # evaluate allow rules before all others
 allowlist_cidrs = []
 ```
 
-Removed sections/keys are rejected: there is no `general.mode`, `dry_run`,
-`general.setup_wizard`, `auto_block_confidence`, `policy.default_action`,
-`blocklist_cidrs`, `[firewall]`, `[integrations.*]`, `[wireguard]`, `[updates]`,
-`[history]` or `[[endpoint_policies]]`. In this build the only mode is
-detection.
-
 ### Migrating from `general.setup_wizard`
 
 The browser first-boot setup wizard has been removed. Existing TOML files that

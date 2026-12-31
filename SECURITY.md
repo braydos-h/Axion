@@ -20,17 +20,17 @@ credentials. We aim to acknowledge reports promptly and coordinate disclosure.
 
 ## Supported versions
 
-Security fixes are provided for the latest released minor/major line. This
-release is the detection-only 2.5.1 trim. Axion is a local single-operator tool: the
-default management bind is loopback and the HTTP server is plaintext — put it
-behind SSH tunneling or a TLS reverse proxy for remote access.
+Security fixes are provided for the latest released minor/major line.
+Axion is a single-operator tool with a plaintext HTTP API bound to loopback by
+default. For remote access, use SSH forwarding or an authenticated HTTPS route.
+See [deployment](docs/DEPLOYMENT.md#dashboard-and-api).
 
 ## Scope and threat model
 
-Axion is a passive, detection-only DPI sensor. Capture never blocks, drops or
-alters traffic, and this build contains no firewall, NFQUEUE, enforcement,
-endpoint-policy or WireGuard-ingress functionality. It makes no outbound
-network calls (no update checks, webhooks, integrations or telemetry).
+Axion is a passive, detection-only DPI sensor. Capture leaves traffic
+unmodified. The readiness visibility check can send a bounded UDP probe.
+Optional OpenTunnel access uses a separate service to expose the authenticated
+loopback console over HTTPS.
 
 See [docs/SECURITY.md](docs/SECURITY.md) for the full threat model and hardening
 notes, including parser bounds, privilege model (`CAP_NET_RAW` only),

@@ -95,7 +95,7 @@ needs Node.js.
 AF_PACKET / libpcap / pcap replay (passive, read-only)
         |
         v
-bounded capture queue (drop + count when full)
+bounded capture queue (count discarded frame copies when full)
         |
         v
 worker threads -> Engine (sync hot path)

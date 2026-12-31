@@ -16,8 +16,8 @@ drops or alters traffic and never installs firewall rules.
 | Readiness visibility probe | same capture privileges as the active path; no extra capability |
 | Console config/policy editing | `api.token` set + config file/directory writable by the service |
 
-Only `CAP_NET_RAW` is needed. The installer never grants `CAP_NET_ADMIN`, never
-installs nftables/NFQUEUE rules and never configures WireGuard or Pi-hole.
+The system service runs as the dedicated `axion` user with `CAP_NET_RAW`
+for passive capture.
 
 Capability example (prefer systemd `AmbientCapabilities` over file
 capabilities where possible):
@@ -45,8 +45,7 @@ The normal setup is the installer's **Quick Monitor**: it selects a usable
 interface (default-route interface or first non-loopback interface), writes a
 passive config (`capture.backend = "auto"`, `interface`, `promiscuous = true`,
 `include_outgoing = true`, `api.bind = "127.0.0.1:8787"`, generated token),
-starts the service and prints status. The console is loopback-only and blocking
-does not exist.
+starts the service and prints status. The console binds to loopback.
 
 ```bash
 sudo axion --config /etc/axion/axion.toml start
@@ -97,10 +96,8 @@ axion readiness [--json] [--allow-waiting]     # strict readiness; non-zero when
 
 Global options are `--config FILE` and `--verbose` (`-v` repeat for
 debug/trace). When `--config` is omitted, Axion checks `$AXION_CONFIG`, then
-`./axion.toml`, then `/etc/axion/axion.toml`. `start` also accepts
-`--state-dir DIR`. There are no `demo`, `history` or `updater-helper` commands
-and no `--mode`, `--inline` or `--dry-run` flags; the only mode is detection
-(`mode: "detect"`).
+`./axion.toml`, then `/etc/axion/axion.toml`. The `status`, `readiness`,
+`rules list` and `rules reload` commands accept `--api ADDR` and `--token TOKEN`.
 
 ### Offline inspection
 
@@ -118,8 +115,8 @@ console read-only on loopback (`--bind` must be loopback).
 `install.sh` is a standalone passive detection-only installer. It accepts a
 local binary (`--binary FILE`), a local `.tar.gz` archive (`--archive FILE`), or
 builds from the checkout with `cargo build --release --locked` when neither is
-given and `--offline` is not set. It never downloads releases or installer
-assets.
+given and `--offline` is omitted. Download the Axion assets separately using
+the [published release instructions](../README.md#quick-install).
 
 ```bash
 # Source checkout
@@ -127,11 +124,13 @@ cargo build --release --locked
 sudo ./install.sh --binary target/release/axion --interface eth0 --yes
 
 # Local archive/binary, no network
-sudo ./install.sh --offline --archive ./axion-linux-x86_64.tar.gz --interface eth0 --yes
+sudo ./install.sh --offline --archive ./axion-v2.5.1-linux-x86_64.tar.gz --interface eth0 --yes
 sudo ./install.sh --offline --binary ./axion --interface eth0 --yes
 ```
 
-Options:
+The options below apply to the installer in this checkout. For a release
+installer, run `bash install.sh --help` to see its options. The published
+v2.5.1 installer predates the optional OpenTunnel setup.
 
 ```text
 --binary FILE        Install this prebuilt axion binary.
@@ -145,11 +144,12 @@ Options:
 --prefix DIR         Install prefix (default: /usr/local).
 --destdir DIR        Stage files under DIR instead of the live root.
 --force-config       Replace an existing configuration (a backup is kept).
---offline            Never access the network (local artifacts only).
+--offline            Use local Axion and OpenTunnel binaries or archives.
 --opentunnel         Expose the loopback console through an OpenTunnel HTTPS
                      route (https://github.com/anomalyco/opentunnel).
 --opentunnel-name NAME
-                     Random secret route label, or @ for the bare hostname.
+                     Lowercase DNS label, or @ for the bare hostname.
+                     Omit for a random label. Requires --opentunnel.
 --opentunnel-version VERSION
                      Pin the OpenTunnel CLI release (default: latest).
 --opentunnel-bin FILE
@@ -203,12 +203,11 @@ sudo ./install.sh --uninstall --purge --yes  # backup config/state under /root, 
 `/var/lib/axion` and `/var/lib/axion-opentunnel` when present; it refuses to
 purge if the backup cannot be created, then removes config/state/user/group.
 `--uninstall` without `--purge` keeps configuration, state and installer
-snapshots. There is no `--update`, `--rollback`, `--diagnostics` or `--bundle`
-option.
+snapshots.
 
 ### Optional OpenTunnel remote console
 
-Pass `--opentunnel` to expose the authenticated loopback console through an
+With the installer from this checkout, pass `--opentunnel` to expose the authenticated loopback console through an
 [OpenTunnel](https://github.com/anomalyco/opentunnel) HTTPS route:
 
 ```bash
@@ -221,13 +220,14 @@ The installer verifies the downloaded OpenTunnel CLI against the project's
 published `SHA256SUMS`, installs it under `/usr/local/lib/axion/opentunnel`,
 runs it as the unprivileged `axion` user under `axion-opentunnel.service`, adds
 the assigned `*.opentunnel.xyz` hostname to `api.allowed_hosts`, sets
-`api.cookie_secure = true`, validates and reloads the Axion config, and prints
+`api.cookie_secure = true`, validates the config, restarts the running Axion service, and prints
 the HTTPS URL. The management token is still required; keep both the URL and
 token private. Route names are the only secret in an OpenTunnel URL, so prefer
 the default random name unless a readable one is required. Use
-`--opentunnel-bin FILE` or `--offline` with a local binary in air-gapped
-environments. This option requires a live systemd host, a config with
-`api.token`, and cannot be combined with `--destdir` staging or `--no-systemd`.
+`--opentunnel-bin FILE` to skip the CLI download. Provisioning and serving the
+route still require network access to OpenTunnel even when `--offline` is
+used to supply the local binaries. This option requires a live systemd host
+and a config with `api.token`. Use it on the target host with systemd enabled.
 The OpenTunnel tunnel identity lives in `/var/lib/axion-opentunnel`; normal
 uninstall removes the service and binary but keeps that identity, while
 `--purge` removes it after the backup.
@@ -330,7 +330,7 @@ exempt).
 `install.sh` uses the **Quick Monitor** workflow: a complete passive config
 with `capture.backend = "auto"`, selected interface, generated management token
 stored in `/etc/axion/axion.toml` (`0640 root:axion`) and `/etc/axion/axion.token`
-(`0600 root:root`), loopback API `127.0.0.1:8787`, and no blocking code. It
+(`0600 root:root`) and loopback API `127.0.0.1:8787`. It
 prints the exact SSH forwarding command for remote hosts and a status card. Read
 the token with `sudo cat /etc/axion/axion.token`; do not paste it into URLs or
 logs. For secure remote access without SSH tunneling, opt in to
@@ -338,14 +338,11 @@ logs. For secure remote access without SSH tunneling, opt in to
 
 #### Migrating deprecated `setup_wizard` configurations
 
-The browser setup wizard, its `/api/v1/setup` endpoints, the
-`general.setup_wizard` option and the `--profile api-only`/`bootstrap` installer
-profiles were removed. Existing configurations that still contain
-`setup_wizard` under `[general]` fail validation because unknown keys are
-rejected. Remove that line and run `sudo axion --config /etc/axion/axion.toml
+Existing configurations that contain `setup_wizard` under `[general]`
+fail validation because unknown keys are rejected. Remove that line and run `sudo axion --config /etc/axion/axion.toml
 config check`. If the old value was `true`, the file was a minimal bootstrap
 config: also set `[capture] backend` and `interface`, and `[api] token`, or
-rerun `sudo ./install.sh --force-config` to write a complete Quick Monitor
+reinstall from the verified release archive with `--force-config` to write a complete Quick Monitor
 config (the previous file is backed up first). See
 [CONSOLE.md](CONSOLE.md#upgrading-from-browser-based-setup).
 

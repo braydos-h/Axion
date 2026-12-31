@@ -2,15 +2,10 @@
 
 Axion exposes a small HTTP management API and serves the embedded operator
 console from the same listener (default `127.0.0.1:8787`). There are no CORS
-headers and no external frontend assets. Axion makes no outbound network calls:
-there are no update checks, alert webhooks or integrations.
+headers or externally hosted frontend assets.
 
-This is a **detection-only** API. `/api/status` and `/api/v1/overview` report
-`mode: "detect"`; there are no dry-run, enforcement, mode-switching,
-auto-block, demo, history, alert, update, integration or endpoint-policy
-fields/routes, and the browser setup wizard endpoints (`/api/v1/setup`,
-`/api/v1/setup/apply`) have been removed. Removed routes return `404` with
-`{error, code: "not_found"}`.
+`/api/status` and `/api/v1/overview` report `mode: "detect"`. Unknown API
+paths return `404` with `{error, code: "not_found"}`.
 
 - [Authentication and safety model](#authentication-and-safety-model)
 - [Conventions](#conventions)
@@ -87,9 +82,7 @@ generation fails closed.
   `Cache-Control: no-store` on `/api/*`.
 - Request bodies are capped by `api.request_body_limit` (default 64 KiB).
   PCAP uploads use a dedicated 64 MiB streamed limit.
-- There is no demo runtime, update checker, integration, traffic history,
-  alert webhook or enforcement API. `axion inspect --serve` loads no token and
-  has no capture socket.
+- `axion inspect --serve` opens a read-only loopback workbench.
 
 ## Conventions
 
@@ -173,9 +166,6 @@ readiness.
 | `degraded` | Traffic observed but capture drops were recorded; not `ready`. |
 | `monitoring` | Passive capture active, traffic observed, no capture error/drops; `ready: true`. |
 
-There are no `inline_dry_run`, `enforcing`, configured/effective mode or
-dry-run fields and no enforcement/queue counters.
-
 `POST /api/v1/readiness/test` sends at most three small UDP datagrams to the RFC
 5737 documentation address `192.0.2.1:53` (or `127.0.0.1:9` when capturing
 `lo`), waits briefly and compares engine counters. It returns:
@@ -223,10 +213,7 @@ The overview/status payload includes `version`, `mode: "detect"`, `backend`,
 `ambiguities`, `budget_exhaustions`, `finalized_flows`, `flow_reuses`, `pps`,
 `bps`, `cpu_percent`, `memory_bytes`, `protocols`), `history` (rate points),
 `runtime` (`available`, `config_path`, `config_writable`, `state_dir`,
-`boot_id`, `logs`), `capture`, and `limitations`. There are no
-`allowed_packets`, `dropped_packets`, `queue_drops`, `enforcement_errors`,
-`blocked_flows`, `dry_run`, `enforcement`, `can_enforce`, `mode_configured`,
-`mode_effective`, `demo` or `restart_pending` fields. The legacy `/api/status`
+`boot_id`, `logs`), `capture`, and `limitations`. The legacy `/api/status`
 returns the same detection-only status summary (`version`, `mode: "detect"`,
 backend/capture fields, active flows/event buffer, uptime, threshold/detection
 settings, rule summary and `metrics`).
@@ -390,8 +377,7 @@ and engine limit changes are reported in `restart_required`
 
 ## Capture (monitor-only)
 
-These endpoints require the full runtime. Mutations are label/config changes
-only; there is no capture queue attachment, blocking or verdict control.
+These endpoints require the full runtime and control passive capture.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -447,10 +433,8 @@ CPU samples express process CPU time divided by elapsed time (100% = one fully
 utilized core); the first interval and unavailable Linux process metrics return
 null. Resident memory is bytes. Throughput counts frames/captured bytes
 delivered to the analyzer. `capture_drops` includes kernel losses and userspace
-queue-full drops; `capture_queue.full_drops` counts the latter. There are no
-`queue_drops`, `enforcement_errors`, `allowed_packets`, `dropped_packets` or
-`blocked_flows` counters. The response carries no endpoints, payloads, event
-evidence or feedback notes.
+queue-full drops. `capture_queue.full_drops` counts only userspace queue losses.
+The response carries aggregate metrics.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -460,8 +444,6 @@ evidence or feedback notes.
 | `GET` | `/api/v1/system/logs?limit=N&level=warn` | `{entries, buffer_capacity_used}` from the bounded in-process log ring (secrets redacted). |
 | `GET` | `/api/v1/system/audit?limit=N&action=...` | `{entries, dropped_writes}` from the in-memory ring + append-only audit trail. `audit.jsonl` rotates at 10 MiB at startup and in-process. |
 | `GET` | `/api/v1/system/diagnostics` | Single redacted support bundle: `generated_ms`, `about`, `boot_id`, redacted `config`, `token_configured`, `config_path`, `config_writable`, `state_dir`, `policy_version`, `rules`, `metrics`, `operations`, `capture`, `capabilities`, `interfaces`, `host_memory`, `small_vps_profile`, `doctor`, recent logs/audit, `redacted: true`. Secrets omitted, but addresses/SNI/DNS/evidence may still be sensitive. |
-
-`GET /api/v1/system/about` no longer includes update configuration fields.
 
 ## Legacy endpoints
 
@@ -475,9 +457,6 @@ GET  /api/events?limit=N  backend detection events (default 200, clamp 1..1000)
 GET  /api/rules           compiled configuration view (rules, allow_overrides, allowlist_cidrs, monitor_confidence, compiled_count)
 POST /api/rules/reload    re-read config from disk, validate and swap
 ```
-
-Removed legacy routes `/api/mode`, `/api/dry-run` and `/api/demo/*` return
-`404`.
 
 ## CLI client examples
 

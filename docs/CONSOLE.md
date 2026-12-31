@@ -6,8 +6,6 @@ Node.js runtime, CDN, telemetry service or external asset is needed at
 deployment time. It is a **detection-only** console: rules are label-only and
 capture is passive.
 
-![Overview](assets/console-overview.png)
-
 ## Display preferences
 
 Use **Display** in the top bar to choose **Compact**, **Standard** or
@@ -31,7 +29,8 @@ status card. Open `http://127.0.0.1:8787/` on the host, or forward it from your
 workstation with the printed command, for example
 `ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 <host>` (use another local port such as
 `18887` if 8787 is busy locally). Do not bind the console publicly to fix
-connectivity.
+connectivity. For an optional HTTPS route, see
+[OpenTunnel setup](DEPLOYMENT.md#optional-opentunnel-remote-console).
 
 ```bash
 # Quick Monitor token (root-only copy; never printed by the installer):
@@ -116,8 +115,6 @@ inputs converted to `since_ms`/`until_ms`). Requests are generation-sequenced so
 a slower earlier response cannot overwrite a newer filter result. Click any flow
 to open the Decision Trace drawer:
 
-![Decision Trace](assets/console-decision-trace.png)
-
 The drawer shows:
 
 - structured finding cards: protocol ID, family, category, observed layer,
@@ -145,8 +142,6 @@ server). Filters and selected flows are shareable through the hash URL. The
 drawer traps keyboard focus while open and returns focus on Escape/close.
 
 ### Detections
-
-![Detections](assets/console-detections.png)
 
 Triage detection events with filters/facets for action, protocol, category and
 matched rule, confidence range (min/max), time window (`since`/`until`), local
@@ -178,8 +173,6 @@ operational categorization of a sampled window, not accuracy measurements or
 historical evidence. See [VISIBILITY.md](VISIBILITY.md).
 
 ### Policies
-
-![Policies](assets/console-policies.png)
 
 The Policies page is a straightforward TOML editor for **label-only** rules and
 policy:
@@ -218,8 +211,6 @@ discovered interfaces, passive capture state/source/worker count, queue drops,
 backend/interface/promiscuous controls, start/stop/restart and configuration
 apply. Changes write validated TOML and restart capture if it was running. The
 page explains that Axion never edits firewall rules and never blocks traffic.
-There is no NFQUEUE queue attachment, dry-run, enforce mode, emergency disarm or
-nftables helper.
 
 ### PCAP Lab
 

@@ -4,6 +4,20 @@ All notable changes to Axion are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
+## [2.5.2] - 2026-12-31
+
+### Added
+
+- The standalone installer can optionally expose the authenticated loopback
+  console through OpenTunnel HTTPS on a systemd host.
+- Installer preflight, capture and console options, and clearer install and
+  service status output.
+
+### Changed
+
+- Updated project and deployment documentation to describe the passive,
+  detection-only engine, supported operator workflows and release assets.
+
 ## [2.5.1] - 2026-12-31
 
 ### Added

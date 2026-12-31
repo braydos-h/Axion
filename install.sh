@@ -12,7 +12,7 @@
 set -euo pipefail
 umask 077
 
-INSTALLER_VERSION="2.5.0"
+INSTALLER_VERSION="2.5.1"
 DEFAULT_PREFIX="/usr/local"
 DEFAULT_CONFIG="/etc/axion/axion.toml"
 DEFAULT_TOKEN_FILE="/etc/axion/axion.token"

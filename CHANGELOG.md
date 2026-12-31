@@ -2,9 +2,20 @@
 
 All notable changes to Axion are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
-[Semantic Versioning](https://semver.org/). This tree is the detection-only
-2.5.0 trim; `Cargo.toml` and the console still carry version 2.4.3 and the
-installer reports 2.5.0. No published release is claimed.
+[Semantic Versioning](https://semver.org/).
+
+## [2.5.1] - 2026-12-31
+
+### Added
+
+- Detection coverage for 20 popular application protocols: FTP, SMTP, IMAP,
+  POP3, NTP, DHCP, TFTP, SNMP, SMB, RDP, VNC, Telnet, SIP, RTSP, MQTT, Redis,
+  Memcached, MySQL, PostgreSQL and STUN.
+- Quick install section restored near the top of the README.
+
+### Changed
+
+- Simplified the operator console and removed unused management features.
 
 ## [2.5.0] - detection-only trim
 

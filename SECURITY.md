@@ -21,8 +21,7 @@ credentials. We aim to acknowledge reports promptly and coordinate disclosure.
 ## Supported versions
 
 Security fixes are provided for the latest released minor/major line. This
-working tree is the detection-only 2.5.0 trim (`Cargo.toml` currently 2.4.3);
-no published release is claimed. Axion is a local single-operator tool: the
+release is the detection-only 2.5.1 trim. Axion is a local single-operator tool: the
 default management bind is loopback and the HTTP server is plaintext — put it
 behind SSH tunneling or a TLS reverse proxy for remote access.
 

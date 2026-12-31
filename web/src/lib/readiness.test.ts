@@ -11,7 +11,7 @@ import {
 import type { Readiness } from './types';
 
 const baseReadiness = (overrides: Partial<Readiness> = {}): Readiness => ({
-  version: '2.5.0',
+  version: '2.5.1',
   ready: false,
   state: 'waiting_for_traffic',
   next_action: 'Send test traffic',

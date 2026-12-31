@@ -32,17 +32,17 @@
 
 ## Quick install
 
-Run this on a Linux host or in WSL to install Axion v2.4.0 with the default
+Run this on a Linux host or in WSL to install Axion v2.5.1 with the default
 Quick Monitor configuration:
 
 ```bash
-(work=$(mktemp -d) && trap 'rm -rf -- "$work"' EXIT && curl -fsSL https://github.com/braydos-h/Axion/releases/download/v2.4.0/install.sh -o "$work/install.sh" && bash "$work/install.sh")
+(work=$(mktemp -d) && trap 'rm -rf -- "$work"' EXIT && arch=$(uname -m) && case "$arch" in x86_64) ;; aarch64|arm64) arch=aarch64 ;; *) echo "unsupported architecture: $arch" >&2; exit 1 ;; esac && v=2.5.1 && base="https://github.com/braydos-h/Axion/releases/download/v${v}" && archive="axion-v${v}-linux-${arch}.tar.gz" && curl -fsSL "$base/$archive" -o "$work/$archive" && curl -fsSL "$base/SHA256SUMS" -o "$work/SHA256SUMS" && (cd "$work" && sha256sum --check --ignore-missing SHA256SUMS) && tar -xzf "$work/$archive" -C "$work" && sudo "$work/install.sh" --offline --binary "$work/axion")
 ```
 
-Press **Enter** to accept Quick Monitor. The installer verifies the signed
-release archive, sets up passive monitoring with blocking off, binds the private
-console to `127.0.0.1:8787`, and prints the SSH forwarding command for remote
-hosts. Read the management token with `sudo cat /etc/axion/axion.token`. See
+The command verifies the archive checksum, then installs passive monitoring
+with blocking off, binds the private console to `127.0.0.1:8787`, and prints
+the SSH forwarding command for remote hosts. Press **Enter** to accept Quick
+Monitor. Read the management token with `sudo cat /etc/axion/axion.token`. See
 [Install Axion](#install-axion) for offline, source-build and advanced options.
 
 ## Overview
@@ -203,7 +203,7 @@ Download an archive matching your architecture, verify its checksum, extract it
 and try the binary:
 
 ```bash
-VERSION=2.4.0
+VERSION=2.5.1
 ARCH=x86_64   # or aarch64
 
 curl -fLO "https://github.com/braydos-h/Axion/releases/download/v${VERSION}/axion-v${VERSION}-linux-${ARCH}.tar.gz"

@@ -4,16 +4,12 @@ export function decisionQuestion(action: string | null | undefined): string {
   switch ((action ?? '').toLowerCase()) {
     case 'allow':
       return 'Why allowed?';
-    case 'drop':
-      return 'Why blocked?';
-    case 'reject':
-      return 'Why rejected?';
     case 'monitor':
       return 'Why monitored?';
     case 'log':
       return 'Why logged?';
     default:
-      return 'Why this decision?';
+      return 'Why this label?';
   }
 }
 
@@ -23,22 +19,13 @@ export function decisionSourceLabel(
   source?: string | null,
 ): string {
   if (matchedRule && matchedRule.trim()) {
-    if (matchedRule.startsWith('endpoint:')) {
-      return `${matchedRule} (operator endpoint policy — no protocol-detection credit)`;
-    }
     return matchedRule;
   }
-  if (source === 'endpoint_policy') return 'Operator endpoint policy';
   const lower = (reason ?? '').toLowerCase();
   if (lower.includes('allowlist')) return 'Global allowlist (policy)';
-  if (lower.includes('blocklist')) return 'Global blocklist (policy)';
   if (lower.includes('default')) return 'Policy default (no rule matched)';
   if (lower) return `Policy default — ${reason}`;
   return 'Policy default';
-}
-
-export function isBlockingAction(action: string | null | undefined): boolean {
-  return action === 'drop' || action === 'reject';
 }
 
 export function evidenceStrengthLabel(value: string | null | undefined): string {
@@ -79,9 +66,15 @@ export function findingConfidenceLabel(confidence: number | null | undefined): s
   return `${Math.round(clamped * 100)}% (${clamped.toFixed(2)})`;
 }
 
-export function actionTransitionLabel(blocked: boolean, action: string): string {
-  if (action === 'drop' || action === 'reject') {
-    return blocked ? 'enforced in kernel' : 'policy verdict only — not enforced';
+export function actionTransitionLabel(action: string): string {
+  switch ((action ?? '').toLowerCase()) {
+    case 'allow':
+      return 'allowed';
+    case 'log':
+      return 'logged';
+    case 'monitor':
+      return 'monitored';
+    default:
+      return 'observed';
   }
-  return action === 'allow' ? 'allowed' : 'observed';
 }

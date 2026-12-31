@@ -1,17 +1,12 @@
 [Unit]
-Description=Axion DPI and traffic monitoring engine
+Description=Axion detection-only DPI engine
 Documentation=https://github.com/braydos-h/Axion
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-# Managed by Axion install.sh. Capabilities: CAP_NET_RAW only (passive monitor).
-# Blocking is off: this unit does not install firewall rules or drop packets.
-# For inline enforcement, install NFQUEUE rules explicitly and let install.sh
-# regenerate this unit with the additional capability needed by mode=enforce
-# or WireGuard. Do not add a mode override here: Axion reads general.mode from
-# /etc/axion/axion.toml so a restart preserves the configured mode.
+# Passive capture only. No firewall/NFQUEUE integration and no CAP_NET_ADMIN.
 ExecStart=/usr/local/bin/axion --config /etc/axion/axion.toml start
 Restart=on-failure
 RestartSec=2s
@@ -23,23 +18,13 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-# WireGuard NAT (when configured) toggles net.ipv4.ip_forward at runtime;
-# install.sh sets this to false only for configurations with WireGuard enabled.
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_PACKET AF_NETLINK AF_UNIX
 LimitNOFILE=65535
-# Persistent state (audit log, policy backups, alert inbox and PCAP jobs) lives
-# in an owner-only directory created and owned by systemd.
 StateDirectory=axion
 StateDirectoryMode=0700
 Environment=AXION_STATE_DIR=/var/lib/axion
-# Optional Pi-hole integration credential override. Prefer an EnvironmentFile=
-# with mode 0600 for secrets rather than putting a password on the command line:
-# Environment=AXION_PIHOLE_PASSWORD=use-an-application-password
-# Console policy/config editing and first-boot setup write /etc/axion. Remove
-# this line for read-only deployments where configuration is managed by your
-# config-management tooling (the browser setup wizard then cannot save).
 ReadWritePaths=/etc/axion
 
 [Install]

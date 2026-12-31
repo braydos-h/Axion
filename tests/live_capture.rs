@@ -1,4 +1,4 @@
-//! Privileged capture/enforcement smoke tests.
+//! Privileged passive capture smoke tests.
 //!
 //! Run explicitly: `sudo -E cargo test --test live_capture -- --ignored --nocapture`.
 //! Tests skip cleanly when the kernel or capabilities are unavailable, unless
@@ -125,36 +125,4 @@ fn libpcap_loopback_captures_udp() {
     }
     sender.join().unwrap();
     assert!(captured > 0, "libpcap captured no loopback frames");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-#[ignore = "requires CAP_NET_ADMIN/root and nfnetlink_queue"]
-fn nfqueue_bind_unbind_roundtrip() {
-    use axion::firewall::nfqueue::NfQueue;
-
-    match NfQueue::open(65_000, 64, 65_535, true) {
-        Ok(mut queue) => {
-            assert!(queue.fail_open());
-            queue.unbind();
-            eprintln!("NFQUEUE bind/unbind succeeded");
-        }
-        Err(err)
-            if matches!(
-                err.kind(),
-                std::io::ErrorKind::PermissionDenied
-                    | std::io::ErrorKind::NotFound
-                    | std::io::ErrorKind::Unsupported
-            ) || matches!(
-                err.raw_os_error(),
-                Some(libc::ENOENT)
-                    | Some(libc::ENOPROTOOPT)
-                    | Some(libc::EOPNOTSUPP)
-                    | Some(libc::ENODEV)
-            ) =>
-        {
-            skip_or_fail!("NFQUEUE unavailable: {err}");
-        }
-        Err(err) => panic!("NFQUEUE bind failed: {err}"),
-    }
 }

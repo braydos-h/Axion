@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Static and bundle checks for the embedded Axion console. Dependency-free. */
+/* Static and bundle checks for the embedded Axion detection-only console. Dependency-free. */
 const fs = require("fs");
 const path = require("path");
 
@@ -18,11 +18,7 @@ function walk(dir, out = []) {
   return out;
 }
 
-for (const required of [
-  "index.html",
-  "favicon.svg",
-  "assets",
-]) {
+for (const required of ["index.html", "favicon.svg", "assets"]) {
   if (!fs.existsSync(path.join(dist, required))) errors.push(`built console missing ${required}`);
 }
 if (!fs.existsSync(path.join(web, "package-lock.json"))) {
@@ -31,6 +27,18 @@ if (!fs.existsSync(path.join(web, "package-lock.json"))) {
 for (const old of ["dashboard.html", "dashboard.js", "dashboard.css"]) {
   if (fs.existsSync(path.join(root, "src/api", old))) {
     errors.push(`legacy dashboard asset still exists: src/api/${old}`);
+  }
+}
+for (const removedRoute of [
+  "DemoLab.svelte",
+  "WireGuard.svelte",
+  "Integrations.svelte",
+  "Alerts.svelte",
+  "History.svelte",
+  "Updates.svelte",
+]) {
+  if (fs.existsSync(path.join(web, "src/routes", removedRoute))) {
+    errors.push(`removed console page still exists: web/src/routes/${removedRoute}`);
   }
 }
 
@@ -57,7 +65,6 @@ if (fs.existsSync(indexPath)) {
 }
 for (const file of jsFiles) bundle += fs.readFileSync(path.join(dist, "assets", file), "utf8");
 for (const file of cssFiles) css += fs.readFileSync(path.join(dist, "assets", file), "utf8");
-if (bundle && !bundle.includes("DEMO DATA")) errors.push("bundle is missing the DEMO DATA marker");
 if (css && !css.includes("--accent")) errors.push("bundled CSS is missing design tokens");
 
 const sourceFiles = fs.existsSync(path.join(web, "src"))
@@ -66,9 +73,6 @@ const sourceFiles = fs.existsSync(path.join(web, "src"))
 let source = "";
 for (const file of sourceFiles) source += `\n${fs.readFileSync(file, "utf8")}`;
 for (const marker of [
-  "DEMO DATA",
-  "Demo Lab",
-  "What this does not prove",
   "X-Axion-CSRF",
   "/api/v1/session",
   "/api/v1/overview",
@@ -77,48 +81,16 @@ for (const marker of [
   "/api/v1/capture/configure",
   "/api/v1/pcap/jobs",
   "/api/v1/system/doctor",
-  "/api/v1/integrations",
-  "/api/v1/integrations/pihole/health",
-  "/api/v1/integrations/pihole/stats",
-  "/api/v1/integrations/pihole/queries",
-  "/api/v1/integrations/pihole/correlations",
-  "/api/demo/scenarios",
-  "integrations",
-  "Confirmed observation",
-  "Inferred association",
-  "DEMO DATA · SIMULATED",
-  "Pi-hole connection status",
-  "Connection configuration",
-  "DNS-to-flow correlation",
-  "Simulated Pi-hole DNS integration",
-  "DNS correlation evidence",
-  "simulated",
-  "/api/v1/wireguard",
-  "/api/v1/wireguard/config",
-  "/api/v1/wireguard/start",
-  "/api/v1/wireguard/stop",
-  "/api/v1/wireguard/restart",
-  "/api/v1/wireguard/peers",
-  "WireGuard ingress",
-  "Add WireGuard peer",
-  "WireGuard client config",
-  "Download .conf",
-  "/api/v1/setup",
   "/api/v1/setup/apply",
-  "First boot setup",
-  "Apply and start",
-  "Protect the console with a management token",
-  "WireGuard ingress",
-  "Pi-hole DNS visibility",
-  "/api/v1/history",
-  "/api/v1/history/stats",
-  "/api/v1/history/retention",
-  "Traffic History",
+  "PCAP Lab",
+  "Detection Accuracy",
+  "Policies",
+  "Visibility",
 ]) {
   if (!source.includes(marker)) errors.push(`console source is missing expected marker: ${marker}`);
 }
 
-// Routes live in api submodules; verify the source tree as a whole.
+// Routes live in API submodules; verify the source tree as a whole.
 const apiDir = path.join(root, "src/api");
 let apiSource = "";
 for (const file of walk(apiDir).filter((name) => name.endsWith(".rs"))) {
@@ -137,54 +109,60 @@ for (const route of [
   '"/api/v1/rules"',
   '"/api/v1/rules/simulate"',
   '"/api/v1/pcap/jobs"',
-  '"/api/v1/alerts"',
   '"/api/v1/capture/configure"',
-  '"/api/v1/enforcement/mode"',
   '"/api/v1/system/doctor"',
-  '"/api/v1/integrations"',
-  '"/api/v1/integrations/pihole/health"',
-  '"/api/v1/integrations/pihole/stats"',
-  '"/api/v1/integrations/pihole/queries"',
-  '"/api/v1/integrations/pihole/top"',
-  '"/api/v1/integrations/pihole/correlations"',
-  '"/api/v1/integrations/pihole/test"',
-  '"/api/v1/integrations/pihole/config"',
-  '"/api/v1/integrations/pihole/refresh"',
-  '"/api/v1/wireguard"',
-  '"/api/v1/wireguard/config"',
-  '"/api/v1/wireguard/start"',
-  '"/api/v1/wireguard/stop"',
-  '"/api/v1/wireguard/restart"',
-  '"/api/v1/wireguard/peers"',
-  '"/api/v1/wireguard/peers/{id}"',
-  '"/api/v1/wireguard/peers/{id}/config"',
   '"/api/v1/setup"',
   '"/api/v1/setup/apply"',
-  '"/api/v1/history"',
-  '"/api/v1/history/stats"',
-  '"/api/v1/history/daily"',
-  '"/api/v1/history/purge"',
-  '"/api/v1/history/retention"',
 ]) {
   if (!apiSource.includes(route)) errors.push(`API route missing ${route}`);
 }
 for (const removed of [
+  "Demo Lab",
+  "WireGuard ingress",
+  "Pi-hole",
+  "Traffic History",
+  "Configured WireGuard",
+  "/api/v1/enforcement",
+  "/api/v1/integrations",
+  "/api/v1/wireguard",
+  "/api/v1/history",
+  "/api/v1/alerts",
+  "/api/v1/updates",
+  "/api/demo/",
+  "/api/v1/endpoint-policies",
   "/api/v1/devices",
-  "Device collection is disabled",
-  "Passive device inventory",
   "/api/v1/gateway",
-  "gateway-helper",
-  "Opt-in stateful firewall",
-  "Gateway",
 ]) {
   if (source.includes(removed)) errors.push(`console source still contains removed feature: ${removed}`);
   if (bundle.includes(removed)) errors.push(`console bundle still contains removed feature: ${removed}`);
 }
-if (apiSource.includes("/api/v1/devices")) errors.push("removed devices API route is still present");
-if (apiSource.includes("/api/v1/gateway")) errors.push("removed gateway API route is still present");
-if (!apiSource.includes("demo_only_mutation")) errors.push("API is missing the demo-only management guard");
-if (!apiSource.includes("production management operations are disabled")) {
-  errors.push("API does not expose a demo-only safety message");
+for (const removedRoute of [
+  '"/api/v1/enforcement',
+  '"/api/v1/integrations',
+  '"/api/v1/wireguard',
+  '"/api/v1/history',
+  '"/api/v1/alerts',
+  '"/api/v1/updates',
+  '"/api/v1/endpoint-policies',
+  '"/api/demo/',
+  '"/api/mode"',
+  '"/api/dry-run"',
+]) {
+  if (apiSource.includes(removedRoute)) errors.push(`removed API route still present: ${removedRoute}`);
+}
+for (const removedModule of [
+  "crate::firewall",
+  "crate::wireguard",
+  "crate::integrations",
+  "crate::alerts",
+  "crate::history",
+  "crate::updates",
+  "crate::demo",
+]) {
+  if (rustSource.includes(removedModule)) errors.push(`removed module still referenced: ${removedModule}`);
+}
+for (const removed of ["AXION_PIHOLE_PASSWORD", "wireguard.json", "integrations.pihole", "config.wireguard"]) {
+  if (rustSource.includes(removed)) errors.push(`removed feature string still present in Rust source: ${removed}`);
 }
 if (!apiSource.includes("X-Axion-CSRF") && !apiSource.includes("x-axion-csrf")) {
   errors.push("API is missing CSRF enforcement");
@@ -194,26 +172,9 @@ if (!apiSource.includes("X_FRAME_OPTIONS")) errors.push("API is missing X-Frame-
 if (!apiSource.includes("DefaultBodyLimit")) errors.push("API is missing request body limits");
 if (/script-src[^;]*unsafe-eval/.test(apiSource)) errors.push("CSP must not allow unsafe-eval");
 if (!apiSource.includes("WebAssets")) errors.push("API does not embed the built console");
-if (!rustSource.includes("X-FTL-SID")) errors.push("Pi-hole connector is missing session header handling");
-if (!rustSource.includes("redirects(0)")) errors.push("Pi-hole connector must reject redirects");
-if (!rustSource.includes("AXION_PIHOLE_PASSWORD")) errors.push("Pi-hole env credential override is missing");
-if (!rustSource.includes("integrations.pihole")) errors.push("Pi-hole configuration redaction/validation missing");
-if (!rustSource.includes("wireguard.json")) errors.push("WireGuard state file name is missing");
-if (!rustSource.includes("client WireGuard configs contain private keys")) {
-  errors.push("WireGuard client config auth guard is missing");
-}
-if (!rustSource.includes("config.wireguard.enabled = false")) {
-  errors.push("demo/inspect modes must force WireGuard disabled");
-}
-if (!apiSource.includes("setup_apply_allowed")) {
-  errors.push("API is missing the first-boot setup guard");
-}
-if (!apiSource.includes("setup_required(state)")) {
-  errors.push("first-boot setup must be gated on setup_required");
-}
-if (!rustSource.includes("setup_wizard")) {
-  errors.push("first-boot setup state flag is missing");
-}
+if (!apiSource.includes("setup_apply_allowed")) errors.push("API is missing the first-boot setup guard");
+if (!apiSource.includes("setup_required(state)")) errors.push("first-boot setup must be gated on setup_required");
+if (!rustSource.includes("setup_wizard")) errors.push("first-boot setup state flag is missing");
 
 if (errors.length) {
   console.error("console checks failed:");

@@ -37,7 +37,7 @@
   const fields = $derived<[string, string][]>([
     ['name', 'Unique rule name. Shown in events and Decision Trace.'],
     ['priority', 'Higher numbers evaluate first (after ALLOW rules when allow_overrides is on).'],
-    ['action', 'allow, drop, reject, log or monitor. reject is enforced as DROP by NFQUEUE.'],
+    ['action', 'allow, log or monitor. Labels are detection-only and never alter traffic.'],
     ['src_cidrs / dst_cidrs', 'CIDR lists matched against either endpoint (OR within the list).'],
     ['ports', 'Ports matched against either source or destination port.'],
     ['src_ports', 'Ports matched against the source port only.'],
@@ -67,7 +67,7 @@
   <Shield size={16} />
   <div>
     <strong>Observable evidence, not black-box threat scores.</strong>
-    Axion never decrypts TLS, QUIC application data, VMess or REALITY. Each finding carries its own protocol, handshake stage, evidence strength, confidence, reason codes and limitation; a confidence score is a ranking until calibrated and is not proof that a person or application is malicious. Only direct, deterministic proxy handshakes are eligible for built-in automatic action.
+    Axion never decrypts TLS, QUIC application data, VMess or REALITY. Each finding carries its own protocol, handshake stage, evidence strength, confidence, reason codes and limitation; a confidence score is a ranking until calibrated and is not proof that a person or application is malicious. Direct, deterministic proxy handshakes can trigger the built-in monitor label; capture is passive and detection-only.
   </div>
 </div>
 
@@ -91,7 +91,7 @@
     <div class="table-wrap">
       <table class="data">
         <thead>
-          <tr><th>Protocol ID</th><th>Family / layer</th><th>Evidence strength</th><th>Auto-action eligible</th><th>Limitation</th></tr>
+          <tr><th>Protocol ID</th><th>Family / layer</th><th>Evidence strength</th><th>Built-in monitor eligible</th><th>Limitation</th></tr>
         </thead>
         <tbody>
           {#each registry as entry (entry.id)}
@@ -122,8 +122,8 @@
   <div class="panel-body" style="border-top: 1px solid var(--line)">
     <p class="muted small">
       Confidence values are assigned per finding from the observed layer and evidence strength; they are not borrowed from unrelated findings on the same flow.
-      The default auto-block threshold applies only to proxy-category findings with direct deterministic evidence. TLS, QUIC, WebSocket/gRPC transports, endpoint policies and opaque-stream heuristics cannot auto-block on their own.
-      A known endpoint or operator endpoint policy never proves which encrypted protocol was inside a connection. Synthetic fixtures are regression guards, not evidence of Internet-wide accuracy.
+      When detection is enabled, proxy-category findings with direct deterministic evidence at or above the monitor threshold can receive the built-in monitor label. TLS, QUIC, WebSocket/gRPC transports and opaque-stream heuristics are observations and labels only; they never trigger built-in monitoring by themselves.
+      Rules assign allow, log or monitor labels and passive capture never alters traffic. Synthetic fixtures are regression guards, not evidence of Internet-wide accuracy.
     </p>
     {#if catalog?.finding_fields?.length}
       <p class="muted small mt-8">
@@ -143,11 +143,6 @@
           <dd class="small">{description}</dd>
         {/each}
       </dl>
-      {#if catalog?.match_semantics?.endpoint_policies}
-        <div class="notice info small mt-12">
-          <span><strong>Endpoint policies:</strong> {catalog.match_semantics.endpoint_policies}</span>
-        </div>
-      {/if}
     </div>
   </section>
 
@@ -166,10 +161,9 @@
     <section class="panel">
       <div class="panel-head"><h3>Inspect safely</h3><BookOpen size={15} class="muted" /></div>
       <div class="panel-body stack tight small">
-        <p><strong>Demo Lab</strong> replays embedded captures through a private monitor-only engine. It needs no root and has no capture or firewall access.</p>
-        <p><strong>PCAP Lab</strong> runs a supplied capture through an isolated monitor-only engine and keeps the upload in a private temporary directory until the job is deleted or expires.</p>
-        <p><strong>Capture &amp; Enforcement</strong> shows real preflight results but never edits your nftables rules. Inline verdicts are per packet; early packets or fragments may pass before classification.</p>
-        <p><strong>Encrypted traffic stays opaque</strong> unless a plaintext handshake or observable metadata identifies the protocol. The UI keeps that limitation visible instead of turning low-confidence heuristics into blocking verdicts.</p>
+        <p><strong>PCAP Lab</strong> runs a supplied capture through an isolated detection-only engine and keeps the upload in a private temporary directory until the job is deleted or expires.</p>
+        <p><strong>Capture</strong> shows real preflight results and controls passive capture; it never edits host firewall rules or alters traffic.</p>
+        <p><strong>Encrypted traffic stays opaque</strong> unless a plaintext handshake or observable metadata identifies the protocol. The UI keeps that limitation visible instead of turning low-confidence heuristics into definitive claims.</p>
       </div>
     </section>
   </div>

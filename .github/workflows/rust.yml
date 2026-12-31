@@ -54,11 +54,6 @@ jobs:
         run: cargo build --release --locked
       - name: Release binary smoke test
         run: bash scripts/smoke-test.sh target/release/axion
-      - name: Operational sampler tests and passive replay smoke
-        run: |
-          python3 -m unittest discover -s lab -p test_soak.py
-          python3 lab/soak.py replay --origin synthetic --duration 1 --interval 1 \
-            --pcap tests/fixtures/benign_tls_pair.pcap --output "$RUNNER_TEMP/axion-soak"
       - name: Shell script syntax and lint
         run: |
           bash -n install.sh
@@ -67,12 +62,8 @@ jobs:
             bash -n "$file"
             shellcheck "$file"
           done
-      - name: Install browser for console E2E
-        run: |
-          cd web
-          npx playwright install --with-deps chromium
-      - name: Embedded console browser E2E
-        run: bash scripts/console-e2e.sh target/release/axion
+      - name: Installer test suite
+        run: bash scripts/test-installer.sh target/release/axion
 
   privileged:
     runs-on: ubuntu-24.04
@@ -83,9 +74,9 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5 # v2.8.2
-      - name: Install nftables and libpcap runtime
-        run: sudo apt-get update && sudo apt-get install -y nftables libpcap-dev
-      - name: Privileged capture and enforcement integration tests
+      - name: Install libpcap runtime
+        run: sudo apt-get update && sudo apt-get install -y libpcap-dev
+      - name: Privileged passive capture integration tests
         env:
           # A skip here means the required kernel/capability path was not
           # exercised; fail the job instead of reporting a silent pass.
@@ -95,6 +86,3 @@ jobs:
           sudo -E env "PATH=$PATH" "CARGO_HOME=$HOME/.cargo" "RUSTUP_HOME=$HOME/.rustup" \
             "AXION_REQUIRE_PRIVILEGED_TESTS=1" \
             cargo test --test live_capture --locked -- --ignored --nocapture
-          sudo -E env "PATH=$PATH" "CARGO_HOME=$HOME/.cargo" "RUSTUP_HOME=$HOME/.rustup" \
-            "AXION_REQUIRE_PRIVILEGED_TESTS=1" \
-            cargo test --test enforcement --locked -- --ignored --nocapture

@@ -146,7 +146,7 @@
     <div class="form-grid">
       <div class="field">
         <label for="rule-name">Rule name</label>
-        <input id="rule-name" class="input" bind:value={name} placeholder="block-socks5" />
+        <input id="rule-name" class="input" bind:value={name} placeholder="monitor-socks5" />
       </div>
       <div class="field">
         <label for="rule-description">Description <span class="faint">(optional)</span></label>
@@ -155,11 +155,9 @@
       <div class="field">
         <label for="rule-action">Action</label>
         <select id="rule-action" class="select" bind:value={action}>
-          <option value="monitor">monitor — note the flow, do not block</option>
-          <option value="log">log — record an event</option>
-          <option value="allow">allow — explicit allow decision</option>
-          <option value="drop">drop — block when enforcement is active</option>
-          <option value="reject">reject — enforced as DROP by NFQUEUE</option>
+          <option value="monitor">monitor — surface the flow for monitoring</option>
+          <option value="log">log — record a detection event</option>
+          <option value="allow">allow — explicit allow label</option>
         </select>
       </div>
       <div class="field">
@@ -169,7 +167,7 @@
       <div class="field">
         <label for="rule-expires">Expires at <span class="faint">(optional, local time)</span></label>
         <input id="rule-expires" class="input" type="datetime-local" bind:value={expiresLocal} />
-        <span class="hint">Expired rules stop matching automatically — use for time-limited allow exceptions or temporary blocks.</span>
+        <span class="hint">Expired rules stop matching automatically — use for time-limited allow or monitor exceptions.</span>
       </div>
       <div class="field span-2">
         <div class="row wrap" style="gap: 18px">

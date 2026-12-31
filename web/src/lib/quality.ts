@@ -1,4 +1,4 @@
-export type QualitySourceKind = 'demo' | 'live' | 'synthetic' | 'lab' | 'unlabeled' | 'other';
+export type QualitySourceKind = 'live' | 'synthetic' | 'lab' | 'unlabeled' | 'other';
 
 export interface QualityCounts {
   tp: number | null;
@@ -38,7 +38,7 @@ export interface QualitySummary {
   source: QualitySourceKind;
   sourceRaw: string | null;
   sourceLabel: string;
-  sourceBadge: 'demo' | 'ok' | 'accent' | 'info' | 'warn' | 'danger';
+  sourceBadge: 'ok' | 'accent' | 'info' | 'warn' | 'danger';
   sourceRecognized: boolean;
   warnings: string[];
   baseline: QualityMetrics;
@@ -77,14 +77,11 @@ function normalizeSource(raw: string | null): {
       sourceLabel: 'Unlabeled data source',
       sourceBadge: 'danger',
       sourceRecognized: false,
-      warning: 'Data source is unlabeled. Label summaries as demo, live, synthetic or lab before drawing conclusions.',
+      warning: 'Data source is unlabeled. Label summaries as live, synthetic or lab before drawing conclusions.',
     };
   }
   const text = raw.trim();
   const lower = text.toLowerCase();
-  if (lower.includes('demo')) {
-    return { source: 'demo', sourceLabel: 'Demo data', sourceBadge: 'demo', sourceRecognized: true, warning: null };
-  }
   if (lower.includes('live') || lower.includes('production') || lower.includes('field')) {
     return { source: 'live', sourceLabel: 'Live data', sourceBadge: 'ok', sourceRecognized: true, warning: null };
   }
@@ -99,7 +96,7 @@ function normalizeSource(raw: string | null): {
     sourceLabel: `Other source: ${text}`,
     sourceBadge: 'warn',
     sourceRecognized: false,
-    warning: `Data source "${text}" is not one of the recognised labels (demo, live, synthetic, lab).`,
+    warning: `Data source "${text}" is not one of the recognised labels (live, synthetic, lab).`,
   };
 }
 
@@ -347,7 +344,6 @@ interface LabFamilyStats {
   expected_protocol_present: number;
   client_success: number;
   origin_success: number;
-  unintended_block: number;
 }
 
 function labHostEntries(root: JsonObject): [string, JsonObject][] {
@@ -363,7 +359,7 @@ function isLabSummary(root: JsonObject): boolean {
   if (hosts.length === 0) return false;
   return hosts.every(([, host]) => {
     const ev = host.evaluations as JsonObject;
-    return isObject(ev.binary_default_block) || isObject(ev.families);
+    return Object.values(ev).some((value) => isObject(value));
   });
 }
 
@@ -380,7 +376,6 @@ function sumLabFamilyStats(hosts: [string, JsonObject][]): Record<string, LabFam
         expected_protocol_present: 0,
         client_success: 0,
         origin_success: 0,
-        unintended_block: 0,
       };
       for (const key of Object.keys(row) as (keyof LabFamilyStats)[]) {
         row[key] += asNumber(raw[key]) ?? 0;
@@ -398,26 +393,8 @@ function labFamilyRow(family: string, stats: LabFamilyStats): QualityFamilyRow {
     precision: null,
     recall: null,
     f1: null,
-    note: `expected finding ${stats.expected_protocol_present}/${stats.total} · client ok ${stats.client_success} · origin ok ${stats.origin_success} · unintended blocks ${stats.unintended_block}`,
+    note: `expected finding ${stats.expected_protocol_present}/${stats.total} · client ok ${stats.client_success} · origin ok ${stats.origin_success}`,
   };
-}
-
-function sumLabHostMatrix(hosts: [string, JsonObject][]): QualityCounts {
-  const out = { tp: 0, fp: 0, tn: 0, fn: 0 };
-  for (const [, host] of hosts) {
-    const ev = host.evaluations as JsonObject;
-    const matrix = ev.binary_default_block;
-    if (!isObject(matrix)) continue;
-    out.tp += asNumber(matrix.tp) ?? 0;
-    out.fp += asNumber(matrix.fp) ?? 0;
-    out.tn += asNumber(matrix.tn) ?? 0;
-    out.fn += asNumber(matrix.fn) ?? 0;
-  }
-  return out;
-}
-
-function labMetricsFromCounts(counts: QualityCounts, flows: number | null): QualityMetrics {
-  return parseMetrics({ confusion_matrix: counts, flows });
 }
 
 export function formatQualityRatio(value: number | null | undefined): string {
@@ -473,7 +450,7 @@ export function parseQualitySummary(input: string | unknown): { summary: Quality
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([family, stats]) => labFamilyRow(family, stats));
 
-    let candidateCounts = sumLabHostMatrix(hosts);
+    let candidateCounts: QualityCounts = { tp: null, fp: null, tn: null, fn: null };
     let baselineCounts: QualityCounts | null = null;
     let baselineFamilyRows: QualityFamilyRow[] = [];
     const comparison = root.baseline_comparison;
@@ -498,7 +475,6 @@ export function parseQualitySummary(input: string | unknown): { summary: Quality
               expected_protocol_present: asNumber(base.expected_protocol_present) ?? 0,
               client_success: asNumber(base.client_success) ?? 0,
               origin_success: asNumber(base.origin_success) ?? 0,
-              unintended_block: asNumber(base.unintended_block) ?? 0,
             }),
           );
         }
@@ -507,7 +483,7 @@ export function parseQualitySummary(input: string | unknown): { summary: Quality
     }
     if (!baselineCounts) warnings.push('No baseline metrics were present in the summary.');
     const regressions = Array.isArray(root.regressions) ? root.regressions : [];
-    const falseAlarmKinds = new Set(['unintended_auto_block', 'false_positive', 'false_alarm']);
+    const falseAlarmKinds = new Set(['false_positive', 'false_alarm']);
     const regressionsAsItems = regressions.map((item) => {
       if (!isObject(item)) return item;
       return {
@@ -540,9 +516,12 @@ export function parseQualitySummary(input: string | unknown): { summary: Quality
         sourceRecognized: source.sourceRecognized,
         warnings,
         baseline: baselineCounts
-          ? labMetricsFromCounts(baselineCounts, null)
+          ? parseMetrics({ confusion_matrix: baselineCounts })
           : parseMetrics(undefined),
-        candidate: labMetricsFromCounts(candidateCounts, exactCases > 0 ? exactCases : null),
+        candidate: parseMetrics({
+          confusion_matrix: candidateCounts,
+          flows: exactCases > 0 ? exactCases : null,
+        }),
         baselineFamilies: baselineFamilyRows,
         candidateFamilies,
         misses,

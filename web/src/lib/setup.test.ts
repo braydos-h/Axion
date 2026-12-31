@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   backendLabel,
-  enforcementBlockedReason,
   generateManagementToken,
   initialBackend,
   interfaceLabel,
@@ -11,21 +10,7 @@ import {
   recommendInterface,
   sshForwardCommand,
 } from './setup';
-import type { HostCapabilities, InterfaceInfo } from './types';
-
-const caps = (overrides: Partial<HostCapabilities> = {}): HostCapabilities => ({
-  uid: 1000,
-  euid: 1000,
-  is_root: false,
-  cap_net_raw: true,
-  cap_net_admin: true,
-  libpcap_present: true,
-  nft_present: true,
-  ip_present: true,
-  wireguard_available: true,
-  nfqueue_proc_present: true,
-  ...overrides,
-});
+import type { InterfaceInfo } from './types';
 
 const iface = (overrides: Partial<InterfaceInfo>): InterfaceInfo => ({
   name: 'eth0',
@@ -45,12 +30,6 @@ describe('setup helpers', () => {
     expect(token).toMatch(/^[0-9a-f]{48}$/);
     expect(generateManagementToken(24)).not.toBe(token);
     expect(generateManagementToken(8)).toMatch(/^[0-9a-f]{16}$/);
-  });
-
-  it('explains why inline enforcement is unavailable', () => {
-    expect(enforcementBlockedReason(caps())).toBeNull();
-    expect(enforcementBlockedReason(caps({ cap_net_admin: false }))).toContain('CAP_NET_ADMIN');
-    expect(enforcementBlockedReason(caps({ nfqueue_proc_present: false }))).toContain('NFQUEUE');
   });
 
   it('labels backends and interfaces for the wizard', () => {
@@ -88,7 +67,7 @@ describe('setup helpers', () => {
     expect(reason).toContain('first non-loopback interface reporting up');
   });
 
-  it('builds the exact SSH forwarding command and keeps Quick Monitor private', () => {
+  it('builds the exact SSH forwarding command and keeps the default bind private', () => {
     expect(sshForwardCommand('127.0.0.1:8787')).toBe('ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 HOST');
     expect(sshForwardCommand('127.0.0.1:8787', 'vps')).toBe('ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 vps');
     expect(sshForwardCommand('0.0.0.0:8787', 'vps')).toBe('ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 vps');

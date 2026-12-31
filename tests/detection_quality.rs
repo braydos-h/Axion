@@ -13,8 +13,8 @@ fn fixture(name: &str) -> PathBuf {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Disposition {
-    MustAutoBlock,
-    MustNotBlock,
+    MustMonitor,
+    MustNotMonitor,
 }
 
 struct Case {
@@ -105,7 +105,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "tls",
             protocol: "tls",
             stage: Some("client_hello"),
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -113,7 +113,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "http",
             protocol: "http1",
             stage: Some("request"),
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -121,7 +121,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "dns",
             protocol: "dns",
             stage: Some("query"),
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -129,7 +129,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "dns",
             protocol: "dns",
             stage: None,
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -137,7 +137,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "http_proxy_control",
             protocol: "http-forward",
             stage: Some("absolute_form_request"),
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -145,7 +145,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "http_incomplete",
             protocol: "http1",
             stage: Some("request"),
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -153,7 +153,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "tls",
             protocol: "tls",
             stage: None,
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::TlsPair,
         },
         Case {
@@ -161,7 +161,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "ssh",
             protocol: "ssh",
             stage: Some("identification"),
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -169,7 +169,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "wireguard",
             protocol: "wireguard",
             stage: Some("handshake_initiation"),
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -177,7 +177,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "ipsec",
             protocol: "ikev2",
             stage: Some("ike_sa_init"),
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -185,7 +185,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "socks",
             protocol: "socks4",
             stage: Some("request"),
-            disposition: Disposition::MustAutoBlock,
+            disposition: Disposition::MustMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -193,7 +193,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "socks",
             protocol: "socks4",
             stage: Some("request"),
-            disposition: Disposition::MustAutoBlock,
+            disposition: Disposition::MustMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -201,7 +201,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "socks_control",
             protocol: "socks4",
             stage: Some("userid_incomplete"),
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -209,7 +209,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "socks",
             protocol: "socks5",
             stage: Some("request"),
-            disposition: Disposition::MustAutoBlock,
+            disposition: Disposition::MustMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -217,7 +217,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "socks",
             protocol: "socks5",
             stage: Some("connect_established"),
-            disposition: Disposition::MustAutoBlock,
+            disposition: Disposition::MustMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -225,7 +225,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "socks",
             protocol: "socks5",
             stage: Some("connect_established"),
-            disposition: Disposition::MustAutoBlock,
+            disposition: Disposition::MustMonitor,
             extra: ExtraCheck::NoSecrets,
         },
         Case {
@@ -233,7 +233,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "socks_udp_control",
             protocol: "socks5-udp",
             stage: Some("udp_datagram"),
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -241,7 +241,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "http_proxy",
             protocol: "http-connect",
             stage: Some("connect_request"),
-            disposition: Disposition::MustAutoBlock,
+            disposition: Disposition::MustMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -249,7 +249,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "http_proxy",
             protocol: "http-connect",
             stage: Some("connect_established"),
-            disposition: Disposition::MustAutoBlock,
+            disposition: Disposition::MustMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -257,7 +257,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "http_proxy",
             protocol: "http-connect",
             stage: Some("connect_auth_required"),
-            disposition: Disposition::MustAutoBlock,
+            disposition: Disposition::MustMonitor,
             extra: ExtraCheck::ConnectAuthRequired,
         },
         Case {
@@ -265,7 +265,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "http_proxy",
             protocol: "http-forward",
             stage: Some("absolute_form_request"),
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::QueryStripped,
         },
         Case {
@@ -273,7 +273,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "vless",
             protocol: "xray-vless",
             stage: Some("request"),
-            disposition: Disposition::MustAutoBlock,
+            disposition: Disposition::MustMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -281,7 +281,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "trojan",
             protocol: "trojan-plaintext",
             stage: Some("request"),
-            disposition: Disposition::MustAutoBlock,
+            disposition: Disposition::MustMonitor,
             extra: ExtraCheck::None,
         },
         Case {
@@ -289,7 +289,7 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "dns",
             protocol: "dns",
             stage: None,
-            disposition: Disposition::MustNotBlock,
+            disposition: Disposition::MustNotMonitor,
             extra: ExtraCheck::MultiDatagram,
         },
         Case {
@@ -297,24 +297,24 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             family: "flow_lifecycle",
             protocol: "http-connect",
             stage: None,
-            disposition: Disposition::MustAutoBlock,
+            disposition: Disposition::MustMonitor,
             extra: ExtraCheck::TupleReuse,
         },
     ];
 
     let mut failures = Vec::new();
     let mut families = std::collections::BTreeSet::new();
-    let mut must_block_total = 0u32;
-    let mut must_block_pass = 0u32;
-    let mut must_not_block_total = 0u32;
-    let mut must_not_block_pass = 0u32;
+    let mut must_monitor_total = 0u32;
+    let mut must_monitor_pass = 0u32;
+    let mut must_not_monitor_total = 0u32;
+    let mut must_not_monitor_pass = 0u32;
 
     for case in &cases {
         families.insert(case.family);
-        if case.disposition == Disposition::MustAutoBlock {
-            must_block_total += 1;
+        if case.disposition == Disposition::MustMonitor {
+            must_monitor_total += 1;
         } else {
-            must_not_block_total += 1;
+            must_not_monitor_total += 1;
         }
         let (report, text) = run_inspect(case.file);
         let findings = snapshot_findings(&report);
@@ -341,38 +341,43 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
                 ));
             }
         }
-        let blocked_flow = snapshots
+        let monitored = snapshots.iter().any(|s| {
+            s["action"] == "monitor"
+                && s["matched_rule"] == "builtin:monitor-suspicion"
+                && s["matched_protocol"] == case.protocol
+        });
+        let has_blocking_label = snapshots
             .iter()
             .any(|s| matches!(s["action"].as_str().unwrap_or("allow"), "drop" | "reject"));
+        if has_blocking_label {
+            failures.push(format!(
+                "{}: detection-only inspect must never emit a blocking action; flows={}",
+                case.file,
+                serde_json::to_string(&snapshots).unwrap_or_default()
+            ));
+        }
         match case.disposition {
-            Disposition::MustAutoBlock => {
-                let ok = blocked_flow
-                    && snapshots.iter().any(|s| {
-                        s["action"] == "drop"
-                            && s["matched_rule"] == "builtin:auto-block-proxy"
-                            && s["matched_protocol"] == case.protocol
-                            && s["blocked"] == false
-                    });
-                if ok {
-                    must_block_pass += 1;
+            Disposition::MustMonitor => {
+                if monitored {
+                    must_monitor_pass += 1;
                 } else {
                     failures.push(format!(
-                        "{}: expected builtin auto-block on {} (inspect must report would-block, never enforce); flows={}",
+                        "{}: expected builtin monitor on {}; flows={}",
                         case.file,
                         case.protocol,
                         serde_json::to_string(&snapshots).unwrap_or_default()
                     ));
                 }
             }
-            Disposition::MustNotBlock => {
-                if blocked_flow {
+            Disposition::MustNotMonitor => {
+                if has_blocking_label {
                     failures.push(format!(
-                        "{}: control traffic must not be auto-blocked; flows={}",
+                        "{}: control traffic must never carry a blocking verdict; flows={}",
                         case.file,
                         serde_json::to_string(&snapshots).unwrap_or_default()
                     ));
                 } else {
-                    must_not_block_pass += 1;
+                    must_not_monitor_pass += 1;
                 }
             }
         }
@@ -460,23 +465,23 @@ fn labelled_fixture_exact_protocol_stage_and_disposition() {
             }
         }
     }
-    let precision = must_block_pass as f64 / must_block_total.max(1) as f64;
-    let negative_accuracy = must_not_block_pass as f64 / must_not_block_total.max(1) as f64;
+    let precision = must_monitor_pass as f64 / must_monitor_total.max(1) as f64;
+    let negative_accuracy = must_not_monitor_pass as f64 / must_not_monitor_total.max(1) as f64;
     eprintln!(
-        "synthetic exact fixture suite: cases={} families={} auto-block={}/{} control-no-drop={}/{} precision={:.3} control_accuracy={:.3}",
-        cases.len(), families.len(), must_block_pass, must_block_total, must_not_block_pass, must_not_block_total, precision, negative_accuracy
+        "synthetic exact fixture suite: cases={} families={} builtin-monitor={}/{} control-clean={}/{} precision={:.3} control_accuracy={:.3}",
+        cases.len(), families.len(), must_monitor_pass, must_monitor_total, must_not_monitor_pass, must_not_monitor_total, precision, negative_accuracy
     );
     assert!(
         failures.is_empty(),
         "detection quality failures:\n  - {}",
         failures.join("\n  - ")
     );
-    assert_eq!(must_block_pass, must_block_total);
-    assert_eq!(must_not_block_pass, must_not_block_total);
+    assert_eq!(must_monitor_pass, must_monitor_total);
+    assert_eq!(must_not_monitor_pass, must_not_monitor_total);
 }
 
 #[test]
-fn opaque_encrypted_streams_are_neutral_port_independent_and_not_auto_blocked() {
+fn opaque_encrypted_streams_are_neutral_port_independent_and_not_monitored() {
     for file in [
         "opaque_tcp_nonstandard.pcap",
         "opaque_tcp_segmented.pcap",
@@ -517,10 +522,11 @@ fn opaque_encrypted_streams_are_neutral_port_independent_and_not_auto_blocked() 
         );
         let snapshots = flow_snapshots(&report);
         assert!(
-            snapshots
-                .iter()
-                .all(|s| !matches!(s["action"].as_str().unwrap_or("allow"), "drop" | "reject")),
-            "{file}: opaque suspicion must never auto-block"
+            snapshots.iter().all(|s| !matches!(
+                s["action"].as_str().unwrap_or("allow"),
+                "drop" | "reject" | "monitor"
+            )),
+            "{file}: weak opaque suspicion must not trigger the builtin monitor"
         );
         if file == "opaque_tcp_segmented.pcap" {
             assert!(text.contains("opaque_tcp_reassembled_prefix"));

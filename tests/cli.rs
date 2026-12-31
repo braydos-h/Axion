@@ -34,7 +34,6 @@ fn inspect_benign_tls_extracts_sni() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["records"], 1);
     assert_eq!(json["flows"][0]["sni"], "www.example.com");
-    assert_eq!(json["flows"][0]["blocked"], false);
 }
 
 #[test]
@@ -73,7 +72,6 @@ fn inspect_tls_fingerprints_match_reference_in_each_output_format() {
     });
     assert_eq!(json["flows"][0]["tls_grease"], grease);
     assert_eq!(jsonl["snapshot"]["tls_grease"], grease);
-    assert_eq!(json["flows"][0]["blocked"], false);
 }
 
 #[test]
@@ -93,11 +91,7 @@ fn inspect_socks5_reports_detection_without_enforcing() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let event = &json["events"][0];
     assert_eq!(event["protocols"][0], "socks5");
-    assert_eq!(event["action"], "drop");
-    assert_eq!(
-        event["blocked"], false,
-        "offline inspection must never enforce"
-    );
+    assert_eq!(event["action"], "monitor");
     assert!(event["confidence"].as_f64().unwrap() > 0.9);
 }
 
@@ -243,17 +237,8 @@ fn start_api_dashboard_rules_reload_and_status_cli() {
     let (status, body) = http_request(port, "GET", "/api/status", Some("secret-token-123"), None);
     assert_eq!(status, 200);
     let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(json["mode"], "monitor");
-    assert_eq!(json["can_enforce"], false);
-
-    let (status, _) = http_request(
-        port,
-        "POST",
-        "/api/mode",
-        Some("secret-token-123"),
-        Some(r#"{"mode":"enforce"}"#),
-    );
-    assert_eq!(status, 409, "passive backend must reject enforce mode");
+    assert_eq!(json["backend"], "none");
+    assert!(json.get("enforcement_active").is_none());
 
     // CLI status and rules list talk to the live API using the config token.
     let status_output = Command::new(bin())
@@ -267,7 +252,7 @@ fn start_api_dashboard_rules_reload_and_status_cli() {
         "stderr: {}",
         String::from_utf8_lossy(&status_output.stderr)
     );
-    assert!(String::from_utf8_lossy(&status_output.stdout).contains("mode=monitor"));
+    assert!(String::from_utf8_lossy(&status_output.stdout).contains("mode=detect"));
 
     let rules_output = Command::new(bin())
         .arg("--config")
@@ -316,7 +301,7 @@ fn start_api_dashboard_rules_reload_and_status_cli() {
 [[rules]]
 name = "invalid"
 priority = 1
-action = "drop"
+action = "monitor"
 [rules.match]
 src_cidrs = ["not-a-cidr"]
 "#,
@@ -355,155 +340,6 @@ src_cidrs = ["not-a-cidr"]
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn demo_example_config_is_valid() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("config")
-        .join("axion.demo.example.toml");
-    let output = run(&["--config", path.to_str().unwrap(), "config", "check"]);
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[test]
-fn demo_command_serves_isolated_playback_without_privileges() {
-    let port = free_port();
-    let demo_config = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("config")
-        .join("axion.demo.example.toml");
-    let mut child = ChildGuard(
-        Command::new(bin())
-            .arg("--config")
-            .arg(&demo_config)
-            .arg("demo")
-            .arg("--bind")
-            .arg(format!("127.0.0.1:{port}"))
-            .arg("--max-sessions")
-            .arg("2")
-            .env_remove("AXION_API_TOKEN")
-            .env_remove("AXION_DEMO_TOKEN")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn axion demo"),
-    );
-
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut ready = false;
-    while Instant::now() < deadline {
-        if let Some(status) = child.0.try_wait().unwrap() {
-            panic!("axion demo exited early with {status}");
-        }
-        if let Ok((status, _)) = try_http_request(port, "GET", "/api/health", None, None) {
-            if status == 200 {
-                ready = true;
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert!(ready, "demo API did not become ready");
-
-    let (status, dashboard) = http_request(port, "GET", "/", None, None);
-    assert_eq!(status, 200);
-    assert!(dashboard.contains("Axion Console"));
-    assert!(dashboard.contains("./assets/"));
-    let bundle_path = dashboard
-        .split("src=\"./")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .expect("embedded console script path");
-    let (status, bundle) = http_request(port, "GET", &format!("/{bundle_path}"), None, None);
-    assert_eq!(status, 200);
-    assert!(bundle.contains("DEMO DATA"));
-    assert!(bundle.contains("Demo Lab"));
-
-    let (status, body) = http_request(port, "GET", "/api/demo/scenarios", None, None);
-    assert_eq!(status, 200);
-    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(json["scenarios"].as_array().unwrap().len(), 8);
-    assert_eq!(json["isolation"]["real_capture"], false);
-
-    let (status, body) = http_request(
-        port,
-        "POST",
-        "/api/demo/sessions",
-        None,
-        Some(r#"{"scenario_id":"socks5-proxy","speed":2.0}"#),
-    );
-    assert_eq!(status, 201);
-    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let id = json["id"].as_str().unwrap().to_string();
-
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut completed = false;
-    while Instant::now() < deadline {
-        let (status, body) = http_request(
-            port,
-            "GET",
-            &format!("/api/demo/sessions/{id}/status"),
-            None,
-            None,
-        );
-        assert_eq!(status, 200);
-        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-        if json["state"] == "completed" {
-            assert_eq!(json["flows"][0]["detected_protocols"][0], "socks5");
-            assert_eq!(json["flows"][0]["action"], "drop");
-            assert_eq!(json["flows"][0]["blocked"], false);
-            assert_eq!(
-                json["events"][0]["matched_rule"],
-                "builtin:auto-block-proxy"
-            );
-            assert_eq!(json["enforcement"]["can_enforce"], false);
-            completed = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert!(completed, "demo playback did not complete");
-
-    let (status, body) = http_request(
-        port,
-        "GET",
-        "/api/v1/integrations/pihole/health",
-        None,
-        None,
-    );
-    assert_eq!(status, 200);
-    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(json["health"]["state"], "simulated");
-    assert_eq!(json["health"]["simulated"], true);
-
-    let (status, body) = http_request(port, "GET", "/api/v1/integrations/pihole/stats", None, None);
-    assert_eq!(status, 200);
-    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(json["simulated"], true);
-    assert_eq!(json["source"], "demo_simulated");
-
-    let (status, _) = http_request(
-        port,
-        "POST",
-        "/api/mode",
-        None,
-        Some(r#"{"mode":"enforce"}"#),
-    );
-    assert_eq!(
-        status, 403,
-        "demo-only mode must disable production controls"
-    );
-
-    let (status, body) = http_request(port, "GET", "/api/status", None, None);
-    assert_eq!(status, 200);
-    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(json["demo_only"], true);
-    assert_eq!(json["enforcement_active"], false);
-    assert_eq!(json["capture_source"], "demo:no-capture");
 }
 
 #[test]
@@ -558,26 +394,18 @@ fn inspect_serve_is_a_read_only_loopback_workbench() {
     assert_eq!(session["authenticated"], false);
     assert_eq!(session["read_only"], true);
     assert_eq!(session["auth_required"], false);
-    assert_eq!(session["demo_enabled"], false);
 
     let (status, body) = http_request(port, "GET", "/api/v1/overview", None, None);
     assert_eq!(status, 200);
     let overview: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(overview["mode"], "monitor");
-    assert_eq!(overview["can_enforce"], false);
+    assert_eq!(overview["mode"], "detect");
     assert_eq!(
         overview["recent_flows"][0]["detected_protocols"][0],
         "socks5"
     );
-    assert_eq!(overview["recent_events"][0]["blocked"], false);
+    assert_eq!(overview["recent_events"][0]["action"], "monitor");
 
-    let (status, body) = http_request(
-        port,
-        "POST",
-        "/api/v1/enforcement/mode",
-        None,
-        Some(r#"{"mode":"enforce"}"#),
-    );
+    let (status, body) = http_request(port, "POST", "/api/v1/rules/reload", None, Some("{}"));
     assert_eq!(status, 403, "workbench must reject mutations: {body}");
     let error: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(error["code"], "read_only");
@@ -628,7 +456,6 @@ fn base_api_config(port: u16) -> String {
     format!(
         r#"
 [general]
-mode = "monitor"
 worker_threads = 1
 max_flows = 1000
 flow_idle_timeout_seconds = 30
@@ -646,10 +473,6 @@ token = "secret-token-123"
 [telemetry]
 sample_interval_ms = 200
 history_seconds = 10
-
-[firewall]
-bypass_cidrs = ["127.0.0.0/8", "::1/128"]
-bypass_tcp_ports = []
 "#
     )
 }

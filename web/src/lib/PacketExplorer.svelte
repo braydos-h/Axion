@@ -35,8 +35,8 @@
     const prior = history.at(-1);
     const signature = (p: PacketObservation) => p.findings.map(f => `${f.protocol}:${f.evidence_strength}:${f.confidence}:${f.handshake_stage}:${f.reason_codes.join(',')}`).join('|');
     const evidence = packet.findings.length && !history.some(p => p.findings.length) ? 'first finding observed' : prior && signature(prior) !== signature(packet) ? 'evidence changed' : '';
-    const policy = prior && (prior.decision !== packet.decision || prior.matched_rule !== packet.matched_rule) ? 'policy changed' : !prior ? 'initial policy evaluated' : '';
-    return [handshake, segment, evidence, policy, `policy ${packet.decision} (simulated)`].filter(Boolean).join(' · ');
+    const policy = prior && (prior.decision !== packet.decision || prior.matched_rule !== packet.matched_rule) ? 'label changed' : !prior ? 'initial label evaluated' : '';
+    return [handshake, segment, evidence, policy, `label ${packet.decision} (offline)`].filter(Boolean).join(' · ');
   }
   $effect(() => { const ordinal = current?.ordinal; if (ordinal !== undefined) { selectedField = null; selectedByte = null; jumpTo = ordinal; } });
 
@@ -84,7 +84,7 @@
 
 <section class:present={presentation} class="explorer mt-12" bind:this={container} aria-label="Offline Packet Explorer">
   <div class="row between wrap">
-    <div><h3>Packet Explorer</h3><p class="muted small">Capture-order state from Axion’s offline parser and engine. Policy decisions are simulated; no packet was enforced.</p></div>
+    <div><h3>Packet Explorer</h3><p class="muted small">Capture-order state from Axion’s offline parser and detection engine. Labels are offline and no packet was altered.</p></div>
     <div class="row wrap"><button class="btn small" onclick={() => presentation = !presentation} aria-pressed={presentation}>Presentation {presentation ? 'on' : 'off'}</button><button class="btn small" onclick={() => void fullscreen()}>Fullscreen</button></div>
   </div>
   {#if packets.length === 0}
@@ -98,7 +98,7 @@
       <button class="btn small" disabled={selected >= packets.length - 1} onclick={() => { selected += 1; }}>Next</button>
       <label>Speed <select class="input" bind:value={speed} aria-label="Playback speed"><option value={0.25}>0.25×</option><option value={0.5}>0.5×</option><option value={1}>1×</option><option value={2}>2×</option><option value={5}>5×</option><option value={10}>10×</option></select></label>
       <button class="btn small" onclick={() => jump((p) => p.findings.length > 0)}>First finding</button>
-      <button class="btn small" onclick={() => jump((p) => !!p.matched_rule)}>First matched policy</button>
+      <button class="btn small" onclick={() => jump((p) => !!p.matched_rule)}>First matched rule</button>
       <label class="small">Jump to packet <input class="input" type="number" min="1" max={packets.length} bind:value={jumpTo} style="width: 6rem" /></label><button class="btn small" onclick={() => { if (Number.isInteger(jumpTo) && jumpTo >= 1 && jumpTo <= packets.length) { selected = jumpTo - 1; playing = false; } }}>Go</button>
     </div>
     {#if jumpStatus}<p role="status" class="small muted">{jumpStatus}</p>{/if}
@@ -119,12 +119,12 @@
       <div class="card" aria-live="polite">
         {#if current}
           <h3>Packet {current.ordinal}</h3>
-          <dl class="kv mt-8"><dt>Parser</dt><dd>{current.status} · {current.link_type}{current.truncated ? ' · truncated' : ''}</dd><dt>Flow</dt><dd>{current.flow_id ?? 'unavailable'}</dd><dt>Length</dt><dd>{current.captured_bytes} captured / {current.original_bytes} original bytes</dd><dt>TCP flags</dt><dd>{current.tcp_flags === null ? 'unavailable' : `0x${current.tcp_flags.toString(16).padStart(2, '0')}`}</dd><dt>Direction</dt><dd>{current.direction?.replaceAll('_', ' ') ?? 'unavailable'}</dd><dt>Classification</dt><dd>{current.protocols.join(', ') || 'insufficient evidence'}</dd><dt>Policy decision</dt><dd>{current.decision} · {current.matched_rule ?? 'default'} · simulated</dd></dl>
-          <h4 class="mt-12">Recorded policy explanation</h4>
+          <dl class="kv mt-8"><dt>Parser</dt><dd>{current.status} · {current.link_type}{current.truncated ? ' · truncated' : ''}</dd><dt>Flow</dt><dd>{current.flow_id ?? 'unavailable'}</dd><dt>Length</dt><dd>{current.captured_bytes} captured / {current.original_bytes} original bytes</dd><dt>TCP flags</dt><dd>{current.tcp_flags === null ? 'unavailable' : `0x${current.tcp_flags.toString(16).padStart(2, '0')}`}</dd><dt>Direction</dt><dd>{current.direction?.replaceAll('_', ' ') ?? 'unavailable'}</dd><dt>Classification</dt><dd>{current.protocols.join(', ') || 'insufficient evidence'}</dd><dt>Detection label</dt><dd>{current.decision} · {current.matched_rule ?? 'default'} · offline</dd></dl>
+          <h4 class="mt-12">Recorded decision explanation</h4>
           <p class="small">Reason codes: {current.decision_reason_codes?.join(', ') || 'unavailable'}.</p>
           <p class="small">Matched finding: {current.matched_protocol ?? 'none recorded'}{current.matched_confidence != null ? ` · score ${current.matched_confidence.toFixed(2)}` : ''}.</p>
           {#each current.findings as finding}
-            <details class="mt-8"><summary>{finding.protocol} · {finding.evidence_strength} · score {finding.confidence.toFixed(2)}</summary><p>Stage: {finding.handshake_stage}. Reasons: {finding.reason_codes.join(', ') || 'none recorded'}.</p><p>{finding.limitation}</p><p>Automatic action eligible: {finding.auto_action_eligible ? 'yes' : 'no'}.</p></details>
+            <details class="mt-8"><summary>{finding.protocol} · {finding.evidence_strength} · score {finding.confidence.toFixed(2)}</summary><p>Stage: {finding.handshake_stage}. Reasons: {finding.reason_codes.join(', ') || 'none recorded'}.</p><p>{finding.limitation}</p><p>Built-in monitor eligible: {finding.auto_action_eligible ? 'yes' : 'no'}.</p></details>
           {/each}
           {#if current.tcp_reassembly}
             <h4 class="mt-12">TCP stream reassembly at this packet</h4>

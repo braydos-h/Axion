@@ -1,7 +1,6 @@
-//! Axion's policy rule engine: compiled CIDR/port/protocol/SNI matching with
-//! priorities, allowlist overrides, and confidence-driven auto-blocking.
+//! Axion's detection rule engine: compiled CIDR/port/protocol/SNI matching with
+//! priorities, allowlist overrides and label-only allow/log/monitor decisions.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -12,7 +11,7 @@ use ipnet::IpNet;
 use parking_lot::Mutex;
 use serde::Serialize;
 
-use crate::config::{Action, Config, DirectionMatch, EndpointPolicyConfig, RuleConfig};
+use crate::config::{Action, Config, DirectionMatch, RuleConfig};
 use crate::dpi::{Finding, CAT_OBFUSCATION, CAT_PROXY, CAT_PROXY_TRANSPORT};
 use crate::flow::Direction;
 use crate::packet::IpProtocol;
@@ -107,39 +106,6 @@ pub struct RuleStatView {
     pub last_hit_ms: Option<u64>,
 }
 
-#[derive(Debug, Default)]
-struct EndpointPolicyStats {
-    /// Matched packets (evaluation hits).
-    hits: AtomicU64,
-    /// Flow instances whose decision transitioned to this endpoint policy.
-    matched_flows: AtomicU64,
-    /// Flow instances where a drop/reject verdict was actually enforced.
-    blocked_flows: AtomicU64,
-    /// Flow instances where policy evaluated drop/reject but enforcement was
-    /// inactive (monitor or dry-run): simulated/dry-run drops, never counted as
-    /// actual enforced drops.
-    would_block_flows: AtomicU64,
-    last_hit_ms: AtomicU64,
-}
-
-impl EndpointPolicyStats {
-    fn hit(&self) {
-        self.hits.fetch_add(1, Ordering::Relaxed);
-        self.last_hit_ms
-            .store(crate::flow::unix_ms(), Ordering::Relaxed);
-    }
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct EndpointPolicyStatView {
-    pub id: String,
-    pub hits: u64,
-    pub matched_flows: u64,
-    pub blocked_flows: u64,
-    pub would_block_flows: u64,
-    pub last_hit_ms: Option<u64>,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct RuleTraceStep {
     pub rule: String,
@@ -212,33 +178,11 @@ fn trace_step(
 }
 
 #[derive(Debug, Clone)]
-struct CompiledEndpointPolicy {
-    id: String,
-    action: Action,
-    dst_cidrs: Vec<IpNet>,
-    dst_ports: Vec<u16>,
-    src_cidrs: Vec<IpNet>,
-    /// Empty means any transport; otherwise normalized lowercase `tcp`/`udp`.
-    transports: Vec<String>,
-    source: String,
-    owner: String,
-    scope: String,
-    expires_ms: Option<u64>,
-    reason: String,
-    enabled: bool,
-    stats: Arc<EndpointPolicyStats>,
-}
-
-#[derive(Debug, Clone)]
 pub struct Rules {
     rules: Vec<CompiledRule>,
     views: Vec<RuleConfig>,
-    endpoint_policies: Vec<CompiledEndpointPolicy>,
     allow_rules_first: bool,
-    default_action: Action,
     allowlist: Vec<IpNet>,
-    blocklist: Vec<IpNet>,
-    auto_block_confidence: f32,
     monitor_confidence: f32,
     detection_enabled: bool,
 }
@@ -289,7 +233,6 @@ enum RuleMatch<'a> {
 impl Rules {
     pub fn from_config(config: &Config) -> Result<Self> {
         let allowlist = parse_nets(&config.policy.allowlist_cidrs, "policy.allowlist_cidrs")?;
-        let blocklist = parse_nets(&config.policy.blocklist_cidrs, "policy.blocklist_cidrs")?;
         let mut rules = Vec::with_capacity(config.rules.len());
         for rule in &config.rules {
             if !rule.enabled {
@@ -298,19 +241,11 @@ impl Rules {
             rules.push(compile_rule(rule)?);
         }
         rules.sort_by_key(|a| std::cmp::Reverse(a.priority));
-        let mut endpoint_policies = Vec::with_capacity(config.endpoint_policies.len());
-        for policy in &config.endpoint_policies {
-            endpoint_policies.push(compile_endpoint_policy(policy)?);
-        }
         Ok(Self {
             rules,
             views: config.rules.clone(),
-            endpoint_policies,
             allow_rules_first: config.policy.allow_overrides,
-            default_action: config.policy.default_action,
             allowlist,
-            blocklist,
-            auto_block_confidence: config.general.auto_block_confidence,
             monitor_confidence: config.general.monitor_confidence,
             detection_enabled: config.detection.enabled,
         })
@@ -322,7 +257,7 @@ impl Rules {
 
     /// Return the decision plus every rule/global/builtin step considered, in
     /// evaluation order. Pure: does not mutate per-rule hit counters. Used by
-    /// the console's Decision Trace, Policy Studio and simulator.
+    /// the console's Decision Trace and Policy Studio.
     pub fn evaluate_with_trace(&self, ctx: &RuleContext<'_>) -> DecisionTrace {
         let mut steps = Vec::new();
         let decision = self.evaluate_internal(ctx, Some(&mut steps), false);
@@ -356,27 +291,6 @@ impl Rules {
                 reason_codes: vec!["global_allowlist".to_string()],
             };
         }
-        let blocklist_hit = self.matches_any(&self.blocklist, ctx.src, ctx.dst);
-        trace_step(
-            &mut trace,
-            "global:blocklist",
-            i32::MAX,
-            Action::Drop,
-            blocklist_hit,
-            "address matched policy.blocklist_cidrs",
-            "global",
-        );
-        if blocklist_hit {
-            return Decision {
-                action: Action::Drop,
-                matched_rule: Some("global:blocklist".to_string()),
-                reason: "address matched policy.blocklist_cidrs".to_string(),
-                log: true,
-                matched_protocol: None,
-                matched_confidence: None,
-                reason_codes: vec!["global_blocklist".to_string()],
-            };
-        }
 
         if self.allow_rules_first {
             for rule in self.rules.iter().filter(|r| r.action == Action::Allow) {
@@ -385,88 +299,6 @@ impl Rules {
                 {
                     return decision;
                 }
-            }
-        }
-        // Operator-supplied endpoint policies (explicit deny of enrolled
-        // endpoints, with expiry). These are separate from protocol findings.
-        for policy in &self.endpoint_policies {
-            let expired = policy
-                .expires_ms
-                .is_some_and(|expires| ctx.now_ms > expires);
-            let src_ok = policy.src_cidrs.is_empty()
-                || policy.src_cidrs.iter().any(|net| net.contains(&ctx.src));
-            let dst_ok = policy.dst_cidrs.iter().any(|net| net.contains(&ctx.dst));
-            let port_ok = policy.dst_ports.is_empty() || policy.dst_ports.contains(&ctx.dst_port);
-            let transport_ok = policy.transports.is_empty()
-                || policy
-                    .transports
-                    .iter()
-                    .any(|transport| transport.eq_ignore_ascii_case(ctx.transport.as_str()));
-            let matched = policy.enabled && !expired && src_ok && dst_ok && port_ok && transport_ok;
-            let trace_reason = if !policy.enabled {
-                "endpoint policy disabled"
-            } else if expired {
-                "endpoint policy expired"
-            } else if matched {
-                "enrolled endpoint matched"
-            } else {
-                "destination/source/port/transport did not match enrolled endpoint"
-            };
-            if let Some(steps) = trace.as_deref_mut() {
-                steps.push(RuleTraceStep {
-                    rule: format!("endpoint:{}", policy.id),
-                    priority: i32::MAX - 1,
-                    action: policy.action,
-                    matched,
-                    reason: format!(
-                        "{trace_reason}; scope={} owner={} source={} transports={}",
-                        policy.scope,
-                        policy.owner,
-                        policy.source,
-                        if policy.transports.is_empty() {
-                            "any".to_string()
-                        } else {
-                            policy.transports.join(",")
-                        }
-                    ),
-                    source: "endpoint_policy".to_string(),
-                    finding_protocol: None,
-                    finding_confidence: None,
-                    finding_stage: None,
-                    finding_direction: None,
-                    evidence: vec![policy.reason.clone()],
-                    limitation: Some(
-                        "Endpoint policy denies an explicitly enrolled address; it is not protocol detection."
-                            .to_string(),
-                    ),
-                });
-            }
-            if matched {
-                if record_hits {
-                    policy.stats.hit();
-                }
-                return Decision {
-                    action: policy.action,
-                    matched_rule: Some(format!("endpoint:{}", policy.id)),
-                    reason: format!(
-                        "enrolled endpoint policy {} ({}) denied {}:{}; transport={} scope={} owner={} source={}",
-                        policy.id,
-                        policy.reason,
-                        ctx.dst,
-                        ctx.dst_port,
-                        ctx.transport,
-                        policy.scope,
-                        policy.owner,
-                        policy.source
-                    ),
-                    log: true,
-                    matched_protocol: None,
-                    matched_confidence: None,
-                    reason_codes: vec![
-                        "endpoint_policy".to_string(),
-                        "no_protocol_detection_credit".to_string(),
-                    ],
-                };
             }
         }
         for rule in self
@@ -482,58 +314,6 @@ impl Rules {
         }
 
         if self.detection_enabled {
-            // Default automatic action requires positive, eligible direct-proxy
-            // evidence from one finding. Weak heuristics and noisy-OR category
-            // aggregation can never trigger it, and threshold 0 with no
-            // evidence does not match.
-            let strongest_auto = ctx
-                .findings
-                .iter()
-                .filter(|f| f.is_auto_action_eligible())
-                .max_by(|a, b| {
-                    a.confidence
-                        .partial_cmp(&b.confidence)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
-            let auto_hit = strongest_auto
-                .is_some_and(|f| f.confidence > 0.0 && f.confidence >= self.auto_block_confidence);
-            let auto_reason = match strongest_auto {
-                Some(f) if auto_hit => format!(
-                    "eligible {} finding {:.2} >= auto-block threshold {:.2}",
-                    f.protocol, f.confidence, self.auto_block_confidence
-                ),
-                _ => {
-                    "no positive eligible direct proxy finding vs auto-block threshold".to_string()
-                }
-            };
-            trace_step_finding(
-                &mut trace,
-                "builtin:auto-block-proxy",
-                -1000,
-                Action::Drop,
-                auto_hit,
-                &auto_reason,
-                "builtin",
-                if auto_hit { strongest_auto } else { None },
-            );
-            if auto_hit {
-                let f = strongest_auto.expect("auto_hit requires finding");
-                return Decision {
-                    action: Action::Drop,
-                    matched_rule: Some("builtin:auto-block-proxy".to_string()),
-                    reason: format!(
-                        "eligible {} evidence {:.2} >= auto-block threshold {:.2}",
-                        f.protocol, f.confidence, self.auto_block_confidence
-                    ),
-                    log: true,
-                    matched_protocol: Some(f.protocol.clone()),
-                    matched_confidence: Some(f.confidence),
-                    reason_codes: vec![
-                        "builtin_auto_block".to_string(),
-                        "auto_action_eligible".to_string(),
-                    ],
-                };
-            }
             let strongest = ctx
                 .findings
                 .iter()
@@ -579,10 +359,7 @@ impl Rules {
                     log: true,
                     matched_protocol: Some(f.protocol.clone()),
                     matched_confidence: Some(f.confidence),
-                    reason_codes: vec![
-                        "builtin_monitor".to_string(),
-                        "not_auto_action_eligible".to_string(),
-                    ],
+                    reason_codes: vec!["builtin_monitor".to_string()],
                 };
             }
         }
@@ -591,19 +368,19 @@ impl Rules {
             &mut trace,
             "policy default",
             i32::MIN,
-            self.default_action,
+            Action::Allow,
             true,
-            "no rule matched; policy default applies",
+            "no rule matched; default allow applies",
             "default",
         );
         Decision {
-            action: self.default_action,
+            action: Action::Allow,
             matched_rule: None,
-            reason: "policy default".to_string(),
+            reason: "no rule matched; default allow applies".to_string(),
             log: false,
             matched_protocol: None,
             matched_confidence: None,
-            reason_codes: vec!["default_action".to_string()],
+            reason_codes: vec!["default_allow".to_string()],
         }
     }
 
@@ -631,51 +408,12 @@ impl Rules {
         self.rules.len()
     }
 
-    pub fn endpoint_policy_stats(&self) -> Vec<EndpointPolicyStatView> {
-        self.endpoint_policies
-            .iter()
-            .map(|policy| {
-                let last = policy.stats.last_hit_ms.load(Ordering::Relaxed);
-                EndpointPolicyStatView {
-                    id: policy.id.clone(),
-                    hits: policy.stats.hits.load(Ordering::Relaxed),
-                    matched_flows: policy.stats.matched_flows.load(Ordering::Relaxed),
-                    blocked_flows: policy.stats.blocked_flows.load(Ordering::Relaxed),
-                    would_block_flows: policy.stats.would_block_flows.load(Ordering::Relaxed),
-                    last_hit_ms: (last > 0).then_some(last),
-                }
-            })
-            .collect()
-    }
-
-    /// Record a flow-level transition to an endpoint policy. `blocked` is true
-    /// only when a drop/reject verdict was actually enforced (enforce mode,
-    /// not dry-run); monitor and dry-run outcomes increment `would_block_flows`.
-    pub fn record_endpoint_policy_flow(&self, id: &str, blocked: bool, action_blocking: bool) {
-        let Some(policy) = self.endpoint_policies.iter().find(|policy| policy.id == id) else {
-            return;
-        };
-        policy.stats.matched_flows.fetch_add(1, Ordering::Relaxed);
-        if blocked {
-            policy.stats.blocked_flows.fetch_add(1, Ordering::Relaxed);
-        } else if action_blocking {
-            policy
-                .stats
-                .would_block_flows
-                .fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
     pub fn detection_enabled(&self) -> bool {
         self.detection_enabled
     }
 
     pub fn allowlist_len(&self) -> usize {
         self.allowlist.len()
-    }
-
-    pub fn blocklist_len(&self) -> usize {
-        self.blocklist.len()
     }
 
     fn matches_any(&self, nets: &[IpNet], src: std::net::IpAddr, dst: std::net::IpAddr) -> bool {
@@ -914,53 +652,6 @@ fn compile_rule(rule: &RuleConfig) -> Result<CompiledRule> {
     })
 }
 
-fn parse_endpoint_nets(values: &[String], field: &str) -> Result<Vec<IpNet>> {
-    values
-        .iter()
-        .map(|value| {
-            if let Ok(net) = value.parse::<IpNet>() {
-                return Ok(net);
-            }
-            // Accept bare IPv4/IPv6 addresses as single-host endpoints/prefixes.
-            if let Ok(ip) = value.parse::<std::net::IpAddr>() {
-                return Ok(match ip {
-                    std::net::IpAddr::V4(v4) => IpNet::from(ipnet::Ipv4Net::new(v4, 32)?),
-                    std::net::IpAddr::V6(v6) => IpNet::from(ipnet::Ipv6Net::new(v6, 128)?),
-                });
-            }
-            anyhow::bail!("invalid address/CIDR {value:?} in {field}")
-        })
-        .collect()
-}
-
-fn compile_endpoint_policy(policy: &EndpointPolicyConfig) -> Result<CompiledEndpointPolicy> {
-    Ok(CompiledEndpointPolicy {
-        id: policy.id.clone(),
-        action: policy.action,
-        dst_cidrs: parse_endpoint_nets(
-            &policy.dst_cidrs,
-            &format!("endpoint policy {} dst_cidrs", policy.id),
-        )?,
-        dst_ports: policy.dst_ports.clone(),
-        src_cidrs: parse_endpoint_nets(
-            &policy.src_cidrs,
-            &format!("endpoint policy {} src_cidrs", policy.id),
-        )?,
-        transports: policy
-            .transports
-            .iter()
-            .map(|transport| transport.trim().to_ascii_lowercase())
-            .collect(),
-        source: policy.source.clone(),
-        owner: policy.owner.clone(),
-        scope: policy.scope.clone(),
-        expires_ms: policy.expires_ms,
-        reason: policy.reason.clone(),
-        enabled: policy.enabled,
-        stats: Arc::new(EndpointPolicyStats::default()),
-    })
-}
-
 fn parse_nets(values: &[String], field: &str) -> Result<Vec<IpNet>> {
     values
         .iter()
@@ -1011,8 +702,7 @@ pub struct PolicySnapshot {
     pub config: Arc<Config>,
     pub rules: Arc<Rules>,
     pub version: u64,
-    pub bypass_cidrs: Vec<IpNet>,
-    pub bypass_ports: HashSet<u16>,
+    pub bypass_ports: std::collections::HashSet<u16>,
 }
 
 pub struct RuleStore {
@@ -1080,13 +770,7 @@ impl RuleStore {
 
 fn build_snapshot(config: Arc<Config>, version: u64) -> Result<PolicySnapshot> {
     let rules = Arc::new(Rules::from_config(&config)?);
-    let bypass_cidrs = config
-        .firewall
-        .bypass_cidrs
-        .iter()
-        .filter_map(|cidr| cidr.parse::<IpNet>().ok())
-        .collect();
-    let mut bypass_ports: HashSet<u16> = config.firewall.bypass_tcp_ports.iter().copied().collect();
+    let mut bypass_ports: std::collections::HashSet<u16> = std::collections::HashSet::new();
     if config.api.enabled {
         bypass_ports.insert(config.api.bind.port());
     }
@@ -1094,7 +778,6 @@ fn build_snapshot(config: Arc<Config>, version: u64) -> Result<PolicySnapshot> {
         config,
         rules,
         version,
-        bypass_cidrs,
         bypass_ports,
     })
 }
@@ -1159,14 +842,14 @@ mod tests {
         let mut high = MatchConfig::default();
         high.ports = vec![443];
         cfg.rules = vec![
-            rule("low", 10, Action::Allow, low),
-            rule("high", 100, Action::Drop, high),
+            rule("low", 10, Action::Log, low),
+            rule("high", 100, Action::Monitor, high),
         ];
         let rules = Rules::from_config(&cfg).unwrap();
         let protocols = vec![];
         let categories = std::collections::BTreeMap::new();
         let d = rules.evaluate(&ctx(&protocols, &categories, None));
-        assert_eq!(d.action, Action::Drop);
+        assert_eq!(d.action, Action::Monitor);
         assert_eq!(d.matched_rule.as_deref(), Some("high"));
     }
 
@@ -1174,10 +857,10 @@ mod tests {
     fn allow_override_wins_even_with_low_priority() {
         let mut allow = MatchConfig::default();
         allow.sni = vec!["*.trusted.example".to_string()];
-        let mut drop = MatchConfig::default();
-        drop.ports = vec![443];
+        let mut watch = MatchConfig::default();
+        watch.ports = vec![443];
         let rules = Rules::from_config(&config_with_rules(vec![
-            rule("drop-all", 1000, Action::Drop, drop),
+            rule("monitor-all", 1000, Action::Monitor, watch),
             rule("allow-trusted", 1, Action::Allow, allow),
         ]))
         .unwrap();
@@ -1192,24 +875,23 @@ mod tests {
     fn rule_expiry_supports_time_limited_allow_exceptions() {
         let mut allow = MatchConfig::default();
         allow.sni = vec!["*.trusted.example".to_string()];
-        let mut drop = MatchConfig::default();
-        drop.ports = vec![443];
+        let mut watch = MatchConfig::default();
+        watch.ports = vec![443];
         let mut allow_rule = rule("temporary-allow", 1000, Action::Allow, allow);
         allow_rule.expires_ms = Some(1_700_000_100_000);
         let rules = Rules::from_config(&config_with_rules(vec![
             allow_rule,
-            rule("drop-all", 10, Action::Drop, drop),
+            rule("monitor-all", 10, Action::Monitor, watch),
         ]))
         .unwrap();
         let protocols = vec!["tls".to_string()];
         let categories = std::collections::BTreeMap::new();
         let mut c = ctx(&protocols, &categories, Some("api.trusted.example"));
         assert_eq!(rules.evaluate(&c).action, Action::Allow);
-        c.findings = &[];
         c.now_ms = 1_700_000_200_000;
         let decision = rules.evaluate(&c);
-        assert_eq!(decision.action, Action::Drop);
-        assert_eq!(decision.matched_rule.as_deref(), Some("drop-all"));
+        assert_eq!(decision.action, Action::Monitor);
+        assert_eq!(decision.matched_rule.as_deref(), Some("monitor-all"));
     }
 
     #[test]
@@ -1222,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_blocks_only_eligible_direct_proxy_finding() {
+    fn builtin_monitor_flags_eligible_proxy_finding() {
         let rules = Rules::from_config(&Config::default()).unwrap();
         let protocols = vec!["socks5".to_string()];
         let mut categories = std::collections::BTreeMap::new();
@@ -1237,12 +919,12 @@ mod tests {
         c.findings = &findings;
         c.proxy_score = 0.97;
         let d = rules.evaluate(&c);
-        assert_eq!(d.action, Action::Drop);
-        assert_eq!(d.matched_rule.as_deref(), Some("builtin:auto-block-proxy"));
+        assert_eq!(d.action, Action::Monitor);
+        assert_eq!(d.matched_rule.as_deref(), Some("builtin:monitor-suspicion"));
         assert_eq!(d.matched_protocol.as_deref(), Some("socks5"));
         assert_eq!(d.matched_confidence, Some(0.97));
 
-        // Weak heuristic categories never auto-block.
+        // Weak heuristic findings below the monitor threshold stay unlabelled.
         let weak = vec![Finding::new(
             "reality-suspected",
             crate::dpi::CAT_OBFUSCATION,
@@ -1258,38 +940,14 @@ mod tests {
     }
 
     #[test]
-    fn monitor_mode_decision_is_not_blocking() {
-        let mut cfg = Config::default();
-        cfg.general.auto_block_confidence = 0.9;
-        let rules = Rules::from_config(&cfg).unwrap();
-        let protocols = vec!["http-connect".to_string()];
-        let categories = std::collections::BTreeMap::new();
-        // Greeting-stage SOCKS5 is a proxy finding but not eligible for the
-        // automatic block; it becomes a monitor decision.
-        let findings = vec![Finding::new(
-            "socks5",
-            crate::dpi::CAT_PROXY,
-            0.72,
-            vec!["SOCKS5 greeting".into()],
-        )
-        .with_stage("greeting")];
-        let mut c = ctx(&protocols, &categories, None);
-        c.findings = &findings;
-        c.proxy_score = 0.72;
-        let d = rules.evaluate(&c);
-        assert_eq!(d.action, Action::Monitor);
-        assert!(!d.action.is_blocking());
-    }
-
-    #[test]
     fn weak_reality_finding_cannot_borrow_tls_confidence() {
         let mut m = MatchConfig::default();
         m.protocols = vec!["reality-suspected".into()];
         m.min_confidence = 0.90;
         let rules = Rules::from_config(&config_with_rules(vec![rule(
-            "deny-reality",
+            "watch-reality",
             100,
-            Action::Drop,
+            Action::Log,
             m,
         )]))
         .unwrap();
@@ -1317,7 +975,7 @@ mod tests {
         assert!(!trace
             .steps
             .iter()
-            .any(|s| s.rule == "deny-reality" && s.matched));
+            .any(|s| s.rule == "watch-reality" && s.matched));
 
         // The same rule matches when its own finding is strong enough.
         let strong = vec![Finding::new(
@@ -1329,7 +987,7 @@ mod tests {
         let mut c = ctx(&protocols, &categories, None);
         c.findings = &strong;
         let d = rules.evaluate(&c);
-        assert_eq!(d.action, Action::Drop);
+        assert_eq!(d.action, Action::Log);
         assert_eq!(d.matched_protocol.as_deref(), Some("reality-suspected"));
         assert_eq!(d.matched_confidence, Some(0.95));
     }
@@ -1340,9 +998,9 @@ mod tests {
         m.categories = vec!["obfuscation".into()];
         m.min_confidence = 0.90;
         let rules = Rules::from_config(&config_with_rules(vec![rule(
-            "block-obfuscation-strong",
+            "log-obfuscation-strong",
             10,
-            Action::Drop,
+            Action::Log,
             m,
         )]))
         .unwrap();
@@ -1364,9 +1022,8 @@ mod tests {
     }
 
     #[test]
-    fn zero_threshold_without_evidence_never_auto_blocks() {
+    fn zero_threshold_without_evidence_never_monitors() {
         let mut cfg = Config::default();
-        cfg.general.auto_block_confidence = 0.0;
         cfg.general.monitor_confidence = 0.0;
         let rules = Rules::from_config(&cfg).unwrap();
         let protocols = vec![];
@@ -1376,13 +1033,13 @@ mod tests {
         assert_eq!(d.action, Action::Allow);
         assert_eq!(d.matched_rule, None);
 
-        // TLS alone is not security-relevant, even with zero thresholds.
+        // TLS alone is not security-relevant, even with a zero threshold.
         let findings = vec![Finding::new("tls", crate::dpi::CAT_ENCRYPTED, 0.99, vec![])];
         let mut c = ctx(&protocols, &categories, None);
         c.findings = &findings;
         assert_eq!(rules.evaluate(&c).action, Action::Allow);
 
-        // A positive eligible finding still matches threshold zero.
+        // A positive security finding still matches threshold zero.
         let findings = vec![Finding::new(
             "socks5",
             crate::dpi::CAT_PROXY,
@@ -1391,7 +1048,7 @@ mod tests {
         )];
         let mut c = ctx(&protocols, &categories, None);
         c.findings = &findings;
-        assert_eq!(rules.evaluate(&c).action, Action::Drop);
+        assert_eq!(rules.evaluate(&c).action, Action::Monitor);
     }
 
     #[test]
@@ -1399,9 +1056,8 @@ mod tests {
         let mut m = MatchConfig::default();
         m.protocols = vec!["socks5".into()];
         m.min_confidence = 0.9;
-        let rules =
-            Rules::from_config(&config_with_rules(vec![rule("socks", 50, Action::Drop, m)]))
-                .unwrap();
+        let rules = Rules::from_config(&config_with_rules(vec![rule("socks", 50, Action::Log, m)]))
+            .unwrap();
         let protocols = vec!["tls".into(), "socks5".into()];
         let categories = std::collections::BTreeMap::new();
         let findings = vec![
@@ -1424,15 +1080,15 @@ mod tests {
     }
 
     #[test]
-    fn global_allowlist_beats_blocklist() {
+    fn global_allowlist_returns_allow() {
         let mut cfg = Config::default();
         cfg.policy.allowlist_cidrs = vec!["192.0.2.0/24".into()];
-        cfg.policy.blocklist_cidrs = vec!["192.0.2.0/24".into()];
         let rules = Rules::from_config(&cfg).unwrap();
         let protocols = vec![];
         let categories = std::collections::BTreeMap::new();
         let d = rules.evaluate(&ctx(&protocols, &categories, None));
         assert_eq!(d.action, Action::Allow);
+        assert_eq!(d.matched_rule.as_deref(), Some("global:allowlist"));
     }
 
     #[test]
@@ -1441,13 +1097,13 @@ mod tests {
         m.dns = vec!["*.tracker.example".into()];
         m.dst_cidrs = vec!["198.51.100.0/24".into()];
         let rules =
-            Rules::from_config(&config_with_rules(vec![rule("dns", 10, Action::Drop, m)])).unwrap();
+            Rules::from_config(&config_with_rules(vec![rule("dns", 10, Action::Log, m)])).unwrap();
         let protocols = vec!["dns".to_string()];
         let categories = std::collections::BTreeMap::new();
         let dns_names = vec!["ads.tracker.example".to_string()];
         let mut c = ctx(&protocols, &categories, None);
         c.dns_names = &dns_names;
-        assert_eq!(rules.evaluate(&c).action, Action::Drop);
+        assert_eq!(rules.evaluate(&c).action, Action::Log);
         let other = vec!["safe.example".to_string()];
         c.dns_names = &other;
         assert_eq!(rules.evaluate(&c).action, Action::Allow);
@@ -1456,7 +1112,7 @@ mod tests {
     #[test]
     fn replace_config_swaps_policy_and_thresholds_together() {
         let mut cfg = Config::default();
-        cfg.general.auto_block_confidence = 0.95;
+        cfg.general.monitor_confidence = 0.95;
         cfg.rules = vec![rule(
             "monitor-all",
             10,
@@ -1465,33 +1121,33 @@ mod tests {
         )];
         let store = RuleStore::new("in-memory-test.toml".into(), &cfg).unwrap();
         assert_eq!(store.version(), 1);
-        assert_eq!(store.snapshot().config.general.auto_block_confidence, 0.95);
+        assert_eq!(store.snapshot().config.general.monitor_confidence, 0.95);
 
         let mut next = cfg.clone();
-        next.general.auto_block_confidence = 0.80;
-        next.rules[0].action = Action::Drop;
+        next.general.monitor_confidence = 0.80;
+        next.rules[0].action = Action::Log;
         let count = store.replace_config(Arc::new(next)).unwrap();
         assert_eq!(count, 1);
         let snapshot = store.snapshot();
         assert_eq!(snapshot.version, 2);
-        assert_eq!(snapshot.config.general.auto_block_confidence, 0.80);
-        assert_eq!(snapshot.rules.views()[0].action, Action::Drop);
+        assert_eq!(snapshot.config.general.monitor_confidence, 0.80);
+        assert_eq!(snapshot.rules.views()[0].action, Action::Log);
     }
 
     #[test]
     fn decision_trace_reports_precedence_and_hits() {
         let rules = Rules::from_config(&config_with_rules(vec![
             rule("low", 10, Action::Monitor, MatchConfig::default()),
-            rule("high", 50, Action::Drop, MatchConfig::default()),
+            rule("high", 50, Action::Log, MatchConfig::default()),
         ]))
         .unwrap();
         let protocols = vec![];
         let categories = std::collections::BTreeMap::new();
         let ctx = self::tests::ctx(&protocols, &categories, None);
         let decision = rules.evaluate(&ctx);
-        assert_eq!(decision.action, Action::Drop);
+        assert_eq!(decision.action, Action::Log);
         let trace = rules.evaluate_with_trace(&ctx);
-        assert_eq!(trace.decision.action, Action::Drop);
+        assert_eq!(trace.decision.action, Action::Log);
         assert_eq!(trace.decision.matched_rule.as_deref(), Some("high"));
         assert!(trace.steps.iter().any(|s| s.rule == "high" && s.matched));
         assert!(trace
@@ -1503,181 +1159,6 @@ mod tests {
         assert_eq!(high.hits, 1);
         let low = stats.iter().find(|s| s.name == "low").unwrap();
         assert_eq!(low.hits, 0);
-    }
-
-    #[test]
-    fn endpoint_policy_denies_enrolled_endpoint_and_expires() {
-        let cfg = Config {
-            endpoint_policies: vec![EndpointPolicyConfig {
-                id: "lab-endpoint-1".into(),
-                description: "lab verified endpoint".into(),
-                action: Action::Drop,
-                dst_cidrs: vec!["198.51.100.77/32".into()],
-                dst_ports: vec![443],
-                src_cidrs: vec!["192.0.2.0/24".into()],
-                source: "lab-enrollment".into(),
-                owner: "lab-owner".into(),
-                scope: "private-lab".into(),
-                created_ms: 1_700_000_000_000,
-                expires_ms: Some(1_700_000_100_000),
-                reason: "dedicated-lab-endpoint".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let rules = Rules::from_config(&cfg).unwrap();
-        let protocols = vec![];
-        let categories = std::collections::BTreeMap::new();
-        let mut c = ctx(&protocols, &categories, None);
-        c.dst = "198.51.100.77".parse().unwrap();
-        c.dst_port = 443;
-        let d = rules.evaluate(&c);
-        assert_eq!(d.action, Action::Drop);
-        assert_eq!(d.matched_rule.as_deref(), Some("endpoint:lab-endpoint-1"));
-        assert!(d
-            .reason_codes
-            .contains(&"no_protocol_detection_credit".to_string()));
-        assert_eq!(d.matched_protocol, None);
-        // Expired policy no longer denies (and does not trigger builtin).
-        c.now_ms = 1_700_000_200_000;
-        assert_eq!(rules.evaluate(&c).action, Action::Allow);
-        // Other port / other source unaffected.
-        c.now_ms = 1_700_000_050_000;
-        c.dst_port = 8443;
-        assert_eq!(rules.evaluate(&c).action, Action::Allow);
-        c.dst_port = 443;
-        c.src = "203.0.113.10".parse().unwrap();
-        assert_eq!(rules.evaluate(&c).action, Action::Allow);
-        // Explicit allow rule still wins.
-        let mut allow = MatchConfig::default();
-        allow.dst_cidrs = vec!["198.51.100.77/32".into()];
-        let mut cfg2 = cfg.clone();
-        cfg2.rules = vec![rule("allow-endpoint-owner", 1, Action::Allow, allow)];
-        let rules2 = Rules::from_config(&cfg2).unwrap();
-        c.src = "192.0.2.10".parse().unwrap();
-        let d = rules2.evaluate(&c);
-        assert_eq!(d.action, Action::Allow);
-        assert_eq!(d.matched_rule.as_deref(), Some("allow-endpoint-owner"));
-        let trace = rules2.evaluate_with_trace(&c);
-        assert!(trace
-            .steps
-            .iter()
-            .any(|s| s.rule == "allow-endpoint-owner" && s.matched));
-    }
-
-    #[test]
-    fn endpoint_policy_transport_ipv6_and_per_flow_counters() {
-        let cfg = Config {
-            endpoint_policies: vec![EndpointPolicyConfig {
-                id: "udp-v6-endpoint".into(),
-                description: "IPv6 UDP proxy endpoint".into(),
-                action: Action::Drop,
-                dst_cidrs: vec!["2001:db8::42/128".into()],
-                dst_ports: vec![8388],
-                transports: vec!["udp".into()],
-                src_cidrs: vec!["2001:db8:1::/48".into()],
-                source: "operator".into(),
-                owner: "lab".into(),
-                scope: "ipv6-udp".into(),
-                created_ms: 1_700_000_000_000,
-                expires_ms: None,
-                reason: "verified shadowsocks udp endpoint".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let rules = Rules::from_config(&cfg).unwrap();
-        let protocols = vec![];
-        let categories = std::collections::BTreeMap::new();
-        let mut c = ctx(&protocols, &categories, None);
-        c.src = "2001:db8:1::10".parse().unwrap();
-        c.dst = "2001:db8::42".parse().unwrap();
-        c.dst_port = 8388;
-        c.transport = IpProtocol::UDP;
-        let d = rules.evaluate(&c);
-        assert_eq!(d.action, Action::Drop);
-        assert_eq!(d.matched_rule.as_deref(), Some("endpoint:udp-v6-endpoint"));
-        assert_eq!(d.matched_protocol, None);
-        assert!(d
-            .reason_codes
-            .contains(&"no_protocol_detection_credit".to_string()));
-
-        // TCP to the same IPv6 endpoint is outside the UDP transport scope.
-        let mut tcp = ctx(&protocols, &categories, None);
-        tcp.src = c.src;
-        tcp.dst = c.dst;
-        tcp.dst_port = 8388;
-        tcp.transport = IpProtocol::TCP;
-        assert_eq!(rules.evaluate(&tcp).action, Action::Allow);
-
-        // Wrong source CIDR is out of scope.
-        let mut other_src = ctx(&protocols, &categories, None);
-        other_src.src = "2001:db8:2::10".parse().unwrap();
-        other_src.dst = c.dst;
-        other_src.dst_port = 8388;
-        other_src.transport = IpProtocol::UDP;
-        assert_eq!(rules.evaluate(&other_src).action, Action::Allow);
-
-        // Packet hits are recorded on evaluation, not on trace/simulation.
-        let stats = rules.endpoint_policy_stats();
-        assert_eq!(stats[0].id, "udp-v6-endpoint");
-        assert_eq!(stats[0].hits, 1);
-        // Flow-level enforcement counters are distinct from packet hits.
-        rules.record_endpoint_policy_flow("udp-v6-endpoint", true, true);
-        rules.record_endpoint_policy_flow("udp-v6-endpoint", false, true);
-        let stats = rules.endpoint_policy_stats();
-        assert_eq!(stats[0].matched_flows, 2);
-        assert_eq!(stats[0].blocked_flows, 1);
-        assert_eq!(stats[0].would_block_flows, 1);
-        let _ = rules.evaluate_with_trace(&c);
-        assert_eq!(rules.endpoint_policy_stats()[0].hits, 1);
-    }
-
-    #[test]
-    fn endpoint_policy_accepts_bare_addresses_as_host_endpoints() {
-        let cfg = Config {
-            endpoint_policies: vec![EndpointPolicyConfig {
-                id: "bare-address".into(),
-                action: Action::Drop,
-                dst_cidrs: vec!["198.51.100.90".into(), "2001:db8::99".into()],
-                dst_ports: vec![443],
-                transports: vec!["tcp".into()],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let rules = Rules::from_config(&cfg).unwrap();
-        let protocols = vec![];
-        let categories = std::collections::BTreeMap::new();
-        let mut c = ctx(&protocols, &categories, None);
-        c.dst = "198.51.100.90".parse().unwrap();
-        assert_eq!(rules.evaluate(&c).action, Action::Drop);
-        c.dst = "2001:db8::99".parse().unwrap();
-        assert_eq!(rules.evaluate(&c).action, Action::Drop);
-    }
-
-    #[test]
-    fn allowlist_precedes_endpoint_policy_even_without_allow_overrides() {
-        let mut cfg = Config {
-            endpoint_policies: vec![EndpointPolicyConfig {
-                id: "deny-endpoint".into(),
-                action: Action::Drop,
-                dst_cidrs: vec!["198.51.100.77/32".into()],
-                dst_ports: vec![443],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        cfg.policy.allowlist_cidrs = vec!["198.51.100.77/32".into()];
-        cfg.policy.allow_overrides = false;
-        let rules = Rules::from_config(&cfg).unwrap();
-        let protocols = vec![];
-        let categories = std::collections::BTreeMap::new();
-        let mut c = ctx(&protocols, &categories, None);
-        c.dst = "198.51.100.77".parse().unwrap();
-        let d = rules.evaluate(&c);
-        assert_eq!(d.action, Action::Allow);
-        assert_eq!(d.matched_rule.as_deref(), Some("global:allowlist"));
     }
 
     #[test]
@@ -1719,7 +1200,7 @@ mod tests {
         let rules = Rules::from_config(&config_with_rules(vec![rule(
             "reverse",
             10,
-            Action::Drop,
+            Action::Log,
             m,
         )]))
         .unwrap();

@@ -15,7 +15,7 @@
 //! - Bounded CPU/memory: at most [`MAX_OPAQUE_SAMPLE_BYTES`] bytes per direction
 //!   are inspected with fixed-size histograms and no per-flow heap allocation.
 //! - Explicit outcomes for insufficient data and low-entropy/structured input.
-//! - Confidence is intentionally low and is never auto-action eligible.
+//! - Confidence is intentionally low and never triggers the built-in monitor.
 
 use serde::Serialize;
 
@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn bidirectional_streams_add_evidence_but_stay_below_auto_block() {
+    fn bidirectional_streams_add_evidence_but_stay_below_monitor_threshold() {
         let client = pseudo_random(1024, 1);
         let server = pseudo_random(1024, 2);
         let result = analyze(&client, &server, IpProtocol::TCP);

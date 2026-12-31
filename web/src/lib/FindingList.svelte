@@ -42,12 +42,12 @@
           <div class="row wrap">
             <span class="pill strong">{finding.protocol}</span>
             {#if matchedProtocol && matchedProtocol === finding.protocol}
-              <span class="badge accent">matched decision finding</span>
+              <span class="badge accent">matched label finding</span>
             {/if}
             {#if finding.auto_action_eligible}
-              <span class="badge warn">auto-action eligible</span>
+              <span class="badge warn">built-in monitor eligible</span>
             {:else}
-              <span class="badge plain">observation only — not auto-block eligible</span>
+              <span class="badge plain">observation only — evidence label</span>
             {/if}
           </div>
           <span class="mono small confidence">{findingConfidenceLabel(finding.confidence)}</span>

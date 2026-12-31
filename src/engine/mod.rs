@@ -1,33 +1,29 @@
-//! The analysis pipeline shared by passive capture, NFQUEUE inline mode and
-//! offline pcap inspection.
+//! The analysis pipeline shared by passive capture, offline pcap inspection
+//! and isolated PCAP replay.
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use parking_lot::{Mutex, RwLock};
 
-use crate::config::{Action, Config, Mode};
+use crate::config::{Action, Config};
 use crate::detection;
 use crate::dpi::{AnalysisInput, Classifier};
 use crate::flow::{unix_ms, Endpoint, FlowContext, FlowTable};
 use crate::packet::{self, FragmentCache, IpProtocol, LinkType, PacketView, ParseOutcome};
-use crate::rules::{PolicySnapshot, RuleContext, RuleStore};
+use crate::rules::{RuleContext, RuleStore};
 use crate::telemetry::{DetectionEvent, Telemetry};
 
 #[derive(Debug, Clone)]
 pub struct ProcessingResult {
     pub action: Action,
-    pub blocked: bool,
     pub matched_rule: Option<String>,
     pub flow_id: Option<u64>,
     pub reason: String,
-    /// Set when the packet could not be parsed as a supported L3 frame. The
-    /// enforcement loop uses this to honor fail-closed mode instead of
-    /// accepting parser-rejected traffic by default.
+    /// Set when the packet could not be parsed as a supported L3 frame.
     pub malformed: bool,
 }
 
@@ -35,7 +31,6 @@ impl ProcessingResult {
     fn allow(reason: impl Into<String>) -> Self {
         Self {
             action: Action::Allow,
-            blocked: false,
             matched_rule: None,
             flow_id: None,
             reason: reason.into(),
@@ -57,9 +52,6 @@ pub struct Engine {
     rules: Arc<RuleStore>,
     telemetry: Arc<Telemetry>,
     classifier: Classifier,
-    mode: AtomicU8,
-    dry_run: AtomicBool,
-    can_enforce: AtomicBool,
     backend: RwLock<String>,
     capture_source: RwLock<String>,
     capture_workers: AtomicU64,
@@ -83,34 +75,18 @@ impl Engine {
         config: Arc<Config>,
         rules: Arc<RuleStore>,
         telemetry: Arc<Telemetry>,
-        can_enforce: bool,
         backend: impl Into<String>,
     ) -> Result<Arc<Self>> {
-        Self::new_with_classifier(
-            config,
-            rules,
-            telemetry,
-            can_enforce,
-            backend,
-            Classifier::new(),
-        )
+        Self::new_with_classifier(config, rules, telemetry, backend, Classifier::new())
     }
 
     pub fn new_with_classifier(
         config: Arc<Config>,
         rules: Arc<RuleStore>,
         telemetry: Arc<Telemetry>,
-        can_enforce: bool,
         backend: impl Into<String>,
         classifier: Classifier,
     ) -> Result<Arc<Self>> {
-        if config.general.mode == Mode::Enforce && !can_enforce {
-            bail!("enforce mode requires the inline NFQUEUE backend");
-        }
-        let mode = match config.general.mode {
-            Mode::Monitor => 0,
-            Mode::Enforce => 1,
-        };
         Ok(Arc::new(Self {
             flows: Arc::new(FlowTable::new(
                 config.general.max_flows,
@@ -124,12 +100,9 @@ impl Engine {
             telemetry,
             rules,
             classifier,
-            dry_run: AtomicBool::new(config.general.dry_run),
-            can_enforce: AtomicBool::new(can_enforce),
             backend: RwLock::new(backend.into()),
             capture_source: RwLock::new("none".to_string()),
             capture_workers: AtomicU64::new(0),
-            mode: AtomicU8::new(mode),
             replay_clock: AtomicBool::new(false),
             replay_seen: AtomicBool::new(false),
             replay_last_ms: AtomicU64::new(0),
@@ -257,46 +230,6 @@ impl Engine {
         &self.telemetry
     }
 
-    pub fn mode(&self) -> Mode {
-        if self.mode.load(Ordering::Relaxed) == 1 {
-            Mode::Enforce
-        } else {
-            Mode::Monitor
-        }
-    }
-
-    pub fn set_mode(&self, mode: Mode) -> Result<()> {
-        if mode == Mode::Enforce && !self.can_enforce() {
-            bail!("cannot enable enforcement: NFQUEUE backend is not active");
-        }
-        self.mode.store(
-            match mode {
-                Mode::Monitor => 0,
-                Mode::Enforce => 1,
-            },
-            Ordering::Relaxed,
-        );
-        Ok(())
-    }
-
-    pub fn dry_run(&self) -> bool {
-        self.dry_run.load(Ordering::Relaxed)
-    }
-
-    pub fn set_dry_run(&self, value: bool) {
-        self.dry_run.store(value, Ordering::Relaxed);
-    }
-
-    pub fn can_enforce(&self) -> bool {
-        self.can_enforce.load(Ordering::Relaxed)
-    }
-
-    /// Called by the runtime when the inline NFQUEUE backend is attached or
-    /// detached. Passive capture can never flip this to true.
-    pub fn set_can_enforce(&self, value: bool) {
-        self.can_enforce.store(value, Ordering::Relaxed);
-    }
-
     pub fn backend(&self) -> String {
         self.backend.read().clone()
     }
@@ -317,10 +250,6 @@ impl Engine {
 
     pub fn capture_workers(&self) -> usize {
         self.capture_workers.load(Ordering::Relaxed) as usize
-    }
-
-    pub fn enforcement_active(&self) -> bool {
-        self.can_enforce() && self.mode() == Mode::Enforce && !self.dry_run()
     }
 
     /// Process an Ethernet (or other pcap link-type) frame.
@@ -348,7 +277,7 @@ impl Engine {
         self.finish(result, event)
     }
 
-    /// Process a raw L3 packet, as delivered by NFQUEUE.
+    /// Process a raw L3 packet (for example an encapsulated inner packet).
     pub fn process_l3_frame(&self, data: &[u8], timestamp: Option<SystemTime>) -> ProcessingResult {
         self.process_l3_frame_with_context(data, timestamp, FlowContext::default())
     }
@@ -368,33 +297,20 @@ impl Engine {
     }
 
     fn finish(&self, result: ProcessingResult, event: Option<DetectionEvent>) -> ProcessingResult {
-        self.telemetry.metrics.record_verdict(result.blocked);
         if let Some(event) = event {
             self.telemetry.metrics.record_detection();
             let log_detections = self.rules.snapshot().config.telemetry.log_detections;
             if log_detections {
-                if event.blocked {
-                    tracing::warn!(
-                        flow_id = event.flow_id,
-                        src = %event.src,
-                        dst = %event.dst,
-                        protocols = ?event.protocols,
-                        confidence = event.confidence,
-                        rule = ?event.matched_rule,
-                        "blocked traffic"
-                    );
-                } else {
-                    tracing::info!(
-                        flow_id = event.flow_id,
-                        src = %event.src,
-                        dst = %event.dst,
-                        protocols = ?event.protocols,
-                        confidence = event.confidence,
-                        action = %event.action,
-                        sni = ?event.sni,
-                        "detection event"
-                    );
-                }
+                tracing::info!(
+                    flow_id = event.flow_id,
+                    src = %event.src,
+                    dst = %event.dst,
+                    protocols = ?event.protocols,
+                    confidence = event.confidence,
+                    action = %event.action,
+                    sni = ?event.sni,
+                    "detection event"
+                );
             }
             self.telemetry.events.push(event);
         }
@@ -453,10 +369,6 @@ impl Engine {
             self.telemetry.metrics.record_packet_truncation();
         }
         let policy = self.rules.snapshot();
-        if self.is_bypassed_cidr(&policy, packet.src, packet.dst) {
-            return (ProcessingResult::allow("management/allowlist bypass"), None);
-        }
-
         let (entry, _created) = self
             .flows
             .get_or_create_with_context(packet, now, context.clone());
@@ -475,9 +387,8 @@ impl Engine {
         let policy_version = policy.version;
         if state.policy_version != policy_version {
             // A successful hot reload starts a new policy generation. Existing
-            // flows are re-evaluated instead of inheriting a stale verdict.
+            // flows are re-evaluated instead of inheriting a stale decision.
             state.policy_version = policy_version;
-            state.blocked = false;
             state.decision = None;
         }
         let previous_fingerprint = state.detection_fingerprint;
@@ -566,7 +477,7 @@ impl Engine {
             .unwrap_or(&[]);
         let analysis = state.analysis.as_ref();
         let tls = analysis.and_then(|a| a.tls.as_ref());
-        let mut decision = rules.evaluate(&RuleContext {
+        let decision = rules.evaluate(&RuleContext {
             src: packet.src,
             dst: packet.dst,
             src_port: packet.src_port(),
@@ -605,41 +516,22 @@ impl Engine {
             now_ms: now,
         });
 
-        let enforcement = self.enforcement_active();
-        // A flow-level block is sticky in the direction sense: reverse packets
-        // must not silently re-open a flow when a direction-scoped rule no
-        // longer matches. Explicit ALLOW rules/global allowlists may override.
-        let explicit_allow = decision.action == Action::Allow && decision.matched_rule.is_some();
-        if enforcement && state.blocked && !explicit_allow && !decision.action.is_blocking() {
-            if let Some(previous) = state.decision.clone() {
-                decision = previous;
-            }
-        }
-        let effective_blocked = enforcement && decision.action.is_blocking();
-        let was_blocked = state.blocked;
         let security_new = assessment
             .as_ref()
             .map(|a| a.should_emit && current_fingerprint != previous_fingerprint)
             .unwrap_or(false);
         let action_wants_event =
             decision.log || matches!(decision.action, Action::Log | Action::Monitor);
-        let blocking_decision = decision.action.is_blocking();
-        let newly_blocked = effective_blocked && !was_blocked;
-        let event_hash = if security_new || action_wants_event || blocking_decision {
+        let event_hash = if security_new || action_wants_event {
             let mut hash = current_fingerprint;
             hash = mix_hash(hash, decision.matched_rule.as_deref().unwrap_or("default"));
             hash = mix_hash(hash, &decision.action.to_string());
-            if effective_blocked {
-                hash ^= 1;
-            }
             hash
         } else {
             state.event_fingerprint
         };
         let rule_log_new = action_wants_event && event_hash != state.event_fingerprint;
-        let would_block_new =
-            !enforcement && blocking_decision && event_hash != state.event_fingerprint;
-        let emit = security_new || rule_log_new || newly_blocked || would_block_new;
+        let emit = security_new || rule_log_new;
 
         let event = if emit {
             let analysis = state.analysis.as_ref();
@@ -692,15 +584,12 @@ impl Engine {
                 evidence,
                 matched_rule: decision.matched_rule.clone(),
                 action: decision.action.to_string(),
-                blocked: effective_blocked,
-                mode: self.mode().to_string(),
                 sni: analysis.and_then(|a| a.sni.clone()),
                 dns_names: analysis.map(|a| a.dns_names.clone()).unwrap_or_default(),
                 findings: analysis.map(|a| a.findings.clone()).unwrap_or_default(),
                 matched_protocol: decision.matched_protocol.clone(),
                 matched_confidence: decision.matched_confidence,
                 reason_codes: decision.reason_codes.clone(),
-                dns_correlations: Vec::new(),
             })
         } else {
             None
@@ -713,9 +602,6 @@ impl Engine {
         if emit {
             state.event_fingerprint = event_hash;
             state.detections_emitted = state.detections_emitted.saturating_add(1);
-        }
-        if newly_blocked {
-            self.telemetry.metrics.record_blocked_flow();
         }
         if analysis_changed
             && state.first_finding_ms.is_none()
@@ -731,45 +617,16 @@ impl Engine {
                 analysis.compact();
             }
         }
-        // Endpoint-policy per-flow counters: count a flow once when its
-        // decision transitions to that policy. Actual enforced drops are kept
-        // distinct from monitor/dry-run would-block flows.
-        if let Some(policy_id) = decision
-            .matched_rule
-            .as_deref()
-            .and_then(|rule| rule.strip_prefix("endpoint:"))
-        {
-            if state
-                .decision
-                .as_ref()
-                .and_then(|d| d.matched_rule.as_deref())
-                != decision.matched_rule.as_deref()
-            {
-                rules.record_endpoint_policy_flow(
-                    policy_id,
-                    effective_blocked,
-                    decision.action.is_blocking(),
-                );
-            }
-        }
-        state.record_decision(decision.clone(), effective_blocked, now);
+        state.record_decision(decision.clone(), now);
 
         let result = ProcessingResult {
             action: decision.action,
-            blocked: effective_blocked,
             matched_rule: decision.matched_rule,
             flow_id: Some(state.id),
             reason: decision.reason,
             malformed: false,
         };
         (result, event)
-    }
-
-    fn is_bypassed_cidr(&self, policy: &PolicySnapshot, src: IpAddr, dst: IpAddr) -> bool {
-        policy
-            .bypass_cidrs
-            .iter()
-            .any(|net| net.contains(&src) || net.contains(&dst))
     }
 
     /// Periodic maintenance: flow GC, fragment expiry, rate sampling.
@@ -847,16 +704,16 @@ fn mix_hash(mut hash: u64, value: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::field_reassign_with_default)]
     use super::*;
     use crate::config::Config;
     use crate::rules::RuleStore;
     use crate::telemetry::Telemetry;
 
-    fn engine(mut config: Config) -> Arc<Engine> {
-        config.firewall.bypass_cidrs.clear();
+    fn engine(config: Config) -> Arc<Engine> {
         let telemetry = Arc::new(Telemetry::new(10, 1000, 32));
         let rules = RuleStore::new("test.toml".into(), &config).unwrap();
-        Engine::new(Arc::new(config), rules, telemetry, true, "test").unwrap()
+        Engine::new(Arc::new(config), rules, telemetry, "test").unwrap()
     }
 
     fn tcp_frame(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
@@ -880,31 +737,15 @@ mod tests {
     }
 
     #[test]
-    fn enforce_blocks_plaintext_socks5() {
-        let mut config = Config::default();
-        config.general.mode = Mode::Enforce;
-        let engine = engine(config);
+    fn socks5_detection_emits_monitor_event() {
+        let engine = engine(Config::default());
         let mut payload = vec![5, 1, 0, 5, 1, 0, 3, 11];
         payload.extend_from_slice(b"example.com");
         payload.extend_from_slice(&443u16.to_be_bytes());
         let frame = tcp_frame([192, 0, 2, 1], [198, 51, 100, 2], 50000, 443, &payload);
         let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
-        assert!(result.blocked, "direct SOCKS5 evidence should auto-block");
+        assert_eq!(result.action, Action::Monitor);
         assert!(result.flow_id.is_some());
-    }
-
-    #[test]
-    fn monitor_never_blocks() {
-        let mut config = Config::default();
-        config.general.mode = Mode::Monitor;
-        let engine = engine(config);
-        let mut payload = vec![5, 1, 0, 5, 1, 0, 3, 11];
-        payload.extend_from_slice(b"example.com");
-        payload.extend_from_slice(&443u16.to_be_bytes());
-        let frame = tcp_frame([192, 0, 2, 1], [198, 51, 100, 2], 50000, 443, &payload);
-        let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
-        assert!(!result.blocked);
-        assert_eq!(result.action, Action::Drop);
         assert_eq!(engine.telemetry.events.len(), 1);
     }
 
@@ -919,7 +760,7 @@ mod tests {
         );
         let frame = tcp_frame([192, 0, 2, 1], [198, 51, 100, 2], 50000, 443, &hello);
         let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
-        assert!(!result.blocked);
+        assert_eq!(result.action, Action::Allow);
         assert_eq!(engine.telemetry.events.len(), 0);
         let flows = engine.snapshot_flows(10);
         assert_eq!(flows.len(), 1);
@@ -927,14 +768,13 @@ mod tests {
     }
 
     #[test]
-    fn monitor_mode_logs_would_block_even_without_log_flag() {
+    fn log_rule_emits_event_without_blocking() {
         use crate::config::{MatchConfig, RuleConfig};
         let mut config = Config::default();
-        config.general.mode = Mode::Monitor;
         config.rules = vec![RuleConfig {
-            name: "drop-443".into(),
+            name: "log-443".into(),
             priority: 100,
-            action: Action::Drop,
+            action: Action::Log,
             log: false,
             enabled: true,
             matcher: MatchConfig {
@@ -951,50 +791,44 @@ mod tests {
         );
         let frame = tcp_frame([192, 0, 2, 1], [198, 51, 100, 2], 50000, 443, &hello);
         let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
-        assert!(!result.blocked);
-        assert_eq!(result.action, Action::Drop);
+        assert_eq!(result.action, Action::Log);
         assert_eq!(engine.telemetry.events.len(), 1);
     }
 
     #[test]
-    fn bypass_accepts_management_ports() {
+    fn bypass_accepts_management_api_port() {
         let mut config = Config::default();
-        config.firewall.bypass_tcp_ports = vec![8787];
+        config.api.bind = "127.0.0.1:8787".parse().unwrap();
         let engine = engine(config);
         let mut payload = vec![5, 1, 0, 5, 1, 0, 3, 11];
         payload.extend_from_slice(b"example.com");
         payload.extend_from_slice(&443u16.to_be_bytes());
         let frame = tcp_frame([192, 0, 2, 1], [198, 51, 100, 2], 50000, 8787, &payload);
         let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
-        assert!(!result.blocked);
         assert!(result.reason.contains("bypass"));
     }
 
     #[test]
     fn source_port_does_not_bypass_management_port_exemption() {
         let mut config = Config::default();
-        config.general.mode = Mode::Enforce;
-        config.firewall.bypass_tcp_ports = vec![8787];
+        config.api.bind = "127.0.0.1:8787".parse().unwrap();
         let engine = engine(config);
         let mut payload = vec![5, 1, 0, 5, 1, 0, 3, 11];
         payload.extend_from_slice(b"example.com");
         payload.extend_from_slice(&443u16.to_be_bytes());
-        // Client chooses source port 8787 to a blocked proxy destination: this
-        // must NOT be treated as management traffic.
+        // Client chooses source port 8787 to a proxy destination: this must NOT
+        // be treated as management traffic.
         let frame = tcp_frame([192, 0, 2, 1], [198, 51, 100, 2], 8787, 443, &payload);
         let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
-        assert!(result.blocked, "source port 8787 must not bypass rules");
         assert!(!result.reason.contains("bypass"));
+        assert_eq!(result.action, Action::Monitor);
 
-        // Destination management port remains exempt (both directions of an
-        // existing flow use the flow server port).
+        // Destination management port remains exempt in both directions.
         let frame = tcp_frame([192, 0, 2, 1], [198, 51, 100, 2], 50000, 8787, &payload);
         let result = engine.process_link_frame(LinkType::Ethernet, &frame, None);
-        assert!(!result.blocked);
         assert!(result.reason.contains("bypass"));
         let reply = tcp_frame([198, 51, 100, 2], [192, 0, 2, 1], 8787, 50000, &payload);
         let result = engine.process_link_frame(LinkType::Ethernet, &reply, None);
-        assert!(!result.blocked);
         assert!(result.reason.contains("bypass"));
     }
 
@@ -1002,148 +836,9 @@ mod tests {
     fn malformed_frames_are_allowed_and_counted() {
         let engine = engine(Config::default());
         let result = engine.process_link_frame(LinkType::Ethernet, &[1, 2, 3], None);
-        assert!(!result.blocked);
+        assert_eq!(result.action, Action::Allow);
         assert!(result.malformed);
         let status = engine.telemetry.metrics.snapshot(0);
         assert_eq!(status.parse_errors, 1);
-    }
-
-    fn ipv6_udp_l3(
-        src: [u8; 16],
-        dst: [u8; 16],
-        sport: u16,
-        dport: u16,
-        payload: &[u8],
-    ) -> Vec<u8> {
-        let udp_len = 8 + payload.len();
-        let mut packet = vec![0u8; 40 + udp_len];
-        packet[0] = 0x60;
-        packet[4..6].copy_from_slice(&(udp_len as u16).to_be_bytes());
-        packet[6] = 17;
-        packet[7] = 64;
-        packet[8..24].copy_from_slice(&src);
-        packet[24..40].copy_from_slice(&dst);
-        packet[40..42].copy_from_slice(&sport.to_be_bytes());
-        packet[42..44].copy_from_slice(&dport.to_be_bytes());
-        packet[44..46].copy_from_slice(&(udp_len as u16).to_be_bytes());
-        packet[48..].copy_from_slice(payload);
-        packet
-    }
-
-    fn endpoint_policy_config(mode: Mode) -> Config {
-        use crate::config::EndpointPolicyConfig;
-        let mut config = Config::default();
-        config.general.mode = mode;
-        config.endpoint_policies = vec![EndpointPolicyConfig {
-            id: "udp-v6".into(),
-            description: "IPv6 UDP enrolled endpoint".into(),
-            action: Action::Drop,
-            dst_cidrs: vec!["2001:db8::42/128".into()],
-            dst_ports: vec![8388],
-            transports: vec!["udp".into()],
-            source: "test".into(),
-            owner: "test".into(),
-            scope: "test".into(),
-            reason: "verified endpoint".into(),
-            ..Default::default()
-        }];
-        config
-    }
-
-    #[test]
-    fn endpoint_policy_enforces_ipv6_udp_and_counts_actual_drops() {
-        let enforce_engine = engine(endpoint_policy_config(Mode::Enforce));
-        let packet = ipv6_udp_l3(
-            [
-                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
-            ],
-            [
-                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42,
-            ],
-            50000,
-            8388,
-            b"opaque-udp-payload",
-        );
-        let result = enforce_engine.process_l3_frame(&packet, None);
-        assert!(result.blocked, "IPv6 UDP endpoint policy must drop");
-        assert_eq!(result.matched_rule.as_deref(), Some("endpoint:udp-v6"));
-        let stats = enforce_engine.rules().current().endpoint_policy_stats();
-        assert_eq!(stats[0].matched_flows, 1);
-        assert_eq!(stats[0].blocked_flows, 1);
-        assert_eq!(stats[0].would_block_flows, 0);
-        // A TCP flow to the same endpoint is outside the UDP transport scope.
-        let mut config = endpoint_policy_config(Mode::Enforce);
-        config.endpoint_policies[0].transports = vec!["tcp".into()];
-        let tcp_scoped = engine(config);
-        let result = tcp_scoped.process_l3_frame(&packet, None);
-        assert!(
-            !result.blocked,
-            "UDP must not match a TCP-scoped endpoint policy"
-        );
-    }
-
-    #[test]
-    fn endpoint_policy_expiry_uses_deterministic_replay_clock() {
-        let mut config = endpoint_policy_config(Mode::Enforce);
-        config.endpoint_policies[0].expires_ms = Some(1_700_000_000_500);
-        let engine = engine(config);
-        engine.set_replay_clock(true);
-        let before = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_000);
-        let after = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_001_000);
-        let packet = ipv6_udp_l3(
-            [
-                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
-            ],
-            [
-                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42,
-            ],
-            50000,
-            8388,
-            b"before-expiry",
-        );
-        let result = engine.process_l3_frame(&packet, Some(before));
-        assert!(result.blocked, "policy must apply before expires_ms");
-        let expired_packet = ipv6_udp_l3(
-            [
-                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11,
-            ],
-            [
-                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42,
-            ],
-            50001,
-            8388,
-            b"after-expiry",
-        );
-        let result = engine.process_l3_frame(&expired_packet, Some(after));
-        assert!(
-            !result.blocked,
-            "expired policy must be inert using capture clock"
-        );
-        let stats = engine.rules().current().endpoint_policy_stats();
-        assert_eq!(stats[0].matched_flows, 1);
-        assert_eq!(stats[0].blocked_flows, 1);
-    }
-
-    #[test]
-    fn endpoint_policy_monitor_counts_would_block_not_actual_drop() {
-        let engine = engine(endpoint_policy_config(Mode::Monitor));
-        let packet = ipv6_udp_l3(
-            [
-                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
-            ],
-            [
-                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42,
-            ],
-            50000,
-            8388,
-            b"opaque-udp-payload",
-        );
-        let result = engine.process_l3_frame(&packet, None);
-        assert!(!result.blocked);
-        assert_eq!(result.action, Action::Drop);
-        let stats = engine.rules().current().endpoint_policy_stats();
-        assert_eq!(stats[0].matched_flows, 1);
-        assert_eq!(stats[0].blocked_flows, 0);
-        assert_eq!(stats[0].would_block_flows, 1);
     }
 }

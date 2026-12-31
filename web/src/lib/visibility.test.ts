@@ -26,9 +26,9 @@ describe('visibility aggregation', () => {
     expect(summarizeVisibility([]).flows).toBe(0);
   });
 });
-import { visibilityGroups, matchesVisibility, historyGroups, abstentionReason } from './visibility';
+import { visibilityGroups, matchesVisibility, abstentionReason } from './visibility';
 
-describe('visibility drilldown and history', () => {
+describe('visibility drilldown', () => {
   it('deduplicates overlapping finding groups and filters the same flow', () => {
     const f = flow(10, [
       { ...finding('tls'), family: 'tls' },
@@ -47,13 +47,5 @@ describe('visibility drilldown and history', () => {
     expect(abstentionReason(incomplete)).toBe('Incomplete flow');
     expect(abstentionReason(weak)).toBe('Weak evidence only');
     expect(abstentionReason(flow(3, []))).toBe('No qualifying finding');
-  });
-  it('counts persisted identities by run plus instance and groups by zone', () => {
-    const record = { run_id: 'run-a', flow_instance_id: 1, ended_ms: 1, upload_bytes: 10, download_bytes: 5, protocols: ['tls'], zone: null };
-    const secondRun = { ...record, run_id: 'run-b', zone: 'lan' };
-    expect(historyGroups([record, record, secondRun])).toEqual([
-      { label: 'lan', flows: 1, bytes: 15 }, { label: 'Not recorded', flows: 1, bytes: 15 },
-    ]);
-    expect(historyGroups([record, secondRun])).toHaveLength(2);
   });
 });

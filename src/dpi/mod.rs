@@ -1431,7 +1431,7 @@ mod tests {
     }
 
     #[test]
-    fn opaque_stream_is_neutral_port_independent_and_not_auto_blocked() {
+    fn opaque_stream_is_neutral_port_independent_and_not_flagged() {
         let data = pseudo_random(1500, 12345);
         let mut a = input(&data, &[]);
         a.server_port = 39999;

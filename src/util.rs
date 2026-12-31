@@ -18,7 +18,7 @@ pub fn now_ms() -> u64 {
 
 /// Random hex identifier sourced from the OS CSPRNG. Fails closed (panics)
 /// rather than silently degrading to a predictable time/PID fallback, since
-/// this helper creates session IDs, CSRF tokens and WireGuard peer IDs.
+/// this helper creates session IDs and CSRF tokens.
 pub fn random_hex(bytes: usize) -> String {
     let mut data = vec![0u8; bytes];
     fill_random(&mut data);

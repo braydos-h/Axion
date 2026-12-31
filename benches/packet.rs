@@ -4,7 +4,7 @@ use std::time::SystemTime;
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
 
-use axion::config::{Config, Mode};
+use axion::config::Config;
 use axion::engine::Engine;
 use axion::packet::{parse_ethernet, LinkType};
 use axion::protocols::dns::parse_dns;
@@ -113,13 +113,10 @@ fn benchmarks(c: &mut Criterion) {
         })
     });
 
-    let mut config = Config::default();
-    config.general.mode = Mode::Monitor;
-    config.firewall.bypass_cidrs.clear();
-    config.firewall.bypass_tcp_ports.clear();
+    let config = Config::default();
     let telemetry = Arc::new(Telemetry::new(10, 1000, 64));
     let rules = RuleStore::new("bench.toml".into(), &config).unwrap();
-    let engine = Engine::new(Arc::new(config), rules, telemetry, false, "bench").unwrap();
+    let engine = Engine::new(Arc::new(config), rules, telemetry, "bench").unwrap();
     // Prime the flow and classification path.
     engine.process_link_frame(LinkType::Ethernet, &tls_frame, Some(SystemTime::now()));
     c.bench_function("engine_packet_existing_flow", |b| {

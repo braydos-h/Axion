@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Thanks for reporting. Do not include real secrets, production packet captures or personal traffic data.
-        Use the Security Advisory link for vulnerabilities.
+        Use the Security Advisory link for vulnerabilities. Axion is a passive, detection-only DPI sensor.
   - type: input
     id: version
     attributes:
@@ -20,12 +20,12 @@ body:
     attributes:
       label: Area
       options:
-        - Capture / NFQUEUE enforcement
+        - Capture / passive observation
         - Detection / parser / rules
         - Operator console
         - Management API / auth
-        - PCAP Lab / Demo Lab / inspect
-        - Config / packaging / CLI
+        - PCAP Lab / inspect
+        - Config / packaging / installer / CLI
         - Documentation
     validations:
       required: true

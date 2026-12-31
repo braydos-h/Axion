@@ -228,7 +228,7 @@ pub(crate) fn ethernet_metadata(frame: &[u8]) -> Option<(u16, Option<u16>)> {
     (header.ethertype >= 0x0600).then_some((header.ethertype, header.vlan))
 }
 
-/// Parse a raw IP packet, as delivered by NFQUEUE or a DLT_RAW capture.
+/// Parse a raw IP packet from a DLT_RAW capture or encapsulated input.
 pub fn parse_l3(buf: &[u8], timestamp: Option<SystemTime>) -> ParseOutcome<'_> {
     match buf.first().map(|b| b >> 4) {
         Some(4) => ip::parse_v4(buf, timestamp, None),

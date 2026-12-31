@@ -704,7 +704,6 @@ hr {
 .badge.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); background: var(--danger-soft); }
 .badge.info { color: var(--info); border-color: color-mix(in srgb, var(--info) 45%, var(--line)); background: color-mix(in srgb, var(--info) 10%, transparent); }
 .badge.accent { color: var(--accent-strong); border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); background: var(--accent-soft); }
-.badge.demo { background: #f0b95b; color: #2a1d00; border-color: transparent; }
 .badge.plain { text-transform: none; letter-spacing: 0; font-family: var(--font-mono); font-weight: 500; }
 .pill {
   display: inline-flex;
@@ -720,7 +719,6 @@ hr {
   margin: 1px 3px 1px 0;
   white-space: nowrap;
 }
-.pill.proxy, .pill.drop, .pill.reject { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); background: var(--danger-soft); }
 .pill.allow { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); background: var(--ok-soft); }
 .pill.monitor, .pill.log { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); background: var(--warn-soft); }
 .pill.heuristic {
@@ -870,25 +868,11 @@ td.empty-row {
   color: var(--text-2);
 }
 .sidebar .notice { display: block; }
-.demo-ribbon > .grow { flex: 1 1 380px; }
-.demo-ribbon > .muted { flex: 1 1 100%; }
 .notice.info { border-color: color-mix(in srgb, var(--info) 35%, var(--line)); background: color-mix(in srgb, var(--info) 8%, var(--panel)); }
 .notice.warn { border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); background: var(--warn-soft); color: var(--text); }
 .notice.danger { border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); background: var(--danger-soft); color: var(--text); }
 .notice.ok { border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); background: var(--ok-soft); }
 .notice strong { color: var(--text); }
-.demo-ribbon {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 9px 12px;
-  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
-  border-radius: var(--radius-sm);
-  background: linear-gradient(90deg, var(--warn-soft), transparent);
-  font-size: 12.5px;
-  color: var(--text-2);
-}
 .dirty-dot {
   width: 7px;
   height: 7px;
@@ -1418,25 +1402,6 @@ pre.code-block {
   .drawer { position: static; width: 100%; border: 0; box-shadow: none; background: #fff; color: #111; }
   .drawer-body { overflow: visible; padding: 0; }
   body { background: #fff; color: #111; }
-}
-
-/* Integration DNS breakdown */
-.split-bar {
-  display: flex;
-  width: 100%;
-  height: 14px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--panel-2);
-  border: 1px solid var(--line);
-}
-.split-allowed {
-  background: var(--chart-1);
-  min-width: 0;
-}
-.split-blocked {
-  background: var(--chart-5);
-  min-width: 0;
 }
 
 /* Console layout and progressive disclosure */

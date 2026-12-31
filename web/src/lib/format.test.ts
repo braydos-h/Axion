@@ -60,8 +60,6 @@ describe('format helpers', () => {
 
   it('maps actions to tones', () => {
     expect(actionTone('allow')).toBe('ok');
-    expect(actionTone('drop')).toBe('danger');
-    expect(actionTone('reject')).toBe('danger');
     expect(actionTone('monitor')).toBe('warn');
     expect(actionTone('log')).toBe('warn');
     expect(actionTone('unknown')).toBe('neutral');

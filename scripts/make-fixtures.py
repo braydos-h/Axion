@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate deterministic pcap/pcapng fixtures for Axion tests and demos.
+"""Generate deterministic pcap/pcapng fixtures for Axion tests and offline fixtures.
 
 No third-party packages are used. Every packet is built from first principles so
 the fixtures remain reviewable and reproducible.
@@ -377,7 +377,7 @@ def main() -> None:
 
     # Protocol-neutral opaque-encrypted-stream controls: high-entropy TCP (on a
     # nonstandard port), segmented TCP, UDP datagrams, and short/low-entropy
-    # negatives. None of these may be attributed to VMess/Shadowsocks or blocked.
+    # negatives. None of these may be attributed to VMess/Shadowsocks or flagged by the builtin monitor.
     opaque_tcp = opaque_bytes(1500, 0x12345678)
     write_pcap_timed(os.path.join(FIXTURES, "opaque_tcp_nonstandard.pcap"), [
         (1_700_000_071, 1000, ethernet(tcp(
@@ -408,7 +408,7 @@ def main() -> None:
     write_pcap(os.path.join(FIXTURES, "proxy_socks4a_hostname.pcap"), [ethernet(
         tcp("192.0.2.10", "198.51.100.108", 50011, 1080,
             socks4a_request("example.org", 80, b"")))])
-    # SOCKS4 unterminated user field must never reach the request stage or auto-block.
+    # SOCKS4 unterminated user field must never reach the request stage or trigger the builtin monitor.
     write_pcap(os.path.join(FIXTURES, "negative_socks4_unterminated_user.pcap"), [ethernet(
         tcp("192.0.2.10", "198.51.100.108", 50012, 1080,
             bytes([4, 1, 0, 80, 198, 51, 100, 20]) + b"unterminated"))])
@@ -481,7 +481,7 @@ def main() -> None:
     ]
     write_pcap_timed(os.path.join(FIXTURES, "benign_tls_pair.pcap"), tls_pair_frames)
 
-    # Ordinary SSH and outer VPN handshakes: observable metadata, never auto-blocked.
+    # Ordinary SSH and outer VPN handshakes: observable metadata, never triggering the builtin monitor.
     # Nonstandard SSH port: default management bypass port 22 is intentionally
     # never captured/classified by the engine.
     ssh_frames = [

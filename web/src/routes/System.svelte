@@ -18,7 +18,7 @@
   import { router } from '../lib/router.svelte';
   import { toasts } from '../lib/toasts.svelte';
   import Modal from '../lib/Modal.svelte';
-  import type { Readiness, ValidationIssue } from '../lib/types';
+  import type { CaptureState, DoctorCheck, HostCapabilities, Readiness, ValidationIssue } from '../lib/types';
   import { formatBytes, formatDateTime, formatNumber, formatTime } from '../lib/format';
   import { isDegradedVisibility, readinessStateMeta } from '../lib/readiness';
   import { buildVpsProfile } from '../lib/vps';
@@ -65,9 +65,13 @@
     repository: string;
     releases: string;
     debug: boolean;
-    mode?: string;
-    demo_only?: boolean;
-    outbound_update_check?: boolean;
+    mode: string;
+  }
+  interface DoctorPayload {
+    checks: DoctorCheck[];
+    interfaces: Array<{ name: string; operstate: string; ipv4: string[]; ipv6: string[] }>;
+    capabilities: HostCapabilities;
+    capture: CaptureState;
   }
 
   type TabId = 'config' | 'logs' | 'audit' | 'backups' | 'diagnostics';
@@ -98,6 +102,8 @@
   let about = $state<About | null>(null);
   let readiness = $state<Readiness | null>(null);
   let readinessError = $state<string | null>(null);
+  let doctor = $state<DoctorPayload | null>(null);
+  let doctorError = $state<string | null>(null);
 
   async function loadConfig() {
     try {
@@ -165,6 +171,16 @@
     }
   }
 
+  async function loadDoctor() {
+    try {
+      doctor = await apiFetch<DoctorPayload>('/api/v1/system/doctor');
+      doctorError = null;
+    } catch (err) {
+      doctor = null;
+      doctorError = err instanceof Error ? err.message : 'Unable to load doctor checks';
+    }
+  }
+
   function switchTab(next: TabId) {
     tab = next;
     router.setQuery({ tab: next === 'config' ? undefined : next });
@@ -174,6 +190,7 @@
     if (next === 'diagnostics') {
       void loadAbout();
       void loadReadiness();
+      void loadDoctor();
     }
   }
 
@@ -195,6 +212,7 @@
     void loadConfig();
     void loadAbout();
     void loadReadiness();
+    void loadDoctor();
     void status.refresh();
   });
 
@@ -208,7 +226,11 @@
     if (next === 'logs') void loadLogs();
     if (next === 'audit') void loadAudit();
     if (next === 'backups') void loadBackups();
-    if (next === 'diagnostics') void loadAbout();
+    if (next === 'diagnostics') {
+      void loadAbout();
+      void loadReadiness();
+      void loadDoctor();
+    }
   });
 
   async function validateConfig() {
@@ -317,12 +339,13 @@
   const configCapture = $derived(config?.config?.capture ?? null);
   const configTelemetry = $derived(config?.config?.telemetry ?? null);
   const readinessMeta = $derived(readiness ? readinessStateMeta(readiness.state) : null);
+  const captureStatus = $derived(doctor?.capture ?? readiness?.capture ?? status.data?.capture ?? null);
+  const doctorFailures = $derived((doctor?.checks ?? []).filter((check) => check.status === 'fail').length);
+  const doctorWarnings = $derived((doctor?.checks ?? []).filter((check) => check.status === 'warn').length);
   const degraded = $derived(
     isDegradedVisibility(readiness) ||
       (liveMetrics
         ? (liveMetrics.capture_drops ?? 0) +
-            (liveMetrics.queue_drops ?? 0) +
-            (liveMetrics.enforcement_errors ?? 0) +
             (liveMetrics.budget_exhaustions ?? 0) +
             (liveMetrics.parser_truncations ?? 0) +
             (liveMetrics.reassembly_truncations ?? 0) >
@@ -351,8 +374,6 @@
       historySeconds:
         typeof configTelemetry?.history_seconds === 'number' ? configTelemetry.history_seconds : null,
       captureDrops: readiness?.capture_drops ?? liveMetrics?.capture_drops ?? 0,
-      queueDrops: readiness?.queue_drops ?? liveMetrics?.queue_drops ?? 0,
-      enforcementErrors: readiness?.enforcement_errors ?? liveMetrics?.enforcement_errors ?? 0,
       budgetExhaustions: readiness?.budget_exhaustions ?? liveMetrics?.budget_exhaustions ?? 0,
       parserTruncations: readiness?.parser_truncations ?? liveMetrics?.parser_truncations ?? 0,
       reassemblyTruncations:
@@ -371,7 +392,7 @@
     <p>Configuration, logs, audit trail, backups and a redacted support bundle. Secrets never leave the host except through your own configuration edits.</p>
   </div>
   <div class="page-actions">
-    <button class="btn" onclick={() => { void loadConfig(); void loadReadiness(); void status.refresh(); if (tab === 'logs') void loadLogs(); if (tab === 'audit') void loadAudit(); if (tab === 'backups') void loadBackups(); if (tab === 'diagnostics') { void loadAbout(); void loadReadiness(); } }}>
+    <button class="btn" onclick={() => { void loadConfig(); void loadReadiness(); void loadDoctor(); void status.refresh(); if (tab === 'logs') void loadLogs(); if (tab === 'audit') void loadAudit(); if (tab === 'backups') void loadBackups(); if (tab === 'diagnostics') { void loadAbout(); void loadReadiness(); void loadDoctor(); } }}>
       <RefreshCw size={14} /> Refresh
     </button>
   </div>
@@ -383,7 +404,7 @@
     <div class="grow">
       <strong>Degraded visibility.</strong>
       {vpsProfile.degradedReasons.length > 0 ? vpsProfile.degradedReasons.join(' · ') : 'Dropped or truncated samples reduce visibility.'}
-      Classifications and policy previews can miss traffic. Review the small-VPS profile in <a href="#/system?tab=diagnostics">About &amp; diagnostics</a> and the data path in <a href="#/capture">Capture &amp; Enforcement</a>.
+      Classifications and rule simulations can miss traffic. Review the small-VPS profile in <a href="#/system?tab=diagnostics">About &amp; diagnostics</a> and the data path in <a href="#/capture">Capture</a>.
     </div>
   </div>
 {/if}
@@ -466,7 +487,7 @@
           <div class="notice info small"><span>The token value is replaced with <span class="code-inline">"__AXION_REDACTED__"</span> in this editor. Leave that placeholder unchanged to keep the current token, or type a new token to rotate it.</span></div>
         {/if}
         <textarea class="textarea code" spellcheck="false" bind:value={raw} disabled={!session.canManage} aria-label="TOML configuration"></textarea>
-        <p class="hint">Raw TOML edits preserve comments and are validated with the same parser as <span class="code-inline">axion config check</span>. A backup is written before every successful apply. Capture, firewall/queue, API and limit changes report as restart-required rather than silently half-applying.</p>
+        <p class="hint">Raw TOML edits preserve comments and are validated with the same parser as <span class="code-inline">axion config check</span>. A backup is written before every successful apply. Policy and threshold changes hot-apply; capture, API and limit changes report as restart-required rather than silently half-applying.</p>
       </div>
     </section>
   </div>
@@ -627,12 +648,12 @@
         <div class="card">
           <div class="kpi-label">Drops, budget &amp; expiration counters</div>
           <dl class="kv mt-8">
-            <dt>Capture / queue drops</dt><dd class="mono">{readiness?.capture_drops ?? liveMetrics?.capture_drops ?? 0} / {readiness?.queue_drops ?? liveMetrics?.queue_drops ?? 0}</dd>
-            <dt>Enforcement errors</dt><dd class="mono">{readiness?.enforcement_errors ?? liveMetrics?.enforcement_errors ?? 0}</dd>
+            <dt>Capture / fragment drops</dt><dd class="mono">{readiness?.capture_drops ?? liveMetrics?.capture_drops ?? 0} / {readiness?.fragment_drops ?? liveMetrics?.fragment_drops ?? 0}</dd>
             <dt>Budget exhaustions</dt><dd class="mono">{readiness?.budget_exhaustions ?? liveMetrics?.budget_exhaustions ?? 0}</dd>
             <dt>Parser / reassembly truncations</dt><dd class="mono">{readiness?.parser_truncations ?? liveMetrics?.parser_truncations ?? 0} / {readiness?.reassembly_truncations ?? liveMetrics?.reassembly_truncations ?? 0}</dd>
             <dt>Flow expirations / ambiguities</dt><dd class="mono">{readiness?.flow_expirations ?? liveMetrics?.flow_expirations ?? 0} / {readiness?.ambiguities ?? liveMetrics?.ambiguities ?? 0}</dd>
             <dt>Flow table reuses / finalized</dt><dd class="mono">{liveMetrics?.flow_reuses ?? 0} / {readiness?.finalized_flows ?? liveMetrics?.finalized_flows ?? 0}</dd>
+            <dt>Finalized dropped / events dropped</dt><dd class="mono">{readiness?.finalized_dropped ?? 0} / {readiness?.events_dropped ?? 0}</dd>
           </dl>
         </div>
         <div class="card">
@@ -667,6 +688,74 @@
 
   <div class="grid two mt-16">
     <section class="panel">
+      <div class="panel-head">
+        <div>
+          <h3>Capture status</h3>
+          <div class="sub">Passive detection-only capture on this host</div>
+        </div>
+        <span class="badge {captureStatus?.running ? 'ok' : captureStatus?.last_error ? 'danger' : ''}">
+          {captureStatus?.running ? 'Running' : captureStatus?.last_error ? 'Error' : 'Stopped'}
+        </span>
+      </div>
+      <div class="panel-body stack">
+        {#if captureStatus?.last_error}
+          <div class="notice danger small"><TriangleAlert size={14} /><span>{captureStatus.last_error}</span></div>
+        {/if}
+        {#if captureStatus}
+          <dl class="kv">
+            <dt>Source</dt><dd class="mono">{captureStatus.source || '—'}</dd>
+            <dt>Interface</dt><dd class="mono">{readiness?.interface ?? '—'}</dd>
+            <dt>Backend</dt><dd class="mono">{readiness?.backend ?? status.data?.backend ?? '—'}</dd>
+            <dt>Workers</dt><dd class="mono">{captureStatus.workers}</dd>
+            <dt>Capture drops</dt><dd class="mono">{formatNumber(captureStatus.drops)}</dd>
+            <dt>State</dt><dd>{captureStatus.finished ? 'finished' : captureStatus.running ? 'capturing' : 'stopped'}</dd>
+          </dl>
+        {:else}
+          <p class="muted small">Capture status unavailable.</p>
+        {/if}
+        <div class="row wrap">
+          <a class="btn small ghost" href="#/capture">Open Capture</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <h3>Doctor checks</h3>
+          <div class="sub">{doctorFailures} failure(s) · {doctorWarnings} warning(s)</div>
+        </div>
+        <button class="btn small ghost" type="button" onclick={() => void loadDoctor()}><RefreshCw size={13} /> Recheck</button>
+      </div>
+      <div class="panel-body stack tight">
+        {#if doctorError}
+          <div class="notice warn small"><TriangleAlert size={14} /><span>{doctorError}</span></div>
+        {:else if !doctor}
+          <div class="skeleton" style="height: 100px"></div>
+        {:else}
+          {#each doctor.checks as check (check.id)}
+            <div class="notice {check.status === 'fail' ? 'danger' : check.status === 'warn' ? 'warn' : check.status === 'pass' ? 'ok' : 'info'} small">
+              {#if check.status === 'fail'}<TriangleAlert size={14} />{:else if check.status === 'pass'}<CheckCircle2 size={14} />{:else}<span class="dot"></span>{/if}
+              <div class="grow">
+                <span class="strong">{check.title}</span>
+                <span class="badge {check.status === 'pass' ? 'ok' : check.status === 'fail' ? 'danger' : check.status === 'warn' ? 'warn' : 'info'}">{check.status}</span>
+                <div class="muted wrap-any">{check.detail}</div>
+                {#if check.fix && check.status !== 'pass'}<div class="mono small wrap-any">{check.fix}</div>{/if}
+              </div>
+            </div>
+          {/each}
+          {#if doctor.capabilities}
+            <div class="small muted">
+              {doctor.capabilities.is_root ? 'root' : `uid ${doctor.capabilities.uid}`} · CAP_NET_RAW {doctor.capabilities.cap_net_raw ? 'yes' : 'no'} · libpcap {doctor.capabilities.libpcap_present ? 'yes' : 'no'}
+            </div>
+          {/if}
+        {/if}
+      </div>
+    </section>
+  </div>
+
+  <div class="grid two mt-16">
+    <section class="panel">
       <div class="panel-head"><h3>About this build</h3></div>
       <div class="panel-body">
         {#if about}
@@ -675,10 +764,9 @@
             <dt>Commit</dt><dd class="mono">{about.commit}</dd>
             <dt>Target</dt><dd class="mono">{about.target}</dd>
             <dt>License</dt><dd>{about.license}</dd>
-            <dt>Mode</dt><dd>{about.mode ?? status.data?.mode ?? '—'}{about.demo_only ? ' (demo-only)' : ''}</dd>
+            <dt>Mode</dt><dd>{about.mode ?? status.data?.mode ?? 'detect'}</dd>
             <dt>Repository</dt><dd><a href={about.repository} target="_blank" rel="noreferrer">{about.repository}</a></dd>
             <dt>Releases</dt><dd><a href={about.releases} target="_blank" rel="noreferrer">GitHub Releases ↗</a></dd>
-            <dt>Update check</dt><dd>{about.outbound_update_check ? 'Periodic checks enabled (opt-in)' : 'Off by default'} · <a href="#/updates">Manage updates</a></dd>
           </dl>
         {:else}
           <p class="muted">Build information unavailable.</p>
@@ -691,7 +779,7 @@
     <section class="panel">
       <div class="panel-head"><h3>Support bundle</h3></div>
       <div class="panel-body stack">
-        <p class="small muted">Download a single JSON file with build info, redacted configuration, rules, metrics, capabilities, interfaces, preflight checks, recent logs and audit records. Tokens and webhook secrets are excluded — verify before sharing publicly.</p>
+        <p class="small muted">Download a single JSON file with build info, redacted configuration, rules, metrics, capabilities, interfaces, preflight checks, recent logs and audit records. Tokens are excluded — verify before sharing publicly.</p>
         <div><button class="btn primary" onclick={() => void downloadDiagnostics()}><Download size={14} /> Download redacted diagnostics</button></div>
         <div class="notice info small"><FileText size={14} /><span>The bundle is generated locally by this Axion instance and contains no payload bytes.</span></div>
         <div class="notice warn small"><Shield size={14} /><span>Detection logs still contain addresses, SNI/DNS names and rule evidence. Treat the bundle as sensitive operational data.</span></div>
@@ -720,18 +808,12 @@
       {#if configRisk.sections.length > 0}
         <p class="small muted">Changed sections: <span class="mono">{configRisk.sections.join(', ')}</span></p>
       {/if}
-      {#if configRisk.armsEnforcement}
-        <div class="notice danger" role="alert">
-          <TriangleAlert size={15} />
-          <span>For controlled arming with impact preview, timed rollback and emergency disarm, use <a href="#/capture">Capture &amp; Enforcement</a> instead of raw configuration.</span>
-        </div>
-      {/if}
-      <p class="small muted">A backup is written before applying. Changes to capture, firewall/queue, API, WireGuard or limits are reported as restart-required; mode and policy changes hot-apply.</p>
+      <p class="small muted">A backup is written before applying. Policy and threshold changes hot-apply; capture, API or limit changes are reported as restart-required.</p>
       <div class="row between">
         <button class="btn" onclick={() => (confirmConfigApply = false)} disabled={!!configBusy}>Cancel</button>
-        <button class={configRisk.armsEnforcement ? 'btn danger' : 'btn primary'} onclick={() => void applyConfig()} disabled={!!configBusy}>
+        <button class="btn primary" onclick={() => void applyConfig()} disabled={!!configBusy}>
           {#if configBusy === 'apply'}<span class="spinner"></span>{/if}
-          {configRisk.armsEnforcement ? 'Confirm and arm enforcement' : 'Confirm and apply'}
+          Confirm and apply
         </button>
       </div>
     </div>

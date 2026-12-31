@@ -18,7 +18,7 @@ export function summarizeVisibility(flows: Flow[]) {
     encrypted: { flows: 0, bytes: 0 }, plaintext: { flows: 0, bytes: 0 },
     mixed: { flows: 0, bytes: 0 }, unknown: { flows: 0, bytes: 0 },
   };
-  let identified = 0, deterministic = 0, structural = 0, weak = 0, eligible = 0, endpoints = 0;
+  let identified = 0, deterministic = 0, structural = 0, weak = 0;
   for (const flow of unique) {
     const state = states[encryptionObservation(flow)];
     state.flows++;
@@ -28,10 +28,8 @@ export function summarizeVisibility(flows: Flow[]) {
     if (findings.some(f => f.evidence_strength === 'deterministic_parser')) deterministic++;
     if (findings.some(f => f.evidence_strength === 'structural_heuristic')) structural++;
     if (findings.some(f => f.evidence_strength === 'weak_heuristic')) weak++;
-    if (findings.some(f => f.auto_action_eligible && f.evidence_strength === 'deterministic_parser' && f.category === 'proxy' && f.confidence > 0)) eligible++;
-    if (flow.matched_rule?.startsWith('endpoint:')) endpoints++;
   }
-  return { flows: unique.length, bytes: unique.reduce((n, f) => n + Math.max(0, f.total_bytes || 0), 0), states, identified, insufficient: unique.length - identified, deterministic, structural, weak, eligible, endpoints };
+  return { flows: unique.length, bytes: unique.reduce((n, f) => n + Math.max(0, f.total_bytes || 0), 0), states, identified, insufficient: unique.length - identified, deterministic, structural, weak };
 }
 
 
@@ -75,31 +73,4 @@ export function visibilityGroups(flows: Flow[], kind: 'family' | 'strength' | 'z
     }
   }
   return [...counts.values()].sort((a, b) => b.flows - a.flows || a.label.localeCompare(b.label));
-}
-
-export interface VisibilityHistoryRecord {
-  run_id: string;
-  flow_instance_id: number;
-  ended_ms: number;
-  upload_bytes: number;
-  download_bytes: number;
-  protocols: string[];
-  zone: string | null;
-}
-
-/** Deduplicate persisted flow instances by run and ID. No evidence is reconstructed. */
-export function historyGroups(records: VisibilityHistoryRecord[]) {
-  const seen = new Set<string>();
-  const groups = new Map<string, { label: string; flows: number; bytes: number }>();
-  for (const record of records) {
-    const key = JSON.stringify([record.run_id, record.flow_instance_id]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const label = record.zone || 'Not recorded';
-    const item = groups.get(label) ?? { label, flows: 0, bytes: 0 };
-    item.flows++;
-    item.bytes += Math.max(0, record.upload_bytes || 0) + Math.max(0, record.download_bytes || 0);
-    groups.set(label, item);
-  }
-  return [...groups.values()].sort((a, b) => b.flows - a.flows || a.label.localeCompare(b.label));
 }

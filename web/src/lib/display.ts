@@ -2,22 +2,22 @@ export const displayModes = ['compact', 'standard', 'advanced'] as const;
 export type DisplayMode = (typeof displayModes)[number];
 
 export const sections = {
-  overview: { traffic: 1, recent: 1, pihole: 2 },
+  overview: { traffic: 1, recent: 1 },
   flows: { filters: 2 },
-  detections: { filters: 2, feedback: 1, compatibilityFields: 1, corpus: 2, regressions: 2 },
+  detections: { filters: 2, feedback: 1 },
   flow: { findings: 1, transport: 1, application: 1, fingerprints: 2, trace: 1, parser: 2, raw: 2 },
-  detection: { findings: 1, evidence: 1, correlation: 2 },
+  detection: { findings: 1, evidence: 1 },
   pcap: { samples: 1, flowProtocol: 1, flowFingerprints: 2, flowEvidence: 2, eventEvidence: 2 },
 } as const;
 export type DisplayScope = keyof typeof sections;
 
 export const optionalColumns = {
   flows: {
-    seen: ['Last seen', 1], target: ['SNI / host / DNS', 1], dns: ['DNS correlation', 2],
+    seen: ['Last seen', 1], target: ['SNI / host / DNS', 1],
     bytes: ['Bytes', 1], rule: ['Matched rule', 1],
   },
   detections: {
-    time: ['Time', 1], dns: ['DNS correlation', 2], evidence: ['Evidence', 1],
+    time: ['Time', 1], evidence: ['Evidence', 1],
     rule: ['Rule', 1], feedback: ['Local feedback', 1],
   },
   overview: { target: ['SNI / host', 1], bytes: ['Bytes', 1] },

@@ -1,41 +1,84 @@
-# AUSCERT2027 research work in progress
+# AUSCERT2027 research notes
 
 ## Research question
 
-How trustworthy are network security decisions when an inspection engine has incomplete visibility into encrypted traffic? Supporting questions are which outer layers are observed, what the findings prove, when the engine abstains, and whether a disposition was actually enforced. This small controlled study provides only preliminary outer-protocol observations and does not answer these questions generally.
+How trustworthy are network security decisions when an inspection engine has
+incomplete visibility into encrypted traffic? Supporting questions are which
+outer layers are observed, what the findings prove, when the engine abstains and
+what a label-only disposition means. This small controlled study provides only
+preliminary outer-protocol observations and does not answer these questions
+generally.
 
 ## Method and data provenance
 
-The browser runner drives Playwright against temporary loopback HTTP/TLS origins. The origin independently records request results, HTTP version, TLS version and server-side socket identity; sessions, connections and requests are distinct. See [browser methodology](../RESEARCH-METHODOLOGY.md) and [browser lab](../BROWSER-LAB.md). A session or replay is not an independent flow. Cohorts are assigned at run level; workload overlap across runs is still possible.
+The archived browser runner drove Playwright against temporary loopback HTTP/TLS
+origins. The origin independently recorded request results, HTTP version, TLS
+version and server-side socket identity; sessions, connections and requests are
+distinct. A session or replay is not an independent flow. Cohorts were assigned
+at run level; workload overlap across runs is still possible. See
+[research methodology](../RESEARCH-METHODOLOGY.md).
 
-The earlier workload-only smoke report [auscert-browser-smoke-wsl-bounded-20261230](../../lab/reports/auscert-browser-smoke-wsl-bounded-20261230/browser-report.md) did not run Axion. The later correlated report was produced on WSL2 Linux 6.18.58.1, Python 3.14.4 and Playwright 1.51.0 using an experimental Ubuntu 24.04 Chromium fallback on Ubuntu 26.04. Hardware model, CPU utilization and peak memory were not measured for that browser run. A separate single offline command, `/usr/bin/time -f "elapsed_seconds=%e max_rss_kib=%M cpu_percent=%P" target/release/axion inspect --pcap tests/fixtures/benign_tls.pcap --json`, reported 0.06 s elapsed and 8,088 KiB maximum RSS on this WSL host. This tiny fixture and one run are not a throughput benchmark or a measurement of feature overhead.
+The browser workload harness, its lab reports and per-session artifacts are not
+shipped in this detection-only tree. The sanitized aggregate retained at
+[browser-heldout-small-sanitized.json](browser-heldout-small-sanitized.json)
+records the held-out run counts, binary digest and warnings.
 
 ## Measured results and limitations
 
-The controlled development report [browser-correlation-h2-final-wsl-20261230](../../lab/reports/browser-correlation-h2-final-wsl-20261230/browser-report.md) scheduled 20 Chromium sessions: 16 completed and four were unsupported. The origin independently recorded HTTP/2 over TLS 1.3 with ALPN `h2`; the matching HTTP/2 capture was partial and was not eligible for classification scoring. Twenty-two server-confirmed connections were matched to Axion replay flows. Only two met the preliminary capture-completeness criteria; a subsequent review found additional truncation counters needed checking, so this older run is not used as a final scored result. Both contained the independently expected outer protocol, one HTTP/1.1 and one TLS. Twenty flow observations were excluded as partial. These two observations do not support a general accuracy or false-positive claim, and protocol labels are multilabel outer-protocol observations rather than exhaustive inner-application labels.
+An earlier controlled development run scheduled 20 Chromium sessions (16
+completed, four unsupported). The matching HTTP/2 capture was partial and not
+eligible for classification scoring; only a small subset met strict
+capture-completeness criteria and those observations do not support a general
+accuracy or false-positive claim.
 
-The WSL test used an isolated user and network namespace and a temporary offline replay configuration that clears Axion's default loopback CIDR bypass. It does not show what an unmodified Axion instance monitors on loopback. The report records the executable digest, dirty worktree status and source commit; the binary identified itself as Axion 2.4.0. Server and browser ran on one machine. Both configured VPS SSH aliases accepted noninteractive connections, but no cross-host browser validation has been performed. HTTP/3, media, browser caching and normal background activity remained unsupported in this run.
+The held-out isolated WSL run `browser-correlation-small-verified-wsl-20261230`
+used seed 2028, Chromium 134.0.6998.35 and Axion 2.4.3. Of 100 scheduled
+sessions, 90 completed and ten were unsupported (five HTTP/3 and five
+normal-background scenarios). The run recorded 108 origin-connection
+observations; 103 matched Axion offline replay flows. Fifteen observations passed
+strict capture criteria, and all 15 contained the expected observable outer
+protocol: ten HTTP/1.1 and five TLS. Ninety-three were excluded as partial or
+unavailable. Sessions, requests and flows are not interchangeable; multiple
+flows in one workload can be correlated. These positive observations do not
+establish precision, Internet-wide accuracy, a calibrated score or a
+false-positive rate.
 
-No live policy or actual enforcement measurement was made. Offline replay policy outcomes are simulated, not enforced; endpoint-policy decisions are not protocol identification. No false-positive rate can be estimated from these two positive outer-protocol observations. Live visibility is an operational snapshot without independently verified ground truth and cannot establish accuracy. Existing synthetic fixtures are regression tests, not Internet-wide measurements.
+Each of the five scored TLS flows also carried Axion's `reality-suspected` label
+in the report. It is a weak heuristic, not proof of REALITY inside the
+controlled TLS origin and not a traffic action. This is a useful benign-control
+observation, but five correlated TLS flows are insufficient to estimate a
+general false-positive rate or establish the meaning of every possible rule that
+might match that label. Offline policy previews were label-only; actual traffic
+enforcement was not measured (this detection-only build has no enforcement).
 
-## Held-out small run
-
-The isolated WSL run `browser-correlation-small-verified-wsl-20261230` used seed 2028, Chromium 134.0.6998.35 and a private copy of Axion 2.4.3. Its [sanitized aggregate](browser-heldout-small-sanitized.json) records the binary SHA-256 and source commit; the worktree status was unavailable and is explicitly unknown. Source commit and binary digest are separate provenance facts and do not prove the binary was built from the displayed worktree. The original sanitized per-session files remain in the local `lab/reports/` directory, which this checkout ignores.
-
-Of 100 scheduled sessions, 90 completed and ten were unsupported (five HTTP/3 and five normal-background scenarios). HTTP/2, local media playback and browser caching each completed five sessions, verified independently by the controlled origin and browser. The run recorded 108 origin-connection observations; 103 matched Axion replay flows. Fifteen observations passed strict capture criteria, and all 15 contained the expected observable outer protocol: ten HTTP/1.1 and five TLS. Ninety-three were excluded as partial or unavailable. Sessions, requests and flows are not interchangeable; multiple flows in one workload can be correlated. These positive observations do not establish precision, Internet-wide accuracy, a calibrated score or a false-positive rate.
-
-Each of the five scored TLS flows also carried Axion's `reality-suspected` label in the report. It is a weak heuristic, not proof of REALITY inside the controlled TLS origin or an auto-block. This is a useful benign-control observation, but five correlated TLS flows are insufficient to estimate a general false-positive rate or establish the meaning of every possible rule that might match that label. All 15 corresponding offline policy previews were allow; actual live policy and enforcement were not measured. Replay cleared the default loopback bypass only in its temporary configuration, and does not describe default live loopback monitoring.
-
-The launcher measured 98.30 seconds elapsed and maximum child RSS of 100,020 KiB. This is not total browser process-tree memory, an overhead comparison, or a throughput benchmark. The timing of captured packet arrivals uses userspace receive timestamps and includes scheduling and queueing; classification latency is not parser execution time or precise wire latency.
-
-## Separate kernel-enforcement validation
-
-In a temporary WSL user/network namespace with loopback enabled, strict privileged integration tests passed: AF_PACKET capture, libpcap capture and NFQUEUE bind/unbind (3/3), followed by the NFQUEUE allow/drop and endpoint-policy tests (2/2). The allow/drop test reported six packets, one kernel drop and zero enforcement errors; the endpoint-policy test reported ten packets, three drops and zero errors. Its rules and temporary test table existed only in the isolated namespace. These are controlled integration checks using loopback traffic, not results from the browser dataset and not an enforcement-accuracy estimate. The tests explicitly separate endpoint-policy denial from protocol identification.
+The archived run cleared the default loopback CIDR bypass only in its temporary
+offline replay configuration and does not describe default live loopback
+monitoring. Capture arrival timing used userspace receive timestamps and includes
+scheduling and queueing; classification latency is not parser execution time or
+precise wire latency. The launcher measured 98.30 seconds elapsed and maximum
+child RSS of 100,020 KiB; this is not total browser process-tree memory, an
+overhead comparison or a throughput benchmark.
 
 ## Statistical and validity considerations
 
-An independent labelled flow denominator is required before accuracy or confidence intervals can be estimated. Shared sessions, connection reuse, repeated workloads and multiplexed requests introduce correlation; confidence intervals that assume independent trials can be overly narrow. A held-out run must be separated by suitable run, workload or browser-version groups. This controlled origin cannot establish performance across the Internet. Only 15 complete held-out flow observations were available; broader browser, host and protocol coverage remain outstanding.
+An independent labelled flow denominator is required before accuracy or
+confidence intervals can be estimated. Shared sessions, connection reuse,
+repeated workloads and multiplexed requests introduce correlation; confidence
+intervals that assume independent trials can be overly narrow. A held-out run
+must be separated by suitable run, workload or browser-version groups. This
+controlled origin cannot establish performance across the Internet. Only 15
+complete held-out flow observations were available; broader browser, host and
+protocol coverage remain outstanding.
 
-## Reproduction and offline demonstration
+## Offline inspection
 
-Follow [Browser Lab](../BROWSER-LAB.md) for dependencies and smoke, standard and extended commands. To inspect the delivered offline subset, run `cargo build --release --locked`, start the console, choose PCAP Lab, analyze a synthetic capture and open Packet Explorer. It shows the first bounded capture-order metadata snapshots, with simulated policy outcomes. Import the correlated smoke `browser-summary.json` in Detection Accuracy to inspect the two eligible observations, excluded captures and simulated policy preview; open Visibility to inspect retained flow evidence. Details and omissions are documented in [Packet Explorer](../PACKET-EXPLORER.md), [Detection Accuracy](../DETECTION-ACCURACY.md), and [Visibility](../VISIBILITY.md). This is not yet the complete requested conference demonstration.
+To inspect the delivered offline subset, run `cargo build --release --locked`,
+start the console, choose PCAP Lab, analyze a synthetic capture and open Packet
+Explorer. It shows the first bounded capture-order metadata snapshots with
+label-only policy outcomes. Import a supported evaluation summary (for example
+the retained sanitized aggregate) in Detection Accuracy to review eligible
+observations and exclusions, and open Visibility to inspect retained flow
+evidence. Details and omissions are documented in
+[Packet Explorer](../PACKET-EXPLORER.md),
+[Detection Accuracy](../DETECTION-ACCURACY.md) and
+[Visibility](../VISIBILITY.md).

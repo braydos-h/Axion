@@ -124,8 +124,6 @@ fn mixed_ten_thousand_flow_replay_identical_at_different_speeds() {
     let mut config = Config::default();
     config.general.max_flows = 20_000;
     config.general.event_capacity = 100_000;
-    config.firewall.bypass_cidrs.clear();
-    config.firewall.bypass_tcp_ports.clear();
 
     let slow_config = config.clone();
     let fast = axion::inspect::inspect_with(&fast_path, config, 100_000, |_| true)
@@ -194,14 +192,14 @@ fn mixed_ten_thousand_flow_replay_identical_at_different_speeds() {
     let expected_socks = (total_flows as usize).div_ceil(100);
     assert_eq!(socks_records, expected_socks);
     assert_eq!(fast.flow_records.len(), total_flows as usize + 1);
-    let blocked = fast
+    let monitored = fast
         .flow_records
         .iter()
-        .filter(|record| record.snapshot.action == "drop")
+        .filter(|record| record.snapshot.action == "monitor")
         .count();
     assert_eq!(
-        blocked, socks_records,
-        "only direct SOCKS5 evidence should would-block"
+        monitored, socks_records,
+        "only direct SOCKS5 evidence should trigger the builtin monitor"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -346,14 +344,14 @@ fn packet_decision_explanation_reflects_only_findings_seen_so_far() {
     assert!(!before
         .decision_reason_codes
         .iter()
-        .any(|code| code == "builtin_auto_block"));
+        .any(|code| code == "builtin_monitor"));
     assert_eq!(after.matched_protocol.as_deref(), Some("socks5"));
     assert!(after.matched_confidence.is_some());
     assert!(after
         .decision_reason_codes
         .iter()
-        .any(|code| code == "builtin_auto_block"));
-    assert_eq!(after.decision, "drop");
+        .any(|code| code == "builtin_monitor"));
+    assert_eq!(after.decision, "monitor");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

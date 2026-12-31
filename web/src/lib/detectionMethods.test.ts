@@ -18,8 +18,6 @@ const baseEvent: DetectionEvent = {
   evidence: [],
   matched_rule: null,
   action: 'monitor',
-  blocked: false,
-  mode: 'monitor',
   sni: null,
   dns_names: [],
   findings: [],

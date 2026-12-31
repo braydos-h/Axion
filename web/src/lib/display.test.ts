@@ -9,9 +9,9 @@ describe('console display preferences', () => {
   });
 
   it('validates and persists only known layout choices', () => {
-    const stored = '{"mode":"compact","sections":{"flow.trace":true,"flow.parser":"open","flow.123.client":"192.0.2.5"},"columns":{"flows.dns":true,"packet.raw":true}}';
+    const stored = '{"mode":"compact","sections":{"flow.trace":true,"flow.parser":"open","flow.123.client":"192.0.2.5"},"columns":{"flows.seen":true,"detections.time":true,"packet.raw":true}}';
     expect(readDisplayPreferences(stored)).toEqual({
-      mode: 'compact', sections: { 'flow.trace': true }, columns: { 'flows.dns': true },
+      mode: 'compact', sections: { 'flow.trace': true }, columns: { 'flows.seen': true, 'detections.time': true },
     });
   });
 
@@ -20,11 +20,12 @@ describe('console display preferences', () => {
     expect(sectionOpen(standard, 'flow', 'trace')).toBe(true);
     expect(sectionOpen(standard, 'flow', 'raw')).toBe(false);
     expect(columnVisible(standard, 'flows', 'seen')).toBe(true);
-    expect(columnVisible(standard, 'flows', 'dns')).toBe(false);
+    expect(columnVisible(standard, 'flows', 'rule')).toBe(true);
+    expect(columnVisible({ ...standard, mode: 'compact' }, 'flows', 'seen')).toBe(false);
     expect(sectionOpen({ ...standard, mode: 'compact' }, 'flow', 'trace')).toBe(false);
     expect(sectionOpen({ ...standard, mode: 'advanced' }, 'flow', 'raw')).toBe(true);
-    expect(columnVisible({ ...standard, mode: 'advanced' }, 'flows', 'dns')).toBe(true);
-    expect(columnVisible({ ...standard, columns: { 'flows.dns': true } }, 'flows', 'dns')).toBe(true);
+    expect(columnVisible({ ...standard, mode: 'advanced' }, 'flows', 'rule')).toBe(true);
+    expect(columnVisible({ ...standard, columns: { 'flows.seen': true } }, 'flows', 'seen')).toBe(true);
   });
 
   it('applies expand and collapse to the requested section group only', () => {

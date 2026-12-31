@@ -14,13 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::config::Mode;
 use crate::flow::{Direction, FlowSnapshot};
 use crate::packet::IpProtocol;
 use crate::rules::{DecisionTrace, RuleContext};
 use crate::telemetry::{DetectionEvent, MetricsSnapshot};
 
-use super::integrations as integration_api;
 use super::{ApiError, ApiState};
 
 pub(crate) fn router() -> Router<ApiState> {
@@ -41,7 +39,6 @@ pub(crate) struct FlowQuery {
     pub protocol: Option<String>,
     pub category: Option<String>,
     pub action: Option<String>,
-    pub blocked: Option<bool>,
     pub ip: Option<String>,
     pub port: Option<u16>,
     pub min_confidence: Option<f32>,
@@ -59,7 +56,6 @@ pub(crate) struct FlowQuery {
 pub(crate) struct EventQuery {
     pub q: Option<String>,
     pub action: Option<String>,
-    pub blocked: Option<bool>,
     pub protocol: Option<String>,
     pub category: Option<String>,
     pub rule: Option<String>,
@@ -83,14 +79,10 @@ struct ListResponse<T> {
 
 async fn overview(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     let engine = state.engine.clone();
-    let demo_only = state.demo_only;
-    let demo_enabled = state.demo.is_some();
     let runtime = state.runtime.clone();
-    let state_for_task = state.clone();
     let value = tokio::task::spawn_blocking(move || {
-        let status = status_value(&engine, demo_only, demo_enabled, runtime.as_deref());
-        let mut flows = engine.flows().snapshots(2_000);
-        integration_api::attach_flow_correlations(&state_for_task, &mut flows, None);
+        let status = status_value(&engine, runtime.as_deref());
+        let flows = engine.flows().snapshots(2_000);
         let mut destinations: BTreeMap<String, (usize, u64)> = BTreeMap::new();
         for flow in &flows {
             let name = flow
@@ -113,14 +105,12 @@ async fn overview(State(state): State<ApiState>) -> Result<Json<Value>, ApiError
         for flow in &flows {
             *action_counts.entry(flow.action.clone()).or_insert(0) += 1;
         }
-        let mut recent_events = engine.telemetry().events.recent(6);
-        integration_api::attach_event_correlations(&state_for_task, &mut recent_events, None);
+        let recent_events = engine.telemetry().events.recent(6);
         let mut body = status;
         body["top_destinations"] = json!(top);
         body["flow_actions"] = json!(action_counts);
         body["recent_flows"] = json!(flows.iter().take(6).collect::<Vec<_>>());
         body["recent_events"] = json!(recent_events);
-        body["integrations"] = integration_api::overview_summary(&state_for_task);
         body
     })
     .await
@@ -130,47 +120,15 @@ async fn overview(State(state): State<ApiState>) -> Result<Json<Value>, ApiError
 
 pub(crate) fn status_value(
     engine: &crate::engine::Engine,
-    demo_only: bool,
-    demo_enabled: bool,
     runtime: Option<&crate::runtime::Runtime>,
 ) -> Value {
     let active = engine.active_flows();
     let metrics: MetricsSnapshot = engine.telemetry().metrics.snapshot(active);
     let policy = engine.rules().snapshot();
     let capture = runtime.map(|rt| rt.capture_state());
-    let enforcement = runtime.map(|rt| rt.enforcement_state());
-    let configured_mode = policy.config.general.mode.to_string();
-    let effective_mode = engine.mode().to_string();
-    let configured_dry_run = policy.config.general.dry_run;
-    let effective_dry_run = engine.dry_run();
-    let mut restart_pending = Vec::new();
-    if configured_mode != effective_mode {
-        restart_pending.push(format!(
-            "configured mode {configured_mode} differs from effective mode {effective_mode}"
-        ));
-    }
-    if configured_dry_run != effective_dry_run {
-        restart_pending.push(format!(
-            "configured dry_run {configured_dry_run} differs from effective dry_run {effective_dry_run}"
-        ));
-    }
-    if policy.config.general.mode == Mode::Enforce && !engine.can_enforce() {
-        restart_pending.push(
-            "configured enforce mode requires the inline NFQUEUE backend (restart with enforcement)"
-                .to_string(),
-        );
-    }
-    let mut body = json!({
+    json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "mode": effective_mode,
-        "mode_configured": configured_mode,
-        "mode_effective": effective_mode,
-        "dry_run": effective_dry_run,
-        "dry_run_configured": configured_dry_run,
-        "restart_pending": !restart_pending.is_empty(),
-        "restart_pending_reasons": restart_pending,
-        "enforcement_active": engine.enforcement_active(),
-        "can_enforce": engine.can_enforce(),
+        "mode": "detect",
         "backend": engine.backend(),
         "capture_source": engine.capture_source(),
         "capture_workers": engine.capture_workers(),
@@ -178,29 +136,22 @@ pub(crate) fn status_value(
         "event_buffer": engine.telemetry().events.len(),
         "uptime_seconds": engine.telemetry().metrics.uptime_seconds(),
         "policy_version": policy.version,
-        "auto_block_confidence": policy.config.general.auto_block_confidence,
         "monitor_confidence": policy.config.general.monitor_confidence,
         "detection_enabled": policy.config.detection.enabled,
         "rules": {
             "compiled": policy.rules.rule_count(),
             "total": policy.config.rules.len(),
             "allowlist": policy.rules.allowlist_len(),
-            "blocklist": policy.rules.blocklist_len(),
         },
         "metrics": {
             "uptime_seconds": metrics.uptime_seconds,
             "packets_total": metrics.packets_total,
             "bytes_total": metrics.bytes_total,
             "last_packet_ms": metrics.last_packet_ms,
-            "allowed_packets": metrics.allowed_packets,
-            "dropped_packets": metrics.dropped_packets,
             "parse_errors": metrics.parse_errors,
             "fragment_drops": metrics.fragment_drops,
             "capture_drops": metrics.capture_drops,
-            "queue_drops": metrics.queue_drops,
-            "enforcement_errors": metrics.enforcement_errors,
             "detections_total": metrics.detections_total,
-            "blocked_flows": metrics.blocked_flows,
             "active_flows": metrics.active_flows,
             "parser_truncations": metrics.parser_truncations,
             "reassembly_truncations": metrics.reassembly_truncations,
@@ -216,8 +167,6 @@ pub(crate) fn status_value(
             "protocols": metrics.protocols,
         },
         "history": metrics.history,
-        "demo_only": demo_only,
-        "demo_enabled": demo_enabled,
         "runtime": {
             "available": runtime.is_some(),
             "config_path": runtime.map(|rt| rt.config_path.display().to_string()),
@@ -227,18 +176,13 @@ pub(crate) fn status_value(
             "logs": runtime.map(|rt| rt.logs.len()),
         },
         "capture": capture,
-        "enforcement": enforcement,
         "limitations": [
             "Encrypted payloads are not decrypted; only observable metadata and decoded handshakes are classified.",
-            "Inline verdicts are per packet; first payload packets or earlier fragments may already have been accepted.",
+            "Capture is passive and never alters or blocks traffic.",
             "Incomplete or truncated flows can have lower confidence; check the incomplete flag.",
-            "Heuristic categories never auto-block without an explicit rule.",
+            "Heuristic labels are evidence, not proof of an application's identity.",
         ],
-    });
-    if let Some(capture) = runtime.map(|rt| rt.capture_state()) {
-        body["capture"]["last_error"] = json!(capture.last_error);
-    }
-    body
+    })
 }
 
 async fn stream(State(state): State<ApiState>) -> Response {
@@ -263,8 +207,6 @@ async fn stream(State(state): State<ApiState>) -> Response {
     }
     let _guard = StreamGuard;
     let engine = state.engine.clone();
-    let demo_only = state.demo_only;
-    let demo_enabled = state.demo.is_some();
     let runtime = state.runtime.clone();
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(8);
     tokio::spawn(async move {
@@ -275,11 +217,10 @@ async fn stream(State(state): State<ApiState>) -> Response {
             interval.tick().await;
             let engine = engine.clone();
             let runtime = runtime.clone();
-            let value = tokio::task::spawn_blocking(move || {
-                status_value(&engine, demo_only, demo_enabled, runtime.as_deref())
-            })
-            .await
-            .unwrap_or_else(|_| json!({"error": "status task failed"}));
+            let value =
+                tokio::task::spawn_blocking(move || status_value(&engine, runtime.as_deref()))
+                    .await
+                    .unwrap_or_else(|_| json!({"error": "status task failed"}));
             let event = match Event::default().event("status").json_data(value) {
                 Ok(event) => event,
                 Err(_) => continue,
@@ -330,11 +271,6 @@ fn flow_matches(flow: &FlowSnapshot, query: &FlowQuery) -> bool {
     }
     if let Some(action) = &query.action {
         if !flow.action.eq_ignore_ascii_case(action) {
-            return false;
-        }
-    }
-    if let Some(blocked) = query.blocked {
-        if flow.blocked != blocked {
             return false;
         }
     }
@@ -462,14 +398,10 @@ async fn flows(
     Query(query): Query<FlowQuery>,
 ) -> Result<Json<ListResponse<FlowSnapshot>>, ApiError> {
     let engine = state.engine.clone();
-    let state_for_task = state.clone();
-    let response = tokio::task::spawn_blocking(move || {
-        let mut flows = engine.flows().snapshots_all();
-        integration_api::attach_flow_correlations(&state_for_task, &mut flows, None);
-        select_flows(flows, &query)
-    })
-    .await
-    .map_err(|err| ApiError::internal(format!("flow query failed: {err}")))?;
+    let response =
+        tokio::task::spawn_blocking(move || select_flows(engine.flows().snapshots_all(), &query))
+            .await
+            .map_err(|err| ApiError::internal(format!("flow query failed: {err}")))?;
     Ok(Json(response))
 }
 
@@ -481,8 +413,6 @@ struct FlowDetail {
     thresholds: Value,
     what_this_does_not_prove: Vec<&'static str>,
     rule_context_error: Option<String>,
-    dns_correlations: Vec<crate::integrations::correlation::FlowDnsCorrelation>,
-    dns_correlation_note: &'static str,
 }
 
 pub(crate) fn rule_context_from_flow_direction<'a>(
@@ -559,9 +489,7 @@ pub(crate) fn rule_context_from_flow_direction<'a>(
 }
 
 /// Pick the packet direction whose evaluation against the active rules matches
-/// the verdict recorded on the flow. This makes directional rules visible in
-/// decision traces and policy simulation while preserving the stored verdict
-/// as the tie-breaker when policy has changed since the flow was recorded.
+/// the decision recorded on the flow.
 pub(crate) fn select_rule_context<'a>(
     flow: &'a FlowSnapshot,
     active: &crate::rules::Rules,
@@ -586,14 +514,10 @@ async fn flow_detail(
     Path(id): Path<u64>,
 ) -> Result<Json<FlowDetail>, ApiError> {
     let engine = state.engine.clone();
-    let state_for_task = state.clone();
     let detail = tokio::task::spawn_blocking(move || {
-        let mut flow = engine
-            .flows()
-            .snapshot_by_id(id)
-            .ok_or_else(|| ApiError::not_found(format!("flow {id} is no longer in the recent table")))?;
-        integration_api::attach_flow_correlations(&state_for_task, std::slice::from_mut(&mut flow), None);
-        let dns_correlations = flow.dns_correlations.clone();
+        let flow = engine.flows().snapshot_by_id(id).ok_or_else(|| {
+            ApiError::not_found(format!("flow {id} is no longer in the recent table"))
+        })?;
         let policy = engine.rules().snapshot();
         let (trace, error) = match select_rule_context(&flow, &policy.rules) {
             Ok(ctx) => (Some(policy.rules.evaluate_with_trace(&ctx)), None),
@@ -602,12 +526,9 @@ async fn flow_detail(
         Ok::<_, ApiError>(FlowDetail {
             provenance: json!({
                 "source": "live",
-                "mode": engine.mode().to_string(),
-                "dry_run": engine.dry_run(),
-                "enforcement_active": engine.enforcement_active(),
+                "capture": "passive",
             }),
             thresholds: json!({
-                "auto_block_confidence": policy.config.general.auto_block_confidence,
                 "monitor_confidence": policy.config.general.monitor_confidence,
                 "detection_enabled": policy.config.detection.enabled,
                 "policy_version": policy.version,
@@ -615,15 +536,12 @@ async fn flow_detail(
             what_this_does_not_prove: vec![
                 "TLS/QUIC application payloads are encrypted and were not inspected.",
                 "An incomplete stream may not have revealed the full handshake.",
-                "Inline verdicts are per packet; earlier packets or fragments may already have passed.",
+                "Capture is passive; this decision did not alter traffic.",
                 "A heuristic label is evidence, not proof of an application's identity.",
-                "DNS correlation is supporting evidence only; it never triggers automatic blocking.",
             ],
             trace,
             rule_context_error: error,
             flow,
-            dns_correlations,
-            dns_correlation_note: "DNS correlation links external Pi-hole observations with Axion flow metadata. Confirmed associations require an observed DNS answer plus matching client/destination; inferred associations rely on SNI/host, client IP and timing. Neither changes policy verdicts.",
         })
     })
     .await
@@ -652,11 +570,6 @@ fn event_matches(event: &DetectionEvent, query: &EventQuery) -> bool {
     }
     if let Some(action) = &query.action {
         if !event.action.eq_ignore_ascii_case(action) {
-            return false;
-        }
-    }
-    if let Some(blocked) = query.blocked {
-        if event.blocked != blocked {
             return false;
         }
     }
@@ -771,12 +684,9 @@ async fn events(
     Query(query): Query<EventQuery>,
 ) -> Result<Json<ListResponse<DetectionEvent>>, ApiError> {
     let engine = state.engine.clone();
-    let state_for_task = state.clone();
     let response = tokio::task::spawn_blocking(move || {
         let events = engine.telemetry().events.all();
-        let mut response = select_events(events, &query);
-        integration_api::attach_event_correlations(&state_for_task, &mut response.items, None);
-        response
+        select_events(events, &query)
     })
     .await
     .map_err(|err| ApiError::internal(format!("event query failed: {err}")))?;
@@ -788,31 +698,22 @@ async fn event_detail(
     Path(id): Path<u64>,
 ) -> Result<Json<Value>, ApiError> {
     let engine = state.engine.clone();
-    let state_for_task = state.clone();
     let value = tokio::task::spawn_blocking(move || {
-        let mut event = engine.telemetry().events.get(id).ok_or_else(|| {
+        let event = engine.telemetry().events.get(id).ok_or_else(|| {
             ApiError::not_found(format!("event {id} is no longer in the recent buffer"))
         })?;
-        integration_api::attach_event_correlations(
-            &state_for_task,
-            std::slice::from_mut(&mut event),
-            None,
-        );
         let policy = engine.rules().snapshot();
         Ok::<_, ApiError>(json!({
             "event": event,
-            "dns_correlations": event.dns_correlations,
             "provenance": {
                 "source": "live",
-                "mode": engine.mode().to_string(),
-                "dry_run": engine.dry_run(),
-                "enforcement_active": engine.enforcement_active(),
+                "capture": "passive",
             },
             "policy_version": policy.version,
             "what_this_does_not_prove": [
                 "Encrypted payloads were not decrypted.",
                 "This event is derived from bounded metadata and decoded handshakes.",
-                "A simulated/dry-run decision did not alter packets.",
+                "Capture is passive; the decision did not alter packets.",
             ],
         }))
     })
@@ -848,11 +749,11 @@ async fn export_flows(
         let format = query.format.clone().unwrap_or_else(|| "jsonl".to_string());
         let body = if format == "csv" {
             let mut out = String::from(
-                "id,client,server,protocol,protocols,sni,http_host,bytes,packets,confidence,proxy_score,action,blocked,matched_rule,last_seen_ms\n",
+                "id,client,server,protocol,protocols,sni,http_host,bytes,packets,confidence,proxy_score,action,matched_rule,last_seen_ms\n",
             );
             for flow in flows {
                 out.push_str(&format!(
-                    "{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{},{},{}\n",
+                    "{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{},{}\n",
                     flow.id,
                     csv_escape(&flow.client),
                     csv_escape(&flow.server),
@@ -865,7 +766,6 @@ async fn export_flows(
                     flow.confidence,
                     flow.proxy_score,
                     flow.action,
-                    flow.blocked,
                     csv_escape(flow.matched_rule.as_deref().unwrap_or("")),
                     flow.last_seen_ms,
                 ));
@@ -942,11 +842,11 @@ async fn export_events(
         let format = query.format.clone().unwrap_or_else(|| "jsonl".to_string());
         let body = if format == "csv" {
             let mut out = String::from(
-                "id,ts_ms,flow_id,src,src_port,dst,dst_port,transport,protocols,categories,confidence,proxy_score,action,blocked,matched_rule,sni\n",
+                "id,ts_ms,flow_id,src,src_port,dst,dst_port,transport,protocols,categories,confidence,proxy_score,action,matched_rule,sni\n",
             );
             for event in events {
                 out.push_str(&format!(
-                    "{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{},{},{}\n",
+                    "{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{},{}\n",
                     event.id,
                     event.ts_ms,
                     event.flow_id,
@@ -960,7 +860,6 @@ async fn export_events(
                     event.confidence,
                     event.proxy_score,
                     event.action,
-                    event.blocked,
                     csv_escape(event.matched_rule.as_deref().unwrap_or("")),
                     csv_escape(event.sni.as_deref().unwrap_or("")),
                 ));

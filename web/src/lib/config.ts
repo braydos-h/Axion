@@ -2,10 +2,6 @@ export interface ConfigChangeRisk {
   changed: boolean;
   sections: string[];
   warnings: string[];
-  armsEnforcement: boolean;
-  dryRunAfter: boolean | null;
-  modeBefore: string | null;
-  modeAfter: string | null;
 }
 
 function stripComment(line: string): string {
@@ -25,9 +21,8 @@ function stripComment(line: string): string {
   return line;
 }
 
-function parseRaw(text: string): { sections: Map<string, string[]>; general: Record<string, string> } {
+function parseRaw(text: string): { sections: Map<string, string[]> } {
   const sections = new Map<string, string[]>();
-  const general: Record<string, string> = {};
   let current = '';
   for (const rawLine of text.replace(/\r\n/g, '\n').split('\n')) {
     const line = stripComment(rawLine).trim();
@@ -40,23 +35,14 @@ function parseRaw(text: string): { sections: Map<string, string[]>; general: Rec
     }
     if (!sections.has(current)) sections.set(current, []);
     sections.get(current)!.push(line.replace(/\s+/g, ' '));
-    if (current === 'general') {
-      const eq = line.indexOf('=');
-      if (eq > 0) {
-        const key = line.slice(0, eq).trim();
-        let value = line.slice(eq + 1).trim();
-        value = value.replace(/^["']|["']$/g, '');
-        general[key] = value;
-      }
-    }
   }
-  return { sections, general };
+  return { sections };
 }
 
 /**
  * Summarize semantic risks in a raw configuration edit before it is applied.
- * The backend hot-applies general.mode/dry_run and policy/firewall changes, so
- * the console must never arm enforcement with a single unconfirmed click.
+ * The console highlights sensitive policy and data-path sections so a raw edit
+ * is reviewed deliberately before it is written.
  */
 export function detectConfigChanges(beforeText: string, afterText: string): ConfigChangeRisk {
   const before = parseRaw(beforeText);
@@ -69,32 +55,13 @@ export function detectConfigChanges(beforeText: string, afterText: string): Conf
     const b = (after.sections.get(name) ?? []).join('\n');
     if (a !== b) sections.push(name || 'top-level');
   }
-  const modeBefore = before.general.mode ?? null;
-  const modeAfter = after.general.mode ?? null;
-  const dryBefore = before.general.dry_run === undefined ? null : before.general.dry_run === 'true';
-  const dryAfter = after.general.dry_run === undefined ? null : after.general.dry_run === 'true';
   const warnings: string[] = [];
-  const armsEnforcement = modeAfter === 'enforce' && dryAfter === false;
-  if (armsEnforcement && (modeBefore !== 'enforce' || dryBefore !== false)) {
-    warnings.push(
-      'Inline enforcement is configured active (mode = "enforce", dry_run = false) in this draft. If an NFQUEUE queue is attached, applying now starts dropping/rejecting packets immediately without the Capture & Enforcement confirmation ladder.',
-    );
-  } else if (modeAfter === 'enforce' && dryAfter === true) {
-    warnings.push('Inline enforcement dry-run is selected: policy verdicts are evaluated but packets remain accepted.');
-  }
-  if (modeBefore !== modeAfter && modeBefore !== null && modeAfter !== null) {
-    warnings.push(`Engine mode changes from "${modeBefore}" to "${modeAfter}".`);
-  }
-  if (dryBefore !== null && dryAfter !== null && dryBefore !== dryAfter) {
-    warnings.push(`dry_run changes from ${dryBefore} to ${dryAfter}.`);
-  }
   const sensitive = new Set([
-    'general', 'rules', 'policy', 'endpoint_policies', 'firewall', 'capture',
-    'api', 'wireguard', 'integrations.pihole', 'integrations', 'telemetry',
+    'general', 'detection', 'rules', 'policy', 'capture', 'api', 'telemetry',
   ]);
   const sensitiveChanged = sections.filter((name) => sensitive.has(name));
-  if (sensitiveChanged.length > 0 && warnings.length === 0) {
+  if (sensitiveChanged.length > 0) {
     warnings.push(`Security- or data-path-sensitive sections changed: ${sensitiveChanged.join(', ')}.`);
   }
-  return { changed, sections, warnings, armsEnforcement, dryRunAfter: dryAfter, modeBefore, modeAfter };
+  return { changed, sections, warnings };
 }

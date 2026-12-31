@@ -265,7 +265,7 @@
 <div class="page-header">
   <div>
     <h2>PCAP Lab</h2>
-    <p>Replay a capture through an isolated, monitor-only Axion engine. Captures are stored in a private temporary directory and removed with the job.</p>
+    <p>Replay a capture through an isolated, detection-only Axion engine. Captures are stored in a private temporary directory and removed with the job.</p>
   </div>
   <div class="page-actions">
     <DisclosureControls scope="pcap" label="PCAP Lab detail sections" />
@@ -305,8 +305,8 @@
         }}
       >
         <Upload size={22} class="muted" />
-        <div class="strong mt-8">Drop a capture here</div>
-        <div class="muted small mt-4">Captures are analyzed offline; no packets are captured or enforced.</div>
+        <div class="strong mt-8">Drag a capture here</div>
+        <div class="muted small mt-4">Captures are analyzed offline; no packets are captured or altered.</div>
         {#if !session.canManage}<div class="notice info small mt-12">Unlock management to upload captures.</div>{/if}
       </div>
 
@@ -434,7 +434,7 @@
           <div class="kpi-card"><div class="kpi-label">Fragment drops</div><div class="kpi-value">{report.metrics.fragment_drops}</div><div class="kpi-sub">conflicting/expired</div></div>
         </div>
         <div class="notice info small mt-12">
-          This is an offline replay through a fresh monitor-only engine. A drop verdict is a policy evaluation, not enforced packet handling. The capture is synthetic or supplied by you; results do not predict Internet-wide accuracy.
+          This is an offline replay through a fresh detection-only engine. Labels are evaluated offline and never alter packets. The capture is synthetic or supplied by you; results do not predict Internet-wide accuracy.
         </div>
 
         <div class="tabs mt-16" role="tablist" aria-label="PCAP Lab results">

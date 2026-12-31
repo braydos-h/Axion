@@ -11,53 +11,21 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/axion/axion.toml";
 
-pub mod history;
-pub use history::HistoryConfig;
-
-/// Maximum total preallocated NFQUEUE slots (queue_count * queue_max_len).
-pub const MAX_TOTAL_QUEUE_SLOTS: u64 = 1_048_576;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    /// Passive observation. Never alters traffic (except returning ACCEPT on
-    /// an inline NFQUEUE backend).
-    Monitor,
-    /// Inline enforcement. Requires the NFQUEUE backend.
-    Enforce,
-}
-
-impl std::fmt::Display for Mode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Mode::Monitor => f.write_str("monitor"),
-            Mode::Enforce => f.write_str("enforce"),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Action {
+    /// Suppress detection logging for matching traffic.
     Allow,
-    Drop,
-    Reject,
+    /// Emit a detection event for matching traffic.
     Log,
+    /// Surface matching traffic for monitoring and triage.
     Monitor,
-}
-
-impl Action {
-    pub fn is_blocking(self) -> bool {
-        matches!(self, Action::Drop | Action::Reject)
-    }
 }
 
 impl std::fmt::Display for Action {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Action::Allow => f.write_str("allow"),
-            Action::Drop => f.write_str("drop"),
-            Action::Reject => f.write_str("reject"),
             Action::Log => f.write_str("log"),
             Action::Monitor => f.write_str("monitor"),
         }
@@ -71,76 +39,14 @@ pub struct Config {
     pub capture: CaptureConfig,
     pub api: ApiConfig,
     pub telemetry: TelemetryConfig,
-    pub firewall: FirewallConfig,
     pub detection: DetectionConfig,
     pub policy: PolicyConfig,
-    pub wireguard: WireGuardConfig,
-    pub integrations: IntegrationsConfig,
-    pub updates: UpdatesConfig,
-    /// Opt-in searchable traffic history persistence.
-    pub history: HistoryConfig,
     pub rules: Vec<RuleConfig>,
-    /// Explicit, time-bound endpoint enrollment/deny policies. Kept separate
-    /// from protocol detection: denying a verified endpoint earns no
-    /// protocol-detection credit.
-    #[serde(default)]
-    pub endpoint_policies: Vec<EndpointPolicyConfig>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct EndpointPolicyConfig {
-    pub id: String,
-    pub description: String,
-    pub enabled: bool,
-    /// Deny action (`drop` or `reject`). Endpoint policies never create protocol findings.
-    pub action: Action,
-    pub dst_cidrs: Vec<String>,
-    /// Empty means every destination port on the enrolled endpoint.
-    pub dst_ports: Vec<u16>,
-    /// Optional transport scope (`tcp`, `udp`); empty means any transport.
-    /// Added backwards-compatibly in 2.1; older configs without this key
-    /// continue to mean any transport.
-    #[serde(default)]
-    pub transports: Vec<String>,
-    /// Optional source scope; empty means any client.
-    pub src_cidrs: Vec<String>,
-    /// Enrollment provenance (who/what created this policy).
-    pub source: String,
-    pub owner: String,
-    pub scope: String,
-    pub created_ms: u64,
-    /// Absolute expiry in Unix milliseconds (capture clock during replay).
-    pub expires_ms: Option<u64>,
-    pub reason: String,
-}
-
-impl Default for EndpointPolicyConfig {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            description: String::new(),
-            enabled: true,
-            action: Action::Drop,
-            dst_cidrs: Vec::new(),
-            dst_ports: Vec::new(),
-            transports: Vec::new(),
-            src_cidrs: Vec::new(),
-            source: "operator".to_string(),
-            owner: "operator".to_string(),
-            scope: "dedicated-endpoint".to_string(),
-            created_ms: 0,
-            expires_ms: None,
-            reason: "operator-supplied endpoint policy".to_string(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GeneralConfig {
-    pub mode: Mode,
-    pub dry_run: bool,
     /// Zero means "one worker per available CPU, capped at 8".
     pub worker_threads: usize,
     pub max_flows: usize,
@@ -150,7 +56,6 @@ pub struct GeneralConfig {
     pub max_fragment_bytes: usize,
     pub max_reassembly_bytes: usize,
     pub event_capacity: usize,
-    pub auto_block_confidence: f32,
     pub monitor_confidence: f32,
     pub log_level: String,
     /// First-run setup mode: the console shows the setup wizard and the API
@@ -162,8 +67,6 @@ pub struct GeneralConfig {
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
-            mode: Mode::Monitor,
-            dry_run: false,
             worker_threads: 0,
             max_flows: 100_000,
             flow_idle_timeout_seconds: 120,
@@ -172,7 +75,6 @@ impl Default for GeneralConfig {
             max_fragment_bytes: 16 * 1024 * 1024,
             max_reassembly_bytes: 256 * 1024,
             event_capacity: 4096,
-            auto_block_confidence: 0.92,
             monitor_confidence: 0.50,
             log_level: "info".to_string(),
             setup_wizard: false,
@@ -280,69 +182,16 @@ impl Default for TelemetryConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub struct FirewallConfig {
-    pub queue_num: u16,
-    /// Contiguous NFQUEUE count starting at `queue_num` (1 preserves the
-    /// existing single-queue behavior; max 64 and bounded memory).
-    pub queue_count: u16,
-    pub queue_max_len: u32,
-    /// Packets processed per NFQUEUE receive iteration. Verdicts are batched.
-    pub batch_size: usize,
-    /// Kernel queue fail-open flag (NFQA_CFG_F_FAIL_OPEN) when userspace dies
-    /// or the queue is full. Independent of the nftables `bypass` flag and the
-    /// parser-error policy below.
-    pub fail_open: bool,
-    /// Axion parser-error decision for malformed/unsupported L3 payloads.
-    /// `None` inherits `fail_open` for backwards compatibility.
-    pub parser_fail_open: Option<bool>,
-    /// Management/services that must never be blocked by Axion.
-    pub bypass_tcp_ports: Vec<u16>,
-    pub bypass_cidrs: Vec<String>,
-    /// NFQUEUE supports ACCEPT and DROP. REJECT rules are enforced as DROP;
-    /// operators may use a firewall reject rule for ICMP/TCP reset semantics.
-    pub reject_emulation: String,
-}
-
-impl Default for FirewallConfig {
-    fn default() -> Self {
-        Self {
-            queue_num: 0,
-            queue_count: 1,
-            queue_max_len: 1024,
-            batch_size: 64,
-            fail_open: true,
-            parser_fail_open: None,
-            bypass_tcp_ports: vec![22, 8787],
-            bypass_cidrs: vec!["127.0.0.0/8".to_string(), "::1/128".to_string()],
-            reject_emulation: "drop".to_string(),
-        }
-    }
-}
-
-impl FirewallConfig {
-    pub fn effective_parser_fail_open(&self) -> bool {
-        self.parser_fail_open.unwrap_or(self.fail_open)
-    }
-
-    /// Last queue number (inclusive) covered by this configuration.
-    pub fn queue_end(&self) -> u16 {
-        self.queue_num
-            .saturating_add(self.queue_count.max(1).saturating_sub(1))
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DetectionConfig {
-    /// Enables automatic monitoring events and built-in proxy auto-blocking.
-    /// Explicit rules still evaluate when this is false.
+    /// Enables automatic monitoring events. Explicit rules still evaluate when
+    /// this is false.
     pub enabled: bool,
     pub enable_quic_initial: bool,
     pub enable_tls_fingerprint: bool,
     /// Enables low-confidence behavioural detectors (TLS mimicry, opaque
-    /// stream scoring). These never auto-block on their own.
+    /// stream scoring).
     pub enable_heuristics: bool,
 }
 
@@ -360,129 +209,17 @@ impl Default for DetectionConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PolicyConfig {
-    pub default_action: Action,
     /// Evaluate ALLOW rules before all other rules, regardless of numeric
     /// priority. This makes allowlists a hard override by default.
     pub allow_overrides: bool,
     pub allowlist_cidrs: Vec<String>,
-    pub blocklist_cidrs: Vec<String>,
 }
 
 impl Default for PolicyConfig {
     fn default() -> Self {
         Self {
-            default_action: Action::Allow,
             allow_overrides: true,
             allowlist_cidrs: Vec::new(),
-            blocklist_cidrs: Vec::new(),
-        }
-    }
-}
-
-/// Built-in WireGuard ingress. Axion terminates WireGuard in the Linux kernel
-/// and captures the decrypted inner traffic on the WireGuard interface so the
-/// existing DPI pipeline sees client traffic. Peer and server private keys are
-/// stored separately in the owner-only state directory (`wireguard.json`), not
-/// in this file. Disabled by default.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct WireGuardConfig {
-    pub enabled: bool,
-    /// Kernel WireGuard interface name (max 15 characters).
-    pub interface: String,
-    /// Server address on the tunnel, e.g. `10.66.0.1/24`. Peers are allocated
-    /// from the same subnet.
-    pub address: String,
-    /// UDP listen port for WireGuard.
-    pub listen_port: u16,
-    /// Public hostname or IP clients dial. When empty, the console/API uses
-    /// the Host header of the request that generated the client config.
-    pub endpoint_host: String,
-    /// DNS server(s) written to generated client configs. Empty omits DNS.
-    pub dns: String,
-    pub mtu: u16,
-    /// Manage a dedicated nftables NAT table (`inet axion_wireguard`) and
-    /// enable IPv4 forwarding so clients can reach the Internet.
-    pub nat: bool,
-    /// Outbound interface for NAT. Empty auto-detects the default-route
-    /// interface.
-    pub nat_interface: String,
-    /// Capture decrypted packets on the WireGuard interface with the passive
-    /// capture pipeline.
-    pub capture_traffic: bool,
-    /// `PersistentKeepalive` written to generated client configs (0 omits it).
-    pub persistent_keepalive_seconds: u16,
-}
-
-impl Default for WireGuardConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            interface: "axion-wg".to_string(),
-            address: "10.66.0.1/24".to_string(),
-            listen_port: 51820,
-            endpoint_host: String::new(),
-            dns: "1.1.1.1".to_string(),
-            mtu: 1420,
-            nat: true,
-            nat_interface: String::new(),
-            capture_traffic: true,
-            persistent_keepalive_seconds: 25,
-        }
-    }
-}
-
-/// Optional external integrations. Disabled by default; integration failures
-/// never affect packet processing or NFQUEUE enforcement.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct IntegrationsConfig {
-    pub pihole: PiHoleConfig,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PiHoleConfig {
-    pub enabled: bool,
-    pub url: String,
-    pub poll_interval_seconds: u64,
-    pub request_timeout_seconds: u64,
-    pub max_cached_queries: usize,
-    /// Pi-hole password or application password. Prefer AXION_PIHOLE_PASSWORD
-    /// instead of storing it in the file. Redacted from API/config responses
-    /// and diagnostics; never returned to the browser.
-    pub password: Option<String>,
-}
-
-impl Default for PiHoleConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            url: "https://pihole.example.local".to_string(),
-            poll_interval_seconds: 10,
-            request_timeout_seconds: 5,
-            max_cached_queries: 10_000,
-            password: None,
-        }
-    }
-}
-
-/// Opt-in release checking. Periodic checks are disabled by default so Axion
-/// keeps its no-outbound-calls posture; an operator can always run a one-off
-/// check from the console. Applying an update is always a separate, explicit
-/// action and is never automatic.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct UpdatesConfig {
-    pub auto_check: bool,
-    pub check_interval_hours: u64,
-}
-
-impl Default for UpdatesConfig {
-    fn default() -> Self {
-        Self {
-            auto_check: false,
-            check_interval_hours: 24,
         }
     }
 }
@@ -615,36 +352,6 @@ pub(crate) fn valid_interface_name(name: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
-/// Hostname/IPv4/IPv6 address accepted for WireGuard client endpoints.
-/// Rejects `host:port` forms because the listen port is configured separately.
-pub(crate) fn valid_endpoint_host(host: &str) -> bool {
-    let host = host.trim();
-    if host.is_empty() || host.len() > 255 {
-        return false;
-    }
-    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-        return inner.parse::<std::net::Ipv6Addr>().is_ok();
-    }
-    if host.contains(':') {
-        return host.parse::<std::net::Ipv6Addr>().is_ok();
-    }
-    if host.parse::<std::net::Ipv4Addr>().is_ok() {
-        return true;
-    }
-    if host.len() > 253 {
-        return false;
-    }
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label.len() <= 63
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
-    })
-}
-
 impl Config {
     fn parse_toml(text: &str) -> Result<Self> {
         toml::from_str(text).map_err(|err| {
@@ -740,11 +447,6 @@ impl Config {
                 self.capture.interface = iface;
             }
         }
-        if let Ok(password) = std::env::var("AXION_PIHOLE_PASSWORD") {
-            if !password.is_empty() {
-                self.integrations.pihole.password = Some(password);
-            }
-        }
         Ok(())
     }
 
@@ -760,13 +462,6 @@ impl Config {
             });
         }
         let mut issues = Vec::new();
-        if !(0.0..=1.0).contains(&self.general.auto_block_confidence) {
-            push(
-                &mut issues,
-                "general.auto_block_confidence",
-                "must be in [0, 1]",
-            );
-        }
         if !(0.0..=1.0).contains(&self.general.monitor_confidence) {
             push(
                 &mut issues,
@@ -920,13 +615,6 @@ impl Config {
                 "must be in [1024, 16777216]",
             );
         }
-        if !(1..=720).contains(&self.updates.check_interval_hours) {
-            push(
-                &mut issues,
-                "updates.check_interval_hours",
-                "must be in [1, 720]",
-            );
-        }
         if self.telemetry.sample_interval_ms < 100 || self.telemetry.sample_interval_ms > 60_000 {
             push(
                 &mut issues,
@@ -941,281 +629,10 @@ impl Config {
                 "must be in [10, 86400]",
             );
         }
-        let pihole = &self.integrations.pihole;
-        if pihole.enabled && pihole.url.trim().is_empty() {
-            push(
-                &mut issues,
-                "integrations.pihole.url",
-                "must not be empty when Pi-hole integration is enabled",
-            );
-        } else if !pihole.url.trim().is_empty() {
-            if let Err(err) = crate::integrations::parse_base_url(&pihole.url) {
-                push(&mut issues, "integrations.pihole.url", err);
-            }
-        }
-        if !(2..=3600).contains(&pihole.poll_interval_seconds) {
-            push(
-                &mut issues,
-                "integrations.pihole.poll_interval_seconds",
-                "must be in [2, 3600]",
-            );
-        }
-        if !(1..=60).contains(&pihole.request_timeout_seconds) {
-            push(
-                &mut issues,
-                "integrations.pihole.request_timeout_seconds",
-                "must be in [1, 60]",
-            );
-        }
-        if !(100..=100_000).contains(&pihole.max_cached_queries) {
-            push(
-                &mut issues,
-                "integrations.pihole.max_cached_queries",
-                "must be in [100, 100000]",
-            );
-        }
-        if let Some(password) = &pihole.password {
-            if password.len() > 1024 || password.chars().any(char::is_control) {
-                push(
-                    &mut issues,
-                    "integrations.pihole.password",
-                    "must be at most 1024 characters and contain no control characters",
-                );
-            }
-        }
-        let wg = &self.wireguard;
-        if !valid_interface_name(&wg.interface) {
-            push(
-                &mut issues,
-                "wireguard.interface",
-                "must be 1-15 ASCII letters, digits, '.', '_' or '-'",
-            );
-        }
-        match wg.address.parse::<ipnet::Ipv4Net>() {
-            Ok(net) => {
-                let prefix = net.prefix_len();
-                if !(8..=30).contains(&prefix) {
-                    push(
-                        &mut issues,
-                        "wireguard.address",
-                        "must be an IPv4 CIDR with prefix length in [8, 30]",
-                    );
-                }
-                let ip = net.addr();
-                let ip_u = u32::from(ip);
-                let mask = if prefix == 0 {
-                    0
-                } else {
-                    u32::MAX << (32 - prefix)
-                };
-                let network = ip_u & mask;
-                let broadcast = network | !mask;
-                if ip.is_unspecified()
-                    || ip.is_loopback()
-                    || ip.is_link_local()
-                    || ip.is_multicast()
-                    || ip.is_broadcast()
-                    || ip_u == network
-                    || ip_u == broadcast
-                {
-                    push(
-                        &mut issues,
-                        "wireguard.address",
-                        "must be a usable non-loopback unicast IPv4 host address inside its subnet",
-                    );
-                }
-            }
-            Err(err) => push(
-                &mut issues,
-                "wireguard.address",
-                format!("invalid IPv4 CIDR: {err}"),
-            ),
-        }
-        if wg.listen_port == 0 {
-            push(
-                &mut issues,
-                "wireguard.listen_port",
-                "must be in [1, 65535]",
-            );
-        }
-        if !wg.endpoint_host.trim().is_empty() && !valid_endpoint_host(wg.endpoint_host.trim()) {
-            push(
-                &mut issues,
-                "wireguard.endpoint_host",
-                "must be a hostname or IP address (optional brackets for IPv6; no port or scheme)",
-            );
-        }
-        if wg.dns.len() > 256 || wg.dns.chars().any(char::is_control) {
-            push(
-                &mut issues,
-                "wireguard.dns",
-                "must be at most 256 characters with no control characters",
-            );
-        }
-        if !(576..=65_535).contains(&wg.mtu) {
-            push(&mut issues, "wireguard.mtu", "must be in [576, 65535]");
-        }
-        if !wg.nat_interface.trim().is_empty() && !valid_interface_name(&wg.nat_interface) {
-            push(
-                &mut issues,
-                "wireguard.nat_interface",
-                "must be empty or 1-15 ASCII letters, digits, '.', '_' or '-'",
-            );
-        }
-        if wg.nat && !wg.nat_interface.trim().is_empty() && wg.nat_interface == wg.interface {
-            push(
-                &mut issues,
-                "wireguard.nat_interface",
-                "must differ from wireguard.interface",
-            );
-        }
-        if self.general.mode == Mode::Enforce && self.capture.pcap_file.is_some() {
-            push(
-                &mut issues,
-                "general.mode",
-                "enforce mode cannot replay a pcap file",
-            );
-        }
-        if self.firewall.reject_emulation != "drop" {
-            push(
-                &mut issues,
-                "firewall.reject_emulation",
-                "currently only supports \"drop\"",
-            );
-        }
-        if self.firewall.batch_size == 0 || self.firewall.batch_size > 1024 {
-            push(&mut issues, "firewall.batch_size", "must be in [1, 1024]");
-        }
-        if self.firewall.queue_max_len < 1 || self.firewall.queue_max_len > 1_000_000 {
-            push(
-                &mut issues,
-                "firewall.queue_max_len",
-                "must be in [1, 1000000]",
-            );
-        }
-        if self.firewall.queue_count < 1 || self.firewall.queue_count > 64 {
-            push(
-                &mut issues,
-                "firewall.queue_count",
-                "must be in [1, 64] (contiguous queues starting at queue_num)",
-            );
-        } else {
-            let end = self.firewall.queue_num as u32 + self.firewall.queue_count as u32 - 1;
-            if end > 65_535 {
-                push(
-                    &mut issues,
-                    "firewall.queue_count",
-                    "queue_num + queue_count - 1 must not exceed 65535",
-                );
-            }
-            let slots = self.firewall.queue_count as u64 * self.firewall.queue_max_len as u64;
-            if slots > MAX_TOTAL_QUEUE_SLOTS {
-                push(
-                    &mut issues,
-                    "firewall.queue_count",
-                    format!(
-                        "queue_count * queue_max_len ({slots}) exceeds the bounded queue slot budget ({MAX_TOTAL_QUEUE_SLOTS})"
-                    ),
-                );
-            }
-        }
-        self.history.validate_into(&mut issues);
-        for (field, cidrs) in [
-            ("policy.allowlist_cidrs", &self.policy.allowlist_cidrs),
-            ("policy.blocklist_cidrs", &self.policy.blocklist_cidrs),
-            ("firewall.bypass_cidrs", &self.firewall.bypass_cidrs),
-        ] {
+        for (field, cidrs) in [("policy.allowlist_cidrs", &self.policy.allowlist_cidrs)] {
             for cidr in cidrs {
                 if let Err(err) = cidr.parse::<ipnet::IpNet>() {
                     push(&mut issues, field, format!("invalid CIDR {cidr:?}: {err}"));
-                }
-            }
-        }
-        let mut endpoint_ids = std::collections::HashSet::new();
-        for (index, policy) in self.endpoint_policies.iter().enumerate() {
-            let base = format!("endpoint_policies[{index}]");
-            if policy.id.trim().is_empty()
-                || policy.id.len() > 64
-                || !policy
-                    .id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-            {
-                push(
-                    &mut issues,
-                    format!("{base}.id"),
-                    "must be 1-64 ASCII letters, digits, '-', '_' or '.'",
-                );
-            } else if !endpoint_ids.insert(policy.id.clone()) {
-                push(
-                    &mut issues,
-                    format!("{base}.id"),
-                    format!("duplicate endpoint policy id {:?}", policy.id),
-                );
-            }
-            if policy.dst_cidrs.is_empty() {
-                push(
-                    &mut issues,
-                    format!("{base}.dst_cidrs"),
-                    "at least one destination CIDR is required",
-                );
-            }
-            for (field, values) in [
-                ("dst_cidrs", &policy.dst_cidrs),
-                ("src_cidrs", &policy.src_cidrs),
-            ] {
-                for cidr in values {
-                    if cidr.parse::<ipnet::IpNet>().is_err()
-                        && cidr.parse::<std::net::IpAddr>().is_err()
-                    {
-                        push(
-                            &mut issues,
-                            format!("{base}.{field}"),
-                            format!(
-                                "invalid address/CIDR {cidr:?}: expected an IPv4/IPv6 address or CIDR"
-                            ),
-                        );
-                    }
-                }
-            }
-            for field in ["source", "owner", "scope"] {
-                let value = match field {
-                    "source" => &policy.source,
-                    "owner" => &policy.owner,
-                    _ => &policy.scope,
-                };
-                if value.trim().is_empty() || value.len() > 128 {
-                    push(
-                        &mut issues,
-                        format!("{base}.{field}"),
-                        "must be 1-128 non-empty characters",
-                    );
-                }
-            }
-            if !matches!(policy.action, Action::Drop | Action::Reject) {
-                push(
-                    &mut issues,
-                    format!("{base}.action"),
-                    "endpoint policies may only drop or reject",
-                );
-            }
-            if policy.dst_ports.contains(&0) {
-                push(
-                    &mut issues,
-                    format!("{base}.dst_ports"),
-                    "ports must be in [1, 65535]",
-                );
-            }
-            for transport in &policy.transports {
-                let normalized = transport.trim().to_ascii_lowercase();
-                if !matches!(normalized.as_str(), "tcp" | "udp") {
-                    push(
-                        &mut issues,
-                        format!("{base}.transports"),
-                        format!(
-                            "unsupported endpoint-policy transport {transport:?}; expected tcp or udp"
-                        ),
-                    );
                 }
             }
         }
@@ -1378,8 +795,6 @@ mod tests {
     fn parse_minimal_toml() {
         let cfg: Config = toml::from_str(
             r#"
-            [general]
-            mode = "monitor"
             [capture]
             interface = "lo"
             "#,
@@ -1389,99 +804,36 @@ mod tests {
     }
 
     #[test]
-    fn pihole_section_defaults_disabled_and_validates() {
-        let cfg: Config = toml::from_str(
-            r#"
-            [integrations.pihole]
-            enabled = true
-            url = "https://pihole.example.local"
-            poll_interval_seconds = 10
-            request_timeout_seconds = 5
-            max_cached_queries = 10000
-            "#,
-        )
-        .unwrap();
-        assert!(cfg.integrations.pihole.enabled);
-        assert_eq!(cfg.integrations.pihole.url, "https://pihole.example.local");
-        assert_eq!(cfg.integrations.pihole.max_cached_queries, 10_000);
-        assert!(cfg.integrations.pihole.password.is_none());
-        cfg.validate().unwrap();
-        assert!(!Config::default().integrations.pihole.enabled);
-    }
-
-    #[test]
-    fn pihole_configuration_validation_rejects_unsafe_values() {
-        let base = r#"
-            [integrations.pihole]
-            enabled = true
-            url = "https://pihole.example.local"
-            poll_interval_seconds = 10
-            request_timeout_seconds = 5
-            max_cached_queries = 10000
-            password = "secret"
-        "#;
-        assert!(Config::validate_toml(base).is_ok());
-        for (needle, replacement) in [
-            ("https://pihole.example.local", "ftp://pihole.example.local"),
-            (
-                "https://pihole.example.local",
-                "https://user:pass@pihole.example.local",
-            ),
-            (
-                "https://pihole.example.local",
-                "https://pihole.example.local/?x=1",
-            ),
-            ("poll_interval_seconds = 10", "poll_interval_seconds = 1"),
-            ("request_timeout_seconds = 5", "request_timeout_seconds = 0"),
-            ("max_cached_queries = 10000", "max_cached_queries = 5"),
+    fn removed_sections_are_rejected() {
+        for bad in [
+            "[general]\nmode = \"monitor\"\n",
+            "[firewall]\nqueue_num = 0\n",
+            "[wireguard]\nenabled = false\n",
+            "[integrations]\nenabled = false\n",
+            "[updates]\nauto_check = false\n",
+            "[history]\nenabled = false\n",
+            "[[endpoint_policies]]\nid = \"x\"\n",
+            "[policy]\nblocklist_cidrs = [\"192.0.2.0/24\"]\n",
         ] {
-            let candidate = base.replace(needle, replacement);
             assert!(
-                Config::validate_toml(&candidate).is_err(),
-                "expected invalid for {replacement}"
+                Config::validate_toml(bad).is_err(),
+                "expected removed configuration to be rejected: {bad}"
             );
         }
     }
 
     #[test]
-    fn wireguard_section_defaults_and_validates() {
-        let cfg: Config = toml::from_str("").unwrap();
-        assert!(!cfg.wireguard.enabled);
-        assert_eq!(cfg.wireguard.interface, "axion-wg");
-        assert_eq!(cfg.wireguard.listen_port, 51820);
-        cfg.validate().unwrap();
-
-        let configured: Config = toml::from_str(
-            r#"
-            [wireguard]
-            enabled = true
-            address = "10.77.0.1/24"
-            listen_port = 51821
-            endpoint_host = "vpn.example.com"
-            nat = false
-            "#,
-        )
-        .unwrap();
-        assert!(configured.wireguard.enabled);
-        assert_eq!(configured.wireguard.address, "10.77.0.1/24");
-        assert!(!configured.wireguard.nat);
-        configured.validate().unwrap();
-
-        for (needle, replacement) in [
-            ("listen_port = 51821", "listen_port = 0"),
-            ("10.77.0.1/24", "10.77.0.0/24"),
-            ("10.77.0.1/24", "127.0.0.1/24"),
-            ("10.77.0.1/24", "10.77.0.1/33"),
-            ("vpn.example.com", "bad host"),
-            ("vpn.example.com", "https://vpn.example.com"),
-            ("vpn.example.com", "vpn.example.com:51820"),
-            ("nat = false", "nat = true\nnat_interface = \"axion-wg\""),
-        ] {
-            let candidate = configured.to_toml().unwrap().replace(needle, replacement);
+    fn blocking_rule_actions_are_rejected() {
+        for action in ["drop", "reject"] {
+            let text = format!("[[rules]]\nname = \"x\"\naction = \"{action}\"\n");
             assert!(
-                Config::validate_toml(&candidate).is_err(),
-                "expected invalid for {replacement}"
+                Config::validate_toml(&text).is_err(),
+                "expected blocking action {action} to be rejected"
             );
+        }
+        for action in ["allow", "log", "monitor"] {
+            let text = format!("[[rules]]\nname = \"x\"\naction = \"{action}\"\n");
+            assert!(Config::validate_toml(&text).is_ok());
         }
     }
 
@@ -1489,112 +841,5 @@ mod tests {
     fn reject_unknown_fields() {
         let result: Result<Config, _> = toml::from_str("[general]\nnot_a_real_key = 1\n");
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn endpoint_policy_transports_are_backwards_compatible_and_validated() {
-        let legacy = r#"
-            [[endpoint_policies]]
-            id = "legacy-endpoint"
-            dst_cidrs = ["198.51.100.40/32"]
-            dst_ports = [443]
-        "#;
-        let cfg = Config::validate_toml(legacy).expect("legacy config without transports parses");
-        assert!(cfg.endpoint_policies[0].transports.is_empty());
-
-        let scoped = r#"
-            [[endpoint_policies]]
-            id = "udp-endpoint"
-            dst_cidrs = ["2001:db8::1"]
-            src_cidrs = ["192.0.2.10"]
-            dst_ports = [8388]
-            transports = ["udp"]
-        "#;
-        let cfg = Config::validate_toml(scoped).expect("scoped transport/address config parses");
-        assert_eq!(cfg.endpoint_policies[0].transports, vec!["udp"]);
-
-        for bad in [
-            r#"[[endpoint_policies]]
-id = "bad"
-dst_cidrs = ["198.51.100.40/32"]
-transports = ["icmp"]"#,
-            r#"[[endpoint_policies]]
-id = "bad"
-dst_cidrs = ["198.51.100.40/32"]
-transports = [""]"#,
-        ] {
-            let err = Config::validate_toml(bad).unwrap_err();
-            assert!(err.iter().any(|issue| issue.field.ends_with(".transports")));
-        }
-    }
-
-    #[test]
-    fn updates_config_defaults_off_and_validates_interval() {
-        let default = Config::from_toml("").unwrap();
-        assert!(!default.updates.auto_check);
-        assert_eq!(default.updates.check_interval_hours, 24);
-
-        let configured =
-            Config::from_toml("[updates]\nauto_check = true\ncheck_interval_hours = 72\n").unwrap();
-        assert!(configured.updates.auto_check);
-        assert_eq!(configured.updates.check_interval_hours, 72);
-
-        for bad in [
-            "[updates]\ncheck_interval_hours = 0\n",
-            "[updates]\ncheck_interval_hours = 721\n",
-        ] {
-            let err = Config::validate_toml(bad).unwrap_err();
-            assert!(err
-                .iter()
-                .any(|issue| issue.field == "updates.check_interval_hours"));
-        }
-        assert!(Config::validate_toml("[updates]\nunknown = true\n").is_err());
-    }
-
-    #[test]
-    fn multi_queue_config_validation_bounds_contiguous_range_and_memory() {
-        assert_eq!(Config::default().firewall.queue_count, 1);
-        assert_eq!(Config::default().firewall.queue_end(), 0);
-        assert!(Config::validate_toml("[firewall]\nqueue_num = 10\nqueue_count = 4\n").is_ok());
-        let cfg = Config::validate_toml("[firewall]\nqueue_num = 10\nqueue_count = 4\n").unwrap();
-        assert_eq!(cfg.firewall.queue_end(), 13);
-        for bad in [
-            "[firewall]\nqueue_count = 0\n",
-            "[firewall]\nqueue_count = 65\n",
-            "[firewall]\nqueue_num = 65535\nqueue_count = 2\n",
-            "[firewall]\nqueue_count = 64\nqueue_max_len = 100000\n",
-        ] {
-            let err = Config::validate_toml(bad).unwrap_err();
-            assert!(
-                err.iter()
-                    .any(|issue| issue.field == "firewall.queue_count"),
-                "expected queue_count error for {bad}: {err:?}"
-            );
-        }
-        let parser =
-            Config::validate_toml("[firewall]\nparser_fail_open = false\nfail_open = true\n")
-                .unwrap();
-        assert!(!parser.firewall.effective_parser_fail_open());
-        assert!(parser.firewall.fail_open);
-    }
-
-    #[test]
-    fn history_defaults_are_opt_in() {
-        let default = Config::from_toml("").unwrap();
-        assert!(!default.history.enabled);
-        assert_eq!(default.history.path, "traffic-history.sqlite3");
-        for bad in [
-            "[history]\npath = \"../escape.sqlite\"\n",
-            "[history]\nmax_age_days = 0\n",
-            "[history]\nchannel_capacity = 1\n",
-            "[devices]\nenabled = true\n",
-            "[gateway]\nenabled = true\n",
-            "[gateway]\nconfirm_timeout_seconds = 1\n",
-        ] {
-            assert!(
-                Config::validate_toml(bad).is_err(),
-                "expected invalid: {bad}"
-            );
-        }
     }
 }

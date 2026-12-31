@@ -1,5 +1,5 @@
 name: Feature request
-description: Propose a detector, console improvement, deployment feature or developer-experience change.
+description: Propose a detector, console improvement, operator workflow or developer-experience change.
 title: 'feat: '
 labels: [enhancement]
 body:
@@ -14,7 +14,7 @@ body:
     id: proposal
     attributes:
       label: Proposed change
-      description: Describe behaviour, API/config changes and alternatives considered.
+      description: Describe behaviour, API/config changes and alternatives considered. Axion is passive and label-only (no blocking/enforcement).
     validations:
       required: true
   - type: dropdown
@@ -31,4 +31,4 @@ body:
     id: testing
     attributes:
       label: Testing and risks
-      description: Fixtures, tests, security/enforcement impact or resource bounds.
+      description: Fixtures, tests, privacy/redaction impact, resource bounds or documented limitations.

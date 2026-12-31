@@ -1,9 +1,8 @@
 //! Detection scoring and event gating.
 //!
 //! A finding is security-relevant when it falls into `proxy`,
-//! `proxy_transport`, or `obfuscation`. Direct proxy evidence can trigger
-//! automatic blocking; transport and TLS-mimicry evidence is surfaced for
-//! monitoring and must be matched by an explicit rule before it can block.
+//! `proxy_transport`, or `obfuscation`. Security findings above the monitor
+//! threshold are labelled for monitoring; nothing is ever blocked or altered.
 
 use crate::dpi::{Finding, FlowAnalysis, CAT_OBFUSCATION, CAT_PROXY, CAT_PROXY_TRANSPORT};
 

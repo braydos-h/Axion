@@ -26,7 +26,7 @@ pub const MAX_UDP_DATAGRAMS: usize = 16;
 pub type FinalFlowListener = Arc<dyn Fn(&FinalFlowRecord) + Send + Sync>;
 
 /// Context attached to a flow from the first packet's capture source. Used by
-/// traffic history without adding locks to packet parsing.
+/// finalized-flow consumers without adding locks to packet parsing.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FlowContext {
     #[serde(default)]
@@ -115,7 +115,6 @@ pub struct ActionTransition {
     pub reason: String,
     pub matched_protocol: Option<String>,
     pub matched_confidence: Option<f32>,
-    pub blocked: bool,
 }
 
 pub struct FlowState {
@@ -152,7 +151,6 @@ pub struct FlowState {
     analysis_runs: u32,
     last_analysis_ms: u64,
     pub decision: Option<Decision>,
-    pub blocked: bool,
     pub first_finding_ms: Option<u64>,
     pub first_decision_ms: Option<u64>,
     pub action_transitions: Vec<ActionTransition>,
@@ -206,7 +204,6 @@ impl FlowState {
             analysis_runs: 0,
             last_analysis_ms: 0,
             decision: None,
-            blocked: false,
             first_finding_ms: None,
             first_decision_ms: None,
             action_transitions: Vec::new(),
@@ -349,9 +346,6 @@ impl FlowState {
     }
 
     fn should_analyze(&self, client_len: usize, server_len: usize, now_ms: u64) -> bool {
-        if self.blocked {
-            return false;
-        }
         if self.key.protocol != IpProtocol::TCP
             && self.key.protocol != IpProtocol::UDP
             && self.key.protocol != IpProtocol(50)
@@ -468,12 +462,11 @@ impl FlowState {
     }
 
     pub fn set_decision(&mut self, decision: Decision) {
-        self.blocked = decision.action.is_blocking();
         self.decision = Some(decision);
     }
 
     /// Record a decision and any action/rule transition, bounded to 32 entries.
-    pub fn record_decision(&mut self, decision: Decision, effective_blocked: bool, now_ms: u64) {
+    pub fn record_decision(&mut self, decision: Decision, now_ms: u64) {
         let action = decision.action.to_string();
         let changed = self.decision.as_ref().is_none_or(|previous| {
             previous.action != decision.action
@@ -494,10 +487,8 @@ impl FlowState {
                 reason: decision.reason.clone(),
                 matched_protocol: decision.matched_protocol.clone(),
                 matched_confidence: decision.matched_confidence,
-                blocked: effective_blocked,
             });
         }
-        self.blocked = effective_blocked;
         self.decision = Some(decision);
     }
 
@@ -586,9 +577,7 @@ impl FlowState {
             matched_protocol: decision.and_then(|d| d.matched_protocol.clone()),
             matched_confidence: decision.and_then(|d| d.matched_confidence),
             reason_codes: decision.map(|d| d.reason_codes.clone()).unwrap_or_default(),
-            blocked: self.blocked,
             closed: self.is_terminated(),
-            dns_correlations: Vec::new(),
             first_finding_ms: self.first_finding_ms,
             first_decision_ms: self.first_decision_ms,
             action_transitions: self.action_transitions.clone(),
@@ -687,10 +676,7 @@ pub struct FlowSnapshot {
     pub matched_confidence: Option<f32>,
     #[serde(default)]
     pub reason_codes: Vec<String>,
-    pub blocked: bool,
     pub closed: bool,
-    #[serde(default)]
-    pub dns_correlations: Vec<crate::integrations::correlation::FlowDnsCorrelation>,
     #[serde(default)]
     pub first_finding_ms: Option<u64>,
     #[serde(default)]
@@ -889,7 +875,7 @@ impl FlowTable {
             }
         }
         self.finalized_total.fetch_add(1, Ordering::Relaxed);
-        // Notify registered sinks (history) with the exact
+        // Notify registered sinks with the exact
         // final record exactly once, outside all table locks. Listeners only
         // do bounded/nonblocking handoff.
         let listeners = self.final_listeners.read().clone();

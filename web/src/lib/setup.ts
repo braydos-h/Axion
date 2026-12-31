@@ -1,4 +1,4 @@
-import type { HostCapabilities, InterfaceInfo } from './types';
+import type { InterfaceInfo } from './types';
 
 /** Generate a hex management token from the browser CSPRNG. */
 export function generateManagementToken(bytes = 24): string {
@@ -136,13 +136,6 @@ export function sshForwardCommand(apiBind: string | null | undefined, host = 'HO
     ? 'HOST'
     : host.trim();
   return `ssh -N -L 127.0.0.1:${parsed.port}:${targetHost}:${parsed.port} ${sshHost}`;
-}
-
-/** Why inline enforcement cannot be selected on this host, if it cannot. */
-export function enforcementBlockedReason(caps: HostCapabilities): string | null {
-  if (!caps.cap_net_admin) return 'Inline enforcement needs CAP_NET_ADMIN. Run the packaged service or grant the capability.';
-  if (!caps.nfqueue_proc_present) return 'NFQUEUE is not available; load nfnetlink_queue and install queue rules first.';
-  return null;
 }
 
 export function interfaceLabel(name: string, operstate: string, addresses: string[]): string {

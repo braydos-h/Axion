@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use serde::Serialize;
 
-use crate::config::{Config, Mode};
+use crate::config::Config;
 use crate::engine::Engine;
 use crate::flow::{FinalFlowRecord, FinalizedClassification, FlowSnapshot};
 use crate::packet::{self, ParseOutcome, PcapReader, PcapRecord, L4};
@@ -138,12 +138,7 @@ where
     F: FnMut(u64) -> bool,
 {
     let mut config = config;
-    config.general.mode = Mode::Monitor;
-    config.general.dry_run = true;
     config.api.enabled = false;
-    config.integrations.pihole.enabled = false;
-    config.integrations.pihole.password = None;
-    config.wireguard.enabled = false;
     let config = Arc::new(config);
     let telemetry = Arc::new(Telemetry::new(
         config.telemetry.history_seconds,
@@ -155,7 +150,6 @@ where
         Arc::clone(&config),
         rules,
         Arc::clone(&telemetry),
-        false,
         "pcap-file",
     )?;
     // Offline replay uses capture timestamps for every time-dependent decision.

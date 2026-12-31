@@ -5,7 +5,7 @@
   import { display } from '../lib/display.svelte';
   import { onMount } from 'svelte';
   import { Download, Filter, RefreshCw, Search, X } from '@lucide/svelte';
-  import { apiFetch, session } from '../lib/session.svelte';
+  import { apiFetch } from '../lib/session.svelte';
   import { status } from '../lib/status.svelte';
   import { router } from '../lib/router.svelte';
   import { downloadFile } from '../lib/api';
@@ -13,7 +13,6 @@
   import FlowDrawer from '../lib/FlowDrawer.svelte';
   import EmptyState from '../lib/EmptyState.svelte';
   import type { Flow, ListResponse } from '../lib/types';
-  import { correlationTone } from '../lib/integrations';
   import {
     actionTone,
     formatBytes,
@@ -45,7 +44,6 @@
       protocol: query.protocol ?? '',
       action: query.action ?? '',
       category: query.category ?? '',
-      blocked: query.blocked ?? '',
       ip: query.ip ?? '',
       port: query.port ?? '',
       min_confidence: query.min_confidence ?? '',
@@ -68,7 +66,7 @@
 
   function buildParams(query: Record<string, string>): URLSearchParams {
     const params = new URLSearchParams();
-    for (const key of ['q', 'protocol', 'action', 'category', 'blocked', 'ip', 'port', 'min_confidence', 'max_confidence', 'since_ms', 'until_ms', 'sort', 'order']) {
+    for (const key of ['q', 'protocol', 'action', 'category', 'ip', 'port', 'min_confidence', 'max_confidence', 'since_ms', 'until_ms', 'sort', 'order']) {
       const value = query[key];
       if (value) params.set(key, value);
     }
@@ -239,11 +237,6 @@
       {#each categoryFacet as category}<option value={category}>{titleCase(category)}</option>{/each}
       {#if filters.category && !categoryFacet.includes(filters.category)}<option value={filters.category}>{filters.category}</option>{/if}
     </select>
-    <select class="select small" bind:value={filters.blocked} aria-label="Blocked state" onchange={() => applyFilters()}>
-      <option value="">Any outcome</option>
-      <option value="true">Enforced drop</option>
-      <option value="false">Not enforced</option>
-    </select>
     <Disclosure scope="flows" section="filters" title={detailedFilters ? 'Advanced filters (active)' : 'Advanced filters'} inline>
       <div class="row wrap">
     <input class="input small" style="width: 140px" placeholder="IP or CIDR" bind:value={filters.ip} aria-label="IP or CIDR" />
@@ -276,7 +269,7 @@
     <table class="data">
       <thead>
         <tr>
-          <th>Flow</th>{#if display.column('flows', 'seen')}<th>Last seen</th>{/if}<th>Client</th><th>Server</th><th>Protocols</th>{#if display.column('flows', 'target')}<th>SNI / host / DNS</th>{/if}{#if display.column('flows', 'dns')}<th>DNS correlation</th>{/if}
+          <th>Flow</th>{#if display.column('flows', 'seen')}<th>Last seen</th>{/if}<th>Client</th><th>Server</th><th>Protocols</th>{#if display.column('flows', 'target')}<th>SNI / host / DNS</th>{/if}
           {#if display.column('flows', 'bytes')}<th class="right">Bytes</th>{/if}<th class="right">Confidence</th><th>Action</th>{#if display.column('flows', 'rule')}<th>Matched rule</th>{/if}
         </tr>
       </thead>
@@ -289,7 +282,7 @@
           <tr><td colspan={columnCount} class="empty-row">
             <EmptyState
               title={total === 0 && !Object.values(router.route.query).length ? 'No flows yet' : 'No flows match these filters'}
-              message={total === 0 && !Object.values(router.route.query).length ? (session.demoEnabled ? 'Start passive capture or replay a fixture in the Demo Lab. Flows appear here as packets are processed.' : 'Start passive capture or inspect a capture with PCAP Lab. Flows appear here as packets are processed.') : 'Try a broader query or reset the filters.'}
+              message={total === 0 && !Object.values(router.route.query).length ? 'Start passive capture or inspect a capture with PCAP Lab. Flows appear here as packets are processed.' : 'Try a broader query or reset the filters.'}
             />
           </td></tr>
         {:else}
@@ -313,20 +306,10 @@
               {#if display.column('flows', 'target')}<td class="small truncate" style="max-width: 230px" title={flow.sni ?? flow.http_host ?? flow.dns_names.join(', ') ?? ''}>
                 {flow.sni ?? flow.http_host ?? flow.dns_names[0] ?? '—'}
               </td>{/if}
-              {#if display.column('flows', 'dns')}<td style="max-width: 190px">
-                {#if flow.dns_correlations && flow.dns_correlations.length > 0}
-                  {@const correlation = flow.dns_correlations[0]}
-                  <div class="small truncate strong" title={correlation.evidence.join(' · ')}>{correlation.domain}</div>
-                  <span class="badge {correlationTone(correlation.association)}">{correlation.association}{correlation.simulated ? ' · demo' : ''}</span>
-                {:else}
-                  <span class="muted small">—</span>
-                {/if}
-              </td>{/if}
               {#if display.column('flows', 'bytes')}<td class="num">{formatBytes(flow.total_bytes)}</td>{/if}
               <td class="num">{percent(flow.confidence)}</td>
               <td>
                 <span class="pill {flow.action}">{flow.action}</span>
-                {#if flow.blocked}<span class="badge danger" style="margin-left: 3px">enforced</span>{/if}
               </td>
               {#if display.column('flows', 'rule')}<td class="mono small truncate" style="max-width: 180px">{flow.matched_rule ?? '—'}</td>{/if}
             </tr>

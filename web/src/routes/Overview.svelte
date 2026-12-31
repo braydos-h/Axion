@@ -8,28 +8,20 @@
     Activity,
     ArrowUpRight,
     CheckCircle2,
-    CirclePlay,
     RefreshCw,
-    Shield,
     SlidersHorizontal,
     TriangleAlert,
     Wifi,
   } from '@lucide/svelte';
-  import { apiFetch, session } from '../lib/session.svelte';
+  import { apiFetch } from '../lib/session.svelte';
   import { status } from '../lib/status.svelte';
   import { router } from '../lib/router.svelte';
   import TrafficChart from '../lib/TrafficChart.svelte';
   import BarList from '../lib/BarList.svelte';
   import EmptyState from '../lib/EmptyState.svelte';
   import type { Readiness, StatusData } from '../lib/types';
+  import { formatLastPacket, readinessStateMeta } from '../lib/readiness';
   import {
-    formatLastPacket,
-    modeLabel,
-    readinessStateMeta,
-    restartPendingReasons,
-  } from '../lib/readiness';
-  import {
-    actionTone,
     formatBytes,
     formatNumber,
     formatRate,
@@ -99,16 +91,6 @@
     Object.entries(data?.flow_actions ?? {})
       .map(([action, count]) => ({ label: titleCase(action), value: count, action })),
   );
-  const decisionCounts = $derived.by(() => {
-    let dropPath = 0;
-    let total = 0;
-    for (const [action, count] of Object.entries(data?.flow_actions ?? {})) {
-      total += count;
-      if (action === 'drop' || action === 'reject') dropPath += count;
-    }
-    return { dropPath, total, share: total > 0 ? dropPath / total : 0 };
-  });
-  const pihole = $derived(data?.integrations?.pihole ?? null);
   const recentDetections = $derived(
     (data?.recent_events ?? []).slice(0, 4).map((event) => ({
       id: event.id,
@@ -124,37 +106,13 @@
   const topProtocols = $derived(protocols.slice(0, 5));
 
   const stateMeta = $derived(readiness ? readinessStateMeta(readiness.state) : null);
-  const configuredModeText = $derived(
-    modeLabel(
-      readiness?.mode_configured ?? data?.mode_configured ?? data?.mode,
-      readiness?.dry_run_configured ?? data?.dry_run_configured ?? data?.dry_run ?? false,
-    ),
-  );
-  const effectiveModeText = $derived(
-    modeLabel(
-      readiness?.mode_effective ?? data?.mode_effective ?? data?.mode,
-      readiness?.dry_run_effective ?? data?.dry_run ?? false,
-    ),
-  );
-  const restartPending = $derived(Boolean(readiness?.restart_pending || data?.restart_pending));
-  const restartReasons = $derived.by(() => {
-    if (!restartPending) return [];
-    if (data?.restart_pending_reasons?.length) return data.restart_pending_reasons;
-    const reasons = restartPendingReasons(readiness);
-    if (reasons.length > 0) return reasons;
-    if (data?.mode_configured && data?.mode_effective && data.mode_configured !== data.mode_effective) {
-      return [`Configured mode ${modeLabel(data.mode_configured)} differs from effective mode ${modeLabel(data.mode_effective)}.`];
-    }
-    return ['Configured mode or dry-run differs from the effective runtime; restart Axion to apply.'];
-  });
   const counters = $derived.by(() => ({
     packets: readiness?.packets_total ?? metrics?.packets_total ?? 0,
     bytes: readiness?.bytes_total ?? metrics?.bytes_total ?? 0,
     lastPacketMs: readiness?.last_packet_ms ?? metrics?.last_packet_ms ?? null,
     lastPacketAgeMs: readiness?.last_packet_age_ms ?? null,
     captureDrops: readiness?.capture_drops ?? metrics?.capture_drops ?? 0,
-    queueDrops: readiness?.queue_drops ?? metrics?.queue_drops ?? 0,
-    enforcementErrors: readiness?.enforcement_errors ?? metrics?.enforcement_errors ?? 0,
+    fragmentDrops: readiness?.fragment_drops ?? metrics?.fragment_drops ?? 0,
     parserTruncations: readiness?.parser_truncations ?? metrics?.parser_truncations ?? 0,
     reassemblyTruncations: readiness?.reassembly_truncations ?? metrics?.reassembly_truncations ?? 0,
     budgetExhaustions: readiness?.budget_exhaustions ?? metrics?.budget_exhaustions ?? 0,
@@ -169,36 +127,12 @@
     if (data?.capture?.last_error) {
       items.push({ tone: 'danger', title: 'Capture stopped with an error', detail: data.capture.last_error, link: 'capture' });
     }
-    if (metrics && metrics.enforcement_errors > 0) {
-      items.push({
-        tone: 'danger',
-        title: 'Enforcement errors detected',
-        detail: `${metrics.enforcement_errors} NFQUEUE verdict or loop errors have been recorded.`,
-        link: 'capture',
-      });
-    }
-    if (metrics && (metrics.capture_drops > 0 || metrics.queue_drops > 0 || metrics.fragment_drops > 0)) {
+    if (metrics && (metrics.capture_drops > 0 || metrics.fragment_drops > 0)) {
       items.push({
         tone: 'warn',
         title: 'Packet pressure observed',
-        detail: `${metrics.capture_drops} capture, ${metrics.queue_drops} queue and ${metrics.fragment_drops} fragment drops.`,
+        detail: `${metrics.capture_drops} capture and ${metrics.fragment_drops} fragment drops.`,
         link: 'capture',
-      });
-    }
-    if (pihole?.enabled && (pihole.state === 'error' || pihole.state === 'degraded')) {
-      items.push({
-        tone: pihole.state === 'error' ? 'danger' : 'warn',
-        title: pihole.state === 'error' ? 'Pi-hole integration unreachable' : 'Pi-hole integration degraded',
-        detail: `${pihole.last_error ?? 'The optional Pi-hole API poll failed.'} Retained data may be stale; packet processing and enforcement are unaffected.`,
-        link: 'integrations',
-      });
-    }
-    if (pihole?.enabled && pihole.state === 'connected' && pihole.last_recovery_ms) {
-      items.push({
-        tone: 'info',
-        title: 'Pi-hole integration recovered',
-        detail: `Connection restored; last successful sync ${formatTime(pihole.last_success_ms)}.`,
-        link: 'integrations',
       });
     }
     if (data?.runtime && data.runtime.available && !data.runtime.config_writable) {
@@ -218,19 +152,19 @@
     if (data?.capture?.last_error || state === 'error') {
       return {
         title: 'Capture is not delivering traffic',
-        sub: `Capture reported an error: ${data?.capture?.last_error ?? 'check Capture & Enforcement and System diagnostics.'}`,
+        sub: `Capture reported an error: ${data?.capture?.last_error ?? 'check Capture and System diagnostics.'}`,
       };
     }
     if (state === 'api_only') {
       return {
         title: 'API-only mode',
-        sub: 'No capture backend is configured, so no traffic is inspected. Choose an interface in Capture & Enforcement or enable WireGuard ingress.',
+        sub: 'No capture backend is configured, so no traffic is inspected. Choose an interface in Capture.',
       };
     }
     if (state === 'stopped') {
       return {
         title: 'Capture is stopped',
-        sub: 'No observation path is active. Start capture or attach inline enforcement in Capture & Enforcement.',
+        sub: 'No passive capture path is active. Start capture in Capture.',
       };
     }
     if (state === 'waiting_for_traffic') {
@@ -242,7 +176,7 @@
     if (state === 'setup_pending') {
       return { title: 'Setup pending', sub: 'Complete first-boot setup to start observing traffic.' };
     }
-    if (state === 'monitoring' || state === 'degraded' || state === 'inline_dry_run' || state === 'enforcing') {
+    if (state === 'monitoring' || state === 'degraded') {
       return {
         title: 'No classified flows yet',
         sub: 'Packets are reaching the engine, but no flows or detections have been recorded yet.',
@@ -263,22 +197,18 @@
     const state = readiness?.state;
     if (data?.capture?.last_error || state === 'error') return 'Capture error — check System diagnostics.';
     if (state === 'api_only') return 'API-only mode: no traffic is inspected.';
-    if (state === 'stopped') return 'Capture is stopped. Start it in Capture & Enforcement.';
+    if (state === 'stopped') return 'Capture is stopped. Start it in Capture.';
     if (state === 'waiting_for_traffic') return 'Waiting for traffic — no packets have reached the engine yet.';
     if (state === 'setup_pending') return 'Complete setup before detections can appear.';
-    return data?.demo_enabled
-      ? 'No detections yet. Try the Demo Lab or wait for classified traffic.'
-      : 'No detections yet. Traffic appears here after capture starts.';
+    return 'No detections yet. Traffic appears here after capture starts.';
   });
   const emptyFlowsText = $derived.by(() => {
     const state = readiness?.state;
     if (data?.capture?.last_error || state === 'error') return 'Capture error — check System diagnostics.';
     if (state === 'api_only') return 'API-only mode: configure a capture interface to inspect traffic.';
-    if (state === 'stopped') return 'Capture is stopped. Start it in Capture & Enforcement.';
+    if (state === 'stopped') return 'Capture is stopped. Start it in Capture.';
     if (state === 'waiting_for_traffic') return 'Capture is running; waiting for the first packet to reach the engine.';
-    return data?.demo_enabled
-      ? 'Start passive capture or open the Demo Lab to see real parser output.'
-      : 'Start passive capture or inspect a capture with PCAP Lab to see parser output.';
+    return 'Start passive capture or inspect a capture with PCAP Lab to see parser output.';
   });
 
   function openFlow(id: number) {
@@ -323,19 +253,6 @@
   </div>
   <div class="panel mt-16"><div class="panel-body"><div class="skeleton" style="height: 220px"></div></div></div>
 {:else if data}
-  {#if restartPending}
-    <div class="notice warn" style="margin-bottom: 14px" role="status">
-      <TriangleAlert size={15} />
-      <div class="grow">
-        <strong>Restart pending.</strong>
-        Configured {configuredModeText} · effective {effectiveModeText}.
-        {#if restartReasons.length > 0}<span>{restartReasons.join(' ')}</span>{/if}
-        Mode, dry-run or access changes apply after an Axion restart.
-      </div>
-      <a class="btn small ghost" href="#/system">System</a>
-    </div>
-  {/if}
-
   {#if attention.length > 0}
     <div class="stack tight" style="margin-bottom: 14px">
       {#each attention as item (item.title)}
@@ -414,17 +331,15 @@
       <div class="kpi-sub">{formatNumber(metrics?.detections_total)} detections · {data.event_buffer} events buffered</div>
     </article>
     <article class="kpi-card">
-      <div class="kpi-label"><Shield size={13} /> Decisions</div>
-      <div class="kpi-value">{percent(decisionCounts.share, 1)} <span class="muted" style="font-size: 13px">drop-path</span></div>
-      <div class="kpi-sub">{formatNumber(decisionCounts.dropPath)} drop-path · {formatNumber(decisionCounts.total)} retained flow{decisionCounts.total === 1 ? '' : 's'}</div>
+      <div class="kpi-label"><SlidersHorizontal size={13} /> Monitor threshold</div>
+      <div class="kpi-value">{data.monitor_confidence.toFixed(2)}</div>
+      <div class="kpi-sub">detection {data.detection_enabled ? 'enabled' : 'disabled'} · {data.mode}</div>
     </article>
     <article class="kpi-card">
-      <div class="kpi-label"><SlidersHorizontal size={13} /> Enforcement</div>
-      <div class="kpi-value" style="font-size: 19px; margin-top: 8px">
-        {data.enforcement_active ? 'Active' : data.dry_run ? 'Dry run' : (data.mode_effective ?? data.mode) === 'enforce' ? 'Requested' : readiness?.state === 'api_only' ? 'API only' : 'Monitor'}
-      </div>
+      <div class="kpi-label"><CheckCircle2 size={13} /> Policy</div>
+      <div class="kpi-value" style="font-size: 19px; margin-top: 8px">v{data.policy_version}</div>
       <div class="kpi-sub">
-        {data.backend} · {data.rules.compiled} rules · policy v{data.policy_version}
+        {data.backend} · {data.rules.compiled} rules · {data.rules.allowlist} allowlist
       </div>
     </article>
   </div>
@@ -438,30 +353,23 @@
         </div>
       </div>
       <div class="panel-body">
-        <div class="grid three">
-          {#if data.demo_enabled}
-            <div class="card">
-              <div class="kpi-label"><CirclePlay size={13} /> Learn with real data</div>
-              <p class="small muted mt-8">Replay embedded captures through the real parser, DPI and rule engine without touching the network.</p>
-              <a class="btn mt-12" href="#/demos">Open Demo Lab <ArrowUpRight size={13} /></a>
-            </div>
-          {/if}
+        <div class="grid two">
           <div class="card">
-            <div class="kpi-label"><SlidersHorizontal size={13} /> Preview blocking safely</div>
-            <p class="small muted mt-8">Simulate draft rules against observed flows to see what would change and any likely collateral damage before applying.</p>
+            <div class="kpi-label"><SlidersHorizontal size={13} /> Build label-only rules</div>
+            <p class="small muted mt-8">Simulate draft rules against observed flows to compare detection labels before applying.</p>
             <a class="btn mt-12" href="#/policies">Open Policies <ArrowUpRight size={13} /></a>
           </div>
           <div class="card">
             <div class="kpi-label"><CheckCircle2 size={13} /> Check the data path</div>
-            <p class="small muted mt-8">Verify capabilities, interfaces and the NFQUEUE readiness checks before enabling enforcement.</p>
-            <a class="btn mt-12" href="#/capture">Open Capture & Enforcement <ArrowUpRight size={13} /></a>
+            <p class="small muted mt-8">Verify capabilities, interfaces and readiness checks for passive capture.</p>
+            <a class="btn mt-12" href="#/capture">Open Capture <ArrowUpRight size={13} /></a>
           </div>
         </div>
       </div>
     </section>
   {/if}
 
-  <Disclosure scope="overview" section="traffic" title="Traffic charts and flow decisions">
+  <Disclosure scope="overview" section="traffic" title="Traffic charts and flow labels">
     <div class="grid main-side mt-16">
       <section class="panel">
         <div class="panel-head">
@@ -487,7 +395,7 @@
           </div>
         </section>
         <section class="panel">
-          <div class="panel-head"><h3>Recent flow decisions</h3><span class="muted small">retained flows</span></div>
+          <div class="panel-head"><h3>Recent flow labels</h3><span class="muted small">retained flows</span></div>
           <div class="panel-body">
             {#if actions.length === 0}
               <p class="muted small">No flows yet.</p>
@@ -495,7 +403,7 @@
               <div class="stack tight">
                 {#each actions as item (item.action)}
                   <div class="row between">
-                    <span class="pill {actionTone(item.action) === 'ok' ? 'allow' : actionTone(item.action) === 'danger' ? 'drop' : 'monitor'}">{titleCase(item.action)}</span>
+                    <span class="pill {item.action}">{titleCase(item.action)}</span>
                     <span class="mono small">{formatNumber(item.value)} flows</span>
                   </div>
                 {/each}
@@ -514,7 +422,7 @@
         <div class="panel-head">
           <div>
             <h3>Recent detections</h3>
-            <div class="sub">Evidence and matched rule from the real decision path</div>
+            <div class="sub">Evidence and matched rule from the real detection path</div>
           </div>
           <a class="btn small ghost" href="#/detections">Open inbox <ArrowUpRight size={13} /></a>
         </div>

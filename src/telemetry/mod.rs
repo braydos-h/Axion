@@ -53,11 +53,9 @@ pub struct DetectionEvent {
     pub evidence: Vec<String>,
     pub matched_rule: Option<String>,
     pub action: String,
-    pub blocked: bool,
-    pub mode: String,
     pub sni: Option<String>,
     pub dns_names: Vec<String>,
-    /// Structured findings carried through events, APIs and webhooks.
+    /// Structured findings carried through events and APIs.
     #[serde(default)]
     pub findings: Vec<crate::dpi::Finding>,
     #[serde(default)]
@@ -66,10 +64,6 @@ pub struct DetectionEvent {
     pub matched_confidence: Option<f32>,
     #[serde(default)]
     pub reason_codes: Vec<String>,
-    /// Optional DNS correlation evidence attached by the read-only API layer.
-    /// Never populated by the packet hot path and never used for enforcement.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub dns_correlations: Vec<crate::integrations::correlation::FlowDnsCorrelation>,
 }
 
 #[derive(Debug, Default)]
@@ -86,8 +80,6 @@ pub struct Metrics {
     packets_total: AtomicU64,
     bytes_total: AtomicU64,
     last_packet_ms: AtomicU64,
-    allowed_packets: AtomicU64,
-    dropped_packets: AtomicU64,
     parse_errors: AtomicU64,
     packet_truncations: AtomicU64,
     unsupported_frames: AtomicU64,
@@ -97,10 +89,7 @@ pub struct Metrics {
     capture_queue_capacity: AtomicU64,
     capture_queue_high_water: AtomicU64,
     capture_queue_full_drops: AtomicU64,
-    queue_drops: AtomicU64,
-    enforcement_errors: AtomicU64,
     detections_total: AtomicU64,
-    blocked_flows: AtomicU64,
     active_flows: AtomicU64,
     parser_truncations: AtomicU64,
     reassembly_truncations: AtomicU64,
@@ -129,8 +118,6 @@ impl Metrics {
             packets_total: AtomicU64::new(0),
             bytes_total: AtomicU64::new(0),
             last_packet_ms: AtomicU64::new(0),
-            allowed_packets: AtomicU64::new(0),
-            dropped_packets: AtomicU64::new(0),
             parse_errors: AtomicU64::new(0),
             packet_truncations: AtomicU64::new(0),
             unsupported_frames: AtomicU64::new(0),
@@ -140,10 +127,7 @@ impl Metrics {
             capture_queue_capacity: AtomicU64::new(0),
             capture_queue_high_water: AtomicU64::new(0),
             capture_queue_full_drops: AtomicU64::new(0),
-            queue_drops: AtomicU64::new(0),
-            enforcement_errors: AtomicU64::new(0),
             detections_total: AtomicU64::new(0),
-            blocked_flows: AtomicU64::new(0),
             active_flows: AtomicU64::new(0),
             parser_truncations: AtomicU64::new(0),
             reassembly_truncations: AtomicU64::new(0),
@@ -187,18 +171,6 @@ impl Metrics {
         if ts_ms != 0 {
             self.last_packet_ms.store(ts_ms, Ordering::Relaxed);
         }
-    }
-
-    pub fn record_verdict(&self, blocked: bool) {
-        if blocked {
-            self.dropped_packets.fetch_add(1, Ordering::Relaxed);
-        } else {
-            self.allowed_packets.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    pub fn record_blocked_flow(&self) {
-        self.blocked_flows.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn record_parse_error(&self) {
@@ -255,14 +227,6 @@ impl Metrics {
             observed_high_water: self.capture_queue_high_water.load(Ordering::Relaxed),
             full_drops: self.capture_queue_full_drops.load(Ordering::Relaxed),
         }
-    }
-
-    pub fn record_queue_drop(&self) {
-        self.queue_drops.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn record_enforcement_error(&self) {
-        self.enforcement_errors.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn record_detection(&self) {
@@ -423,18 +387,13 @@ impl Metrics {
                 0 => None,
                 value => Some(value),
             },
-            allowed_packets: self.allowed_packets.load(Ordering::Relaxed),
-            dropped_packets: self.dropped_packets.load(Ordering::Relaxed),
             parse_errors: self.parse_errors.load(Ordering::Relaxed),
             packet_truncations: self.packet_truncations.load(Ordering::Relaxed),
             unsupported_frames: self.unsupported_frames.load(Ordering::Relaxed),
             fragment_drops: self.fragment_drops.load(Ordering::Relaxed),
             capture_drops: self.capture_drops.load(Ordering::Relaxed),
             kernel_capture_drops: self.kernel_capture_drops.load(Ordering::Relaxed),
-            queue_drops: self.queue_drops.load(Ordering::Relaxed),
-            enforcement_errors: self.enforcement_errors.load(Ordering::Relaxed),
             detections_total: self.detections_total.load(Ordering::Relaxed),
-            blocked_flows: self.blocked_flows.load(Ordering::Relaxed),
             active_flows: active_flows as u64,
             parser_truncations: self.parser_truncations.load(Ordering::Relaxed),
             reassembly_truncations: self.reassembly_truncations.load(Ordering::Relaxed),
@@ -465,18 +424,13 @@ pub struct MetricsSnapshot {
     pub packets_total: u64,
     pub bytes_total: u64,
     pub last_packet_ms: Option<u64>,
-    pub allowed_packets: u64,
-    pub dropped_packets: u64,
     pub parse_errors: u64,
     pub packet_truncations: u64,
     pub unsupported_frames: u64,
     pub fragment_drops: u64,
     pub capture_drops: u64,
     pub kernel_capture_drops: u64,
-    pub queue_drops: u64,
-    pub enforcement_errors: u64,
     pub detections_total: u64,
-    pub blocked_flows: u64,
     pub active_flows: u64,
     pub parser_truncations: u64,
     pub reassembly_truncations: u64,
@@ -626,7 +580,6 @@ mod tests {
         metrics.start_capture_queue(32);
         metrics.record_kernel_capture_drops(2);
         metrics.record_capture_queue_full(32);
-        metrics.record_queue_drop();
         metrics.sample_operations(12, 0);
         assert_eq!(metrics.operations(1)[0].capacity_evictions_per_second, None);
         metrics.record_packet(128);
@@ -636,7 +589,6 @@ mod tests {
         let snapshot = metrics.current(10);
         assert_eq!(snapshot.capture_drops, 3);
         assert_eq!(snapshot.kernel_capture_drops, 2);
-        assert_eq!(snapshot.queue_drops, 1);
         assert_eq!(metrics.capture_queue().full_drops, 1);
         assert_eq!(metrics.capture_queue().observed_high_water, 32);
         let operations = metrics.operations(10);
@@ -652,14 +604,10 @@ mod tests {
         let m = Metrics::new(60, 1000);
         m.record_packet(100);
         m.record_packet(200);
-        m.record_verdict(false);
-        m.record_verdict(true);
         m.record_protocols(&["tls".into(), "tls".into()]);
         let snap = m.snapshot(3);
         assert_eq!(snap.packets_total, 2);
         assert_eq!(snap.bytes_total, 300);
-        assert_eq!(snap.allowed_packets, 1);
-        assert_eq!(snap.dropped_packets, 1);
         assert_eq!(snap.protocols.get("tls"), Some(&2));
         assert_eq!(snap.active_flows, 3);
     }
@@ -684,11 +632,8 @@ mod tests {
                 evidence: vec![],
                 matched_rule: None,
                 action: "monitor".into(),
-                blocked: false,
-                mode: "monitor".into(),
                 sni: None,
                 dns_names: vec![],
-                dns_correlations: vec![],
                 ..Default::default()
             });
         }

@@ -29,12 +29,7 @@
         hint: group.label,
         icon: item.icon,
         run: () => router.navigate(item.id),
-      })))
-      .filter((item) => {
-        if (session.demoOnly) return item.id === 'nav-demos' || item.id === 'nav-reference';
-        if (!session.demoEnabled && item.id === 'nav-demos') return false;
-        return true;
-      });
+      })));
     const extra: Action[] = [
       {
         id: 'theme',

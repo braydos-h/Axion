@@ -47,8 +47,8 @@ axion inspect --pcap tests/fixtures/proxy_socks5.pcap --serve
 
 ### Read-only by default (without a token)
 
-If `api.token` is not configured (or `--profile api-only` bootstrap before the
-wizard completes), Axion serves the console in **read-only** mode. Status,
+If `api.token` is not configured, Axion serves the console in **read-only**
+mode. Status,
 flows, detections, diagnostics, exports, config validation, lint and draft
 policy **simulation** work locally without writing anything, while every
 state-changing request (rule/policy apply, config apply/backup restore, capture
@@ -57,8 +57,7 @@ banner so the state is never ambiguous. Quick Monitor configures a generated
 management token automatically.
 
 To unlock management manually, generate a long random token (validation rejects
-tokens shorter than 12 characters; the setup wizard enforces the same minimum)
-and restart Axion:
+tokens shorter than 12 characters) and restart Axion:
 
 ```bash
 openssl rand -hex 32
@@ -80,48 +79,17 @@ the CSRF header and matching Host/Origin. See
 the loaded config has a token: the token is cleared, capture is already
 finished, and mutations are rejected.
 
-## First-boot setup
+## Upgrading from browser-based setup
 
-Fresh `install.sh` runs default to **Quick Monitor**, writing a complete passive
-configuration (`capture.backend = "auto"`, selected interface, loopback API,
-generated token, `general.setup_wizard = false`). The browser wizard is used by
-the explicit `--profile api-only` (alias `bootstrap`) profile, which installs
-`config/axion.bootstrap.toml` (`general.setup_wizard = true`,
-`capture.backend = "none"`): the console/API listen on `127.0.0.1:8787` and
-capture is disabled until setup is applied. Opening the console shows a
-full-screen wizard before normal navigation:
-
-1. **Welcome** — what will be configured and detected host facts.
-2. **Traffic** — interface, backend (`auto`/`af_packet`/`libpcap`/`none`, with
-   explicit API-only choice) and promiscuous mode.
-3. **Access** — management token (shown once, minimum 12 characters) and API
-   bind address.
-4. **Review** — apply and start the selected passive capture path.
-
-The setup request accepts only `interface`, `backend`, `promiscuous`, `api_bind`
-and `api_token`. There are no mode, dry-run, WireGuard or Pi-hole options. The
-result card shows version, interface/backend, capture source, last packet,
-observed scope, console URL/SSH forward command, next action, readiness
-state/checks, warnings and limitations. It offers a **visibility check** that
-sends a bounded harmless UDP probe and explains recovery when no packets reach
-the engine. A running HTTP endpoint or saved config alone is shown as
-"Configuration saved — checking readiness", not as ready. If automatic sign-in
-after setup fails, the card offers a **Sign in with this token** retry button.
-Setup cancellation changes nothing; if starting the selected data path fails,
-the previous configuration is restored before the error is returned.
-
-The setup mutation is the one deliberate exception to tokenless read-only mode:
-it is accepted only from a **direct loopback connection**, only while
-`setup_wizard` is true. The TCP peer must be loopback, the request must carry an
-explicit loopback `Host` header (`localhost`, `127.0.0.0/8` or `::1`), and it
-must not include reverse-proxy forwarding headers (`Forwarded`,
-`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`,
-`X-Client-IP`, `CF-Connecting-IP`, `True-Client-IP`). A local reverse proxy that
-forwards an allowed external `Host` or adds forwarding headers is rejected even
-though the TCP peer is `127.0.0.1`. A management token configured by the wizard
-must be at least 12 characters and takes effect immediately; the browser is
-signed in. Console bind changes apply after the next Axion restart. After setup
-the wizard never appears again (unless `setup_wizard` is set back to true).
+The browser first-boot setup wizard has been removed; installations always use
+the Quick Monitor workflow or a manually edited TOML file. Configurations
+created by the old setup wizard contain `setup_wizard` under `[general]`, which
+is now a rejected unknown key. Remove that line with `axion config check` to
+confirm the file is valid. If `setup_wizard` was `true`, the old bootstrap
+config also had no capture interface or management token: set `[capture]
+backend`, `interface`, and `[api] token` manually, or rerun `install.sh
+--force-config` to generate a complete Quick Monitor configuration (an installer
+backup is kept first).
 
 ## Pages
 
@@ -307,7 +275,7 @@ safe inspection guidance. There is no endpoint-policy or demo reference.
 - **About & diagnostics**: build metadata and a one-click redacted support
   bundle (token excluded; event metadata may still be sensitive). The bundle
   includes host memory/small-VPS profile, preflight checks, logs and audit.
-  Setup/readiness diagnostics report capture readiness without secrets.
+  Readiness diagnostics report capture readiness without secrets.
 - **Small-VPS profile & memory pressure**: host available/total memory,
   recommended vs configured `max_flows`, `max_reassembly_bytes` (64 KiB
   recommendation, 16 KiB estimated flow working set, worst-case
@@ -336,9 +304,6 @@ text), and the live status header distinguishes SSE "Live" from HTTP fallback
 
 ## Accessibility and interaction notes
 
-- Setup switches have accessible names, a visible focus outline and a 44x26 px
-  target; choices expose `aria-pressed`; the result heading matches the
-  readiness state; failed post-setup auto-sign-in can be retried.
 - Policies warns before Refresh discards a dirty draft, guards
   navigation/unload with a `beforeunload` prompt, shows an inline apply error in
   the confirmation modal, refreshes backups after every config mutation, detects

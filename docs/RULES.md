@@ -25,7 +25,6 @@ max_reassembly_bytes = 262144   # 1024..16 MiB
 event_capacity = 4096           # 16..1,000,000
 monitor_confidence = 0.50       # [0, 1]; built-in monitor threshold
 log_level = "info"
-setup_wizard = false            # true only in the api-only bootstrap config
 
 [capture]
 backend = "auto"                # auto | af_packet | libpcap | none
@@ -64,21 +63,26 @@ allowlist_cidrs = []
 ```
 
 Removed sections/keys are rejected: there is no `general.mode`, `dry_run`,
-`auto_block_confidence`, `policy.default_action`, `blocklist_cidrs`,
-`[firewall]`, `[integrations.*]`, `[wireguard]`, `[updates]`, `[history]` or
-`[[endpoint_policies]]`. In this build the only mode is detection.
+`general.setup_wizard`, `auto_block_confidence`, `policy.default_action`,
+`blocklist_cidrs`, `[firewall]`, `[integrations.*]`, `[wireguard]`, `[updates]`,
+`[history]` or `[[endpoint_policies]]`. In this build the only mode is
+detection.
+
+### Migrating from `general.setup_wizard`
+
+The browser first-boot setup wizard has been removed. Existing TOML files that
+still contain `setup_wizard = false` or `setup_wizard = true` under `[general]`
+are rejected as unknown keys. Delete that line, then run `axion --config
+/etc/axion/axion.toml config check`. If it was `true`, the old file was a
+bootstrap-only configuration: also configure `[capture] backend` and `interface`
+and an `[api] token`, or reinstall with `install.sh --force-config` to generate
+a complete Quick Monitor configuration (the existing file is backed up first).
 
 Notes:
 
 - `general.monitor_confidence` defaults to `0.50` and gates both built-in
   monitor labelling and automatic detection-event emission for security-relevant
   findings (`proxy`, `proxy_transport`, `obfuscation`).
-- `general.setup_wizard = true` is installed only by `install.sh --profile
-  api-only` (alias `bootstrap`). While true, `POST /api/v1/setup/apply` is
-  accepted without a token only from a direct loopback connection (loopback TCP
-  peer, explicit loopback `Host`, no forwarding headers) and accepts only
-  `interface`, `backend`, `promiscuous`, `api_bind` and `api_token`. The wizard
-  clears the flag; a capture start failure restores the previous config.
 - `detection.enabled = false` disables the built-in monitor label and automatic
   detection-event emission. Explicit `log`/`monitor` rules still evaluate and
   emit when matched.

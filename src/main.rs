@@ -860,7 +860,6 @@ async fn run_inspect_serve(
             "inspect --serve is a zero-privilege local workbench and only binds loopback addresses"
         );
     }
-    config.general.setup_wizard = false;
     config.api.enabled = true;
     config.api.bind = bind;
     config.api.token = None;

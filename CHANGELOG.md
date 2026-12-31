@@ -21,11 +21,11 @@ installer reports 2.5.0. No published release is claimed.
   direct-proxy findings and never causes automatic action.
 - **Policy/API contract cleanup**: policy and rules endpoints accept optional
   `monitor_confidence` and `detection_enabled`; catalog actions are only
-  `allow`, `log`, `monitor`; readiness states are `setup_pending`, `error`,
-  `api_only`, `stopped`, `waiting_for_traffic`, `degraded` and `monitoring`;
+  `allow`, `log`, `monitor`; readiness states are `error`, `api_only`,
+  `stopped`, `waiting_for_traffic`, `degraded` and `monitoring`;
   `/api/status` and `/api/v1/overview` report detection-only status.
 - **Simplified installer**: local binary/archive/Cargo-build installs only,
-  Quick Monitor and api-only profiles, `/etc/axion/axion.toml` and root-only
+  Quick Monitor workflow, `/etc/axion/axion.toml` and root-only
   `/etc/axion/axion.token`, systemd unit with only `CAP_NET_RAW`, installer
   snapshots under `/var/lib/axion-install-backups/`, and `--status`,
   `--repair`, `--uninstall [--purge]`.
@@ -42,7 +42,7 @@ installer reports 2.5.0. No published release is claimed.
 - CLI reduced to `start`, `status`, `rules list|reload|validate`,
   `inspect --pcap ...`, `config example|check`, `doctor` and `readiness`.
 - Console reduced to Overview, Flows, Detections, Visibility, Policies
-  (label-only), Capture (monitor-only), PCAP Lab, Reference, System and Setup.
+  (label-only), Capture (monitor-only), PCAP Lab, Reference and System.
 - README and documentation rewritten for the detection-only scope; obsolete
   feature/release/planning docs and demo screenshot removed.
 - Scripts reduced to fixture generation, smoke test, installer test and the
@@ -71,6 +71,13 @@ installer reports 2.5.0. No published release is claimed.
   command-palette entry, frontend-only report importer/aggregator utilities and
   their tests, and outdated screenshots. Offline accuracy evaluation
   methodology, detection-quality tests, benchmarks and research records remain.
+- Browser-based first-boot setup wizard: removed the `Setup.svelte` console
+  route and wizard helpers/tests, `/api/v1/setup` and `/api/v1/setup/apply`,
+  the `general.setup_wizard` config option and `setup_pending` readiness state,
+  `config/axion.bootstrap.toml`, and the installer's `api-only`/`bootstrap`
+  profiles. Quick Monitor remains the default workflow. Existing TOML configs
+  containing `setup_wizard` must delete that line (and configure capture/token
+  if it was a bootstrap config); see `docs/RULES.md` and `docs/DEPLOYMENT.md`.
 
 ## Historical summary
 

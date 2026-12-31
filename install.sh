@@ -26,7 +26,6 @@ ACTION="install"
 BINARY_FILE=""
 ARCHIVE_FILE=""
 INTERFACE_OPT=""
-PROFILE="quick-monitor"
 FORCE_CONFIG=0
 YES=0
 DRY_RUN=0
@@ -48,7 +47,6 @@ Install options:
   --binary FILE        Install this prebuilt axion binary.
   --archive FILE       Install axion from a local .tar.gz release archive.
   --interface IFACE    Capture interface (default: auto-detect default route).
-  --profile NAME       quick-monitor (default) or api-only (bootstrap wizard).
   --config FILE        Configuration path (default: /etc/axion/axion.toml).
   --prefix DIR         Install prefix (default: /usr/local).
   --destdir DIR        Stage files under DIR instead of the live root.
@@ -78,7 +76,6 @@ while [[ $# -gt 0 ]]; do
     --binary) [[ $# -ge 2 ]] || die "--binary requires a file"; BINARY_FILE="$2"; shift 2 ;;
     --archive) [[ $# -ge 2 ]] || die "--archive requires a file"; ARCHIVE_FILE="$2"; shift 2 ;;
     --interface) [[ $# -ge 2 ]] || die "--interface requires an interface"; INTERFACE_OPT="$2"; shift 2 ;;
-    --profile) [[ $# -ge 2 ]] || die "--profile requires a name"; PROFILE="$2"; shift 2 ;;
     --config) [[ $# -ge 2 ]] || die "--config requires a path"; CONFIG_PATH="$2"; shift 2 ;;
     --prefix) [[ $# -ge 2 ]] || die "--prefix requires a directory"; PREFIX="$2"; shift 2 ;;
     --destdir) [[ $# -ge 2 ]] || die "--destdir requires a directory"; DESTDIR="$2"; shift 2 ;;
@@ -104,12 +101,6 @@ if [[ -t 0 && -t 1 && "$YES" == 0 ]]; then INTERACTIVE=1; else INTERACTIVE=0; fi
 if [[ -n "$DESTDIR" ]]; then
   DESTDIR="${DESTDIR%/}"
 fi
-
-case "$PROFILE" in
-  quick-monitor|api-only|bootstrap) ;;
-  *) die "unknown profile '$PROFILE' (expected quick-monitor or api-only)" ;;
-esac
-[[ "$PROFILE" == "bootstrap" ]] && PROFILE="api-only"
 
 SERVICE_NAME="axion.service"
 SYSTEMD_DIR="/etc/systemd/system"
@@ -199,7 +190,6 @@ render_quick_monitor_config() {
 
 [general]
 log_level = "info"
-setup_wizard = false
 
 [capture]
 backend = "auto"
@@ -211,24 +201,6 @@ include_outgoing = true
 enabled = true
 bind = "127.0.0.1:8787"
 token = "$token"
-EOF
-}
-
-render_bootstrap_config() {
-  cat <<'EOF'
-# Axion bootstrap configuration (api-only). Complete setup in the browser
-# console on 127.0.0.1:8787; Axion stays passive and detection-only.
-
-[general]
-log_level = "info"
-setup_wizard = true
-
-[capture]
-backend = "none"
-
-[api]
-enabled = true
-bind = "127.0.0.1:8787"
 EOF
 }
 
@@ -344,7 +316,7 @@ do_status() {
     configured_interface="$(awk -F= '/^[[:space:]]*interface[[:space:]]*=/{gsub(/["[:space:]]/,"",$2); print $2; exit}' "$LIVE_CONFIG" || true)"
     [[ -n "$configured_interface" ]] || configured_interface="none"
     if grep -Eq '^[[:space:]]*token[[:space:]]*=[[:space:]]*"[^"]+' "$LIVE_CONFIG"; then token_state="configured"; fi
-    if grep -Eq '^[[:space:]]*setup_wizard[[:space:]]*=[[:space:]]*true' "$LIVE_CONFIG"; then profile="api-only/bootstrap"; else profile="quick-monitor"; fi
+    profile="quick-monitor"
   fi
   printf 'Axion installer %s\n' "$INSTALLER_VERSION"
   printf '  binary:    %s (%s)\n' "$LIVE_BIN" "$version"
@@ -376,8 +348,8 @@ do_install() {
 
   if [[ "$DRY_RUN" == 1 ]]; then
     log "dry-run install plan"
-    printf '  source:     %s\n  binary:     %s\n  config:     %s\n  interface:  %s\n  profile:    %s\n  service:    %s\n' \
-      "$display_source" "$LIVE_BIN" "$LIVE_CONFIG" "$iface" "$PROFILE" "$(systemd_available && echo enabled || echo manual)"
+    printf '  source:     %s\n  binary:     %s\n  config:     %s\n  interface:  %s\n  service:    %s\n' \
+      "$display_source" "$LIVE_BIN" "$LIVE_CONFIG" "$iface" "$(systemd_available && echo enabled || echo manual)"
     return
   fi
 
@@ -401,23 +373,14 @@ do_install() {
   if [[ -f "$LIVE_CONFIG" && "$FORCE_CONFIG" == 0 ]]; then
     log "keeping existing configuration: $LIVE_CONFIG (use --force-config to replace)"
   else
-    if [[ "$PROFILE" == "api-only" ]]; then
-      render_bootstrap_config | write_atomic "$LIVE_CONFIG" 0640 root axion
-      if [[ -z "$DESTDIR" ]]; then chown root:axion "$LIVE_CONFIG" 2>/dev/null || true; fi
-      log "wrote bootstrap configuration (HTTP console on 127.0.0.1:8787; complete setup in the browser)"
-    else
-      local token; token="$(generate_token)"
-      render_quick_monitor_config "$iface" "$token" | write_atomic "$LIVE_CONFIG" 0640 root axion
-      printf '%s\n' "$token" | write_atomic "$LIVE_TOKEN" 0600 root root
-      if [[ -z "$DESTDIR" ]]; then chown root:axion "$LIVE_CONFIG" 2>/dev/null || true; fi
-      if [[ -z "$DESTDIR" ]]; then chown root:root "$LIVE_TOKEN" 2>/dev/null || true; fi
-      log "wrote $LIVE_CONFIG (interface $iface, loopback console 127.0.0.1:8787)"
-      log "management token stored in $LIVE_TOKEN (root-only); read with: sudo cat $LIVE_TOKEN"
-    fi
+    local token; token="$(generate_token)"
+    render_quick_monitor_config "$iface" "$token" | write_atomic "$LIVE_CONFIG" 0640 root axion
+    printf '%s\n' "$token" | write_atomic "$LIVE_TOKEN" 0600 root root
+    if [[ -z "$DESTDIR" ]]; then chown root:axion "$LIVE_CONFIG" 2>/dev/null || true; fi
+    if [[ -z "$DESTDIR" ]]; then chown root:root "$LIVE_TOKEN" 2>/dev/null || true; fi
+    log "wrote $LIVE_CONFIG (interface $iface, loopback console 127.0.0.1:8787)"
+    log "management token stored in $LIVE_TOKEN (root-only); read with: sudo cat $LIVE_TOKEN"
     wrote_config=1
-  fi
-  if [[ "$PROFILE" == "api-only" ]]; then
-    rm -f "$LIVE_TOKEN" 2>/dev/null || true
   fi
 
   if [[ "$USE_SYSTEMD" == 1 ]]; then
@@ -434,7 +397,7 @@ do_install() {
     log "console: http://127.0.0.1:8787/  (SSH forward: ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 <host>)"
     log "read the management token with: sudo cat $TOKEN_PATH"
   fi
-  if [[ "$wrote_config" == 1 && "$PROFILE" == "quick-monitor" ]]; then
+  if [[ "$wrote_config" == 1 ]]; then
     log "status: $0 --status"
   fi
 }

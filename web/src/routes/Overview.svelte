@@ -173,9 +173,6 @@
         sub: 'Capture is running, but no packets have reached the engine yet. Send ordinary traffic through the selected interface.',
       };
     }
-    if (state === 'setup_pending') {
-      return { title: 'Setup pending', sub: 'Complete first-boot setup to start observing traffic.' };
-    }
     if (state === 'monitoring' || state === 'degraded') {
       return {
         title: 'No classified flows yet',
@@ -199,7 +196,6 @@
     if (state === 'api_only') return 'API-only mode: no traffic is inspected.';
     if (state === 'stopped') return 'Capture is stopped. Start it in Capture.';
     if (state === 'waiting_for_traffic') return 'Waiting for traffic — no packets have reached the engine yet.';
-    if (state === 'setup_pending') return 'Complete setup before detections can appear.';
     return 'No detections yet. Traffic appears here after capture starts.';
   });
   const emptyFlowsText = $derived.by(() => {

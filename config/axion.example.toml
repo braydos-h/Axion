@@ -15,9 +15,6 @@ event_capacity = 4096
 # Axion is detection-only: capture is passive and never blocks traffic.
 monitor_confidence = 0.50
 log_level = "info"
-# First-boot browser setup. Only the bootstrap config sets this to true until
-# the console wizard writes a real configuration.
-setup_wizard = false
 
 [capture]
 # auto | af_packet | libpcap | none

@@ -35,6 +35,5 @@ network calls (no update checks, webhooks, integrations or telemetry).
 
 See [docs/SECURITY.md](docs/SECURITY.md) for the full threat model and hardening
 notes, including parser bounds, privilege model (`CAP_NET_RAW` only),
-authentication/CSRF, config write safety, redaction, first-boot setup and known
-gaps. Detection limits (encrypted payloads stay opaque; heuristics are not proof)
+authentication/CSRF, config write safety, redaction and known gaps. Detection limits (encrypted payloads stay opaque; heuristics are not proof)
 are security boundaries, not accuracy guarantees.

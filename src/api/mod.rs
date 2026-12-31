@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -26,7 +26,6 @@ pub mod auth;
 mod pcap;
 mod policy;
 mod query;
-mod setup;
 mod system;
 use auth::{
     cookie_value, host_is_allowed, is_safe_method, origin_matches_host, session_cookie,
@@ -47,42 +46,10 @@ pub(crate) struct ApiAuthConfig {
 #[derive(Clone)]
 pub(crate) struct ApiState {
     pub(crate) engine: Arc<Engine>,
-    pub(crate) token: ApiToken,
+    pub(crate) token: Option<Arc<str>>,
     pub(crate) runtime: Option<Arc<Runtime>>,
     auth: Arc<SessionStore>,
     auth_config: Arc<ApiAuthConfig>,
-}
-
-/// Management token shared by every cloned API state. The first-boot setup
-/// endpoint can install a newly configured token without restarting the
-/// listener; ordinary config edits still document a restart.
-#[derive(Clone)]
-pub(crate) struct ApiToken(Arc<parking_lot::RwLock<Option<Arc<str>>>>);
-
-impl ApiToken {
-    pub(crate) fn new(token: Option<&str>) -> Self {
-        Self(Arc::new(parking_lot::RwLock::new(token.map(Arc::from))))
-    }
-
-    pub(crate) fn get(&self) -> Option<Arc<str>> {
-        self.0.read().clone()
-    }
-
-    pub(crate) fn is_some(&self) -> bool {
-        self.0.read().is_some()
-    }
-
-    pub(crate) fn is_none(&self) -> bool {
-        self.0.read().is_none()
-    }
-
-    pub(crate) fn set(&self, token: Option<&str>, auth: &SessionStore) {
-        let mut current = self.0.write();
-        if current.as_deref() != token {
-            *current = token.map(Arc::from);
-            auth.clear_sessions();
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -136,7 +103,7 @@ async fn serve_internal(
     let addr = listener.local_addr()?;
     let state = ApiState {
         engine,
-        token: ApiToken::new(config.token.as_deref()),
+        token: config.token.as_deref().map(Arc::from),
         runtime,
         auth: Arc::new(SessionStore::new()),
         auth_config: Arc::new(ApiAuthConfig {
@@ -171,7 +138,6 @@ fn router(state: ApiState, body_limit: usize) -> Router {
         .merge(policy::router())
         .merge(pcap::router())
         .merge(system::router())
-        .merge(setup::router())
         .route(
             "/api/v1/session",
             get(session_info).post(session_login).delete(session_logout),
@@ -401,8 +367,7 @@ fn resolve_auth(
     headers: &HeaderMap,
     remote: Option<String>,
 ) -> Option<ResolvedAuth> {
-    let token = state.token.0.read();
-    let expected = token.as_deref()?;
+    let expected = state.token.as_deref()?;
     if let Some(provided) = bearer_from_headers(headers) {
         if token_matches(&provided, expected) {
             return Some(ResolvedAuth {
@@ -491,11 +456,7 @@ async fn auth_middleware(
     }
 
     let safe = is_safe_method(&method);
-    if state.token.is_none()
-        && !safe
-        && !is_read_only_post(&path)
-        && !setup_apply_allowed(&state, &method, &path, remote.as_deref(), &headers)
-    {
+    if state.token.is_none() && !safe && !is_read_only_post(&path) {
         return error_response(
             StatusCode::FORBIDDEN,
             "management API is read-only: configure api.token to enable changes",
@@ -552,33 +513,6 @@ fn is_read_only_post(path: &str) -> bool {
     )
 }
 
-/// The first-boot setup mutation is the one deliberate exception to read-only
-/// mode. It is limited to loopback callers and only while the bootstrap config
-/// still marks setup as required.
-fn setup_apply_allowed(
-    state: &ApiState,
-    method: &Method,
-    path: &str,
-    remote: Option<&str>,
-    headers: &HeaderMap,
-) -> bool {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok());
-    *method == Method::POST
-        && path == "/api/v1/setup/apply"
-        && setup_required(state)
-        && auth::host_is_loopback(host)
-        && !auth::has_forwarding_headers(headers)
-        && remote
-            .and_then(|value| value.parse::<std::net::IpAddr>().ok())
-            .is_some_and(|ip| ip.is_loopback())
-}
-
-pub(crate) fn setup_required(state: &ApiState) -> bool {
-    state.runtime.is_some() && state.engine.config().general.setup_wizard
-}
-
 fn error_response(status: StatusCode, message: &str, code: &str) -> Response {
     (status, Json(json!({"error": message, "code": code}))).into_response()
 }
@@ -593,7 +527,6 @@ async fn session_info(State(state): State<ApiState>, headers: HeaderMap) -> Resp
         "actor": resolved.as_ref().map(|auth| auth.info.actor.as_str()).unwrap_or("anonymous"),
         "csrf_token": resolved.as_ref().and_then(|auth| auth.csrf.clone()),
         "auth_method": resolved.as_ref().map(|auth| auth.info.via).unwrap_or("none"),
-        "setup_required": setup_required(&state),
         "version": env!("CARGO_PKG_VERSION"),
     }))
     .into_response()
@@ -669,10 +602,7 @@ async fn session_login(
         }
     };
     let session = {
-        // Use the current token after reading the body, and serialize session
-        // creation with token rotation and the associated session invalidation.
-        let token = state.token.0.read();
-        let Some(expected) = token.as_deref() else {
+        let Some(expected) = state.token.as_deref() else {
             return login_not_configured();
         };
         match state.auth.authenticate_login(&key, &login.token, expected) {
@@ -852,7 +782,7 @@ mod tests {
         let engine = Engine::new(Arc::new(config), rules, telemetry, "test").unwrap();
         ApiState {
             engine,
-            token: ApiToken::new(token),
+            token: token.map(Arc::from),
             runtime: None,
             auth: Arc::new(SessionStore::new()),
             auth_config: Arc::new(ApiAuthConfig {

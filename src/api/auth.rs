@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use axum::http::HeaderMap;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
@@ -117,10 +116,6 @@ impl SessionStore {
 
     pub fn remove(&self, id: &str) {
         self.sessions.lock().remove(id);
-    }
-
-    pub(crate) fn clear_sessions(&self) {
-        self.sessions.lock().clear();
     }
 
     /// Returns false when the key is temporarily locked out.
@@ -244,43 +239,6 @@ pub fn host_is_allowed(
             || allowed.trim_matches(['[', ']']) == host_name
             || host_without_brackets == allowed
     })
-}
-
-/// True only when an explicit Host header names loopback (`localhost`,
-/// `127.0.0.0/8`, `::1`). Used for the unauthenticated first-boot setup
-/// exception so a local reverse proxy with an allowed external Host cannot
-/// complete setup on a remote client's behalf.
-pub fn host_is_loopback(host_header: Option<&str>) -> bool {
-    let Some(host) = host_header else {
-        return false;
-    };
-    let lower = host.to_ascii_lowercase();
-    let host_no_port = strip_port(&lower);
-    let host_name = host_no_port.trim_matches(['[', ']']);
-    if host_name == "localhost" {
-        return true;
-    }
-    host_name
-        .parse::<std::net::IpAddr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(false)
-}
-
-/// Detect common reverse-proxy/forwarding headers. Tokenless first-boot setup
-/// is rejected whenever a proxy header is present, because the TCP peer would
-/// be the local proxy rather than the operator's browser.
-pub fn has_forwarding_headers(headers: &HeaderMap) -> bool {
-    const HEADERS: &[&str] = &[
-        "forwarded",
-        "x-forwarded-for",
-        "x-forwarded-host",
-        "x-forwarded-proto",
-        "x-real-ip",
-        "x-client-ip",
-        "cf-connecting-ip",
-        "true-client-ip",
-    ];
-    HEADERS.iter().any(|name| headers.contains_key(*name))
 }
 
 pub fn origin_matches_host(origin: Option<&str>, host: Option<&str>) -> bool {

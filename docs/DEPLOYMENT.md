@@ -44,9 +44,9 @@ getcap /usr/local/bin/axion
 The normal setup is the installer's **Quick Monitor**: it selects a usable
 interface (default-route interface or first non-loopback interface), writes a
 passive config (`capture.backend = "auto"`, `interface`, `promiscuous = true`,
-`include_outgoing = true`, `api.bind = "127.0.0.1:8787"`, generated token,
-`setup_wizard = false`), starts the service and prints status. The console is
-loopback-only and blocking does not exist.
+`include_outgoing = true`, `api.bind = "127.0.0.1:8787"`, generated token),
+starts the service and prints status. The console is loopback-only and blocking
+does not exist.
 
 ```bash
 sudo axion --config /etc/axion/axion.toml start
@@ -70,8 +70,8 @@ printf 'header = "X-Axion-Token: %s"\n' "$(sudo cat /etc/axion/axion.token)" \
 # POST /api/v1/readiness/test runs a bounded harmless UDP visibility probe.
 ```
 
-Readiness states are `setup_pending`, `error`, `api_only`, `stopped`,
-`waiting_for_traffic`, `degraded` and `monitoring`. `waiting_for_traffic` is not
+Readiness states are `error`, `api_only`, `stopped`, `waiting_for_traffic`,
+`degraded` and `monitoring`. `waiting_for_traffic` is not
 ready; a remote VPS only observes traffic traversing its captured interface,
 and a non-forwarding host does not see traffic between other hosts. A healthy
 `/api/health` alone is not readiness. Setting `capture.pcap_file` makes `axion
@@ -137,7 +137,6 @@ Options:
 --binary FILE        Install this prebuilt axion binary.
 --archive FILE       Install axion from a local .tar.gz release archive.
 --interface IFACE    Capture interface (default: auto-detect default route).
---profile NAME       quick-monitor (default) or api-only (bootstrap wizard).
 --config FILE        Configuration path (default: /etc/axion/axion.toml).
 --prefix DIR         Install prefix (default: /usr/local).
 --destdir DIR        Stage files under DIR instead of the live root.
@@ -158,16 +157,13 @@ Options:
 -h, --help           Show this help.
 ```
 
-### Profiles
+### Quick Monitor
 
-- **`quick-monitor` (default):** writes `/etc/axion/axion.toml` (`0640
-  root:axion`) with `capture.backend = "auto"`, selected interface, loopback
-  API, and a generated token. The same token is written to root-only
-  `/etc/axion/axion.token` (`0600 root:root`). `setup_wizard = false`.
-- **`api-only` (alias `bootstrap`):** writes `general.setup_wizard = true`,
-  `capture.backend = "none"`, loopback API, and no token. Complete setup in the
-  browser console; the wizard accepts only `interface`, `backend`,
-  `promiscuous`, `api_bind` and `api_token`.
+The installer has a single workflow, **Quick Monitor**: it writes
+`/etc/axion/axion.toml` (`0640 root:axion`) with `capture.backend = "auto"`,
+the selected interface, loopback API, and a generated token. The same token is
+written to root-only `/etc/axion/axion.token` (`0600 root:root`). There is no
+browser-based setup profile.
 
 Existing configurations are kept unless `--force-config` is passed. Before
 replacing files, installer snapshots are written to
@@ -220,10 +216,10 @@ ReadWritePaths=/etc/axion
 ```
 
 `ReadWritePaths=/etc/axion` lets the service write atomic config updates for
-console edits/setup. Remove that line (and keep `/etc/axion` root-owned `0750`)
-for read-only deployments where configuration is managed externally; browser
-setup/console saves then fail. Prefer `systemctl edit axion` drop-ins over
-editing the generated unit.
+console edits. Remove that line (and keep `/etc/axion` root-owned `0750`) for
+read-only deployments where configuration is managed externally; console saves
+then fail. Prefer `systemctl edit axion` drop-ins over editing the generated
+unit.
 
 A manual equivalent (if not using `install.sh`):
 
@@ -231,17 +227,19 @@ A manual equivalent (if not using `install.sh`):
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin axion
 sudo install -d -m 0770 -o root -g axion /etc/axion
 sudo install -m 0755 target/release/axion /usr/local/bin/axion
-sudo install -m 0640 -o root -g axion config/axion.bootstrap.toml /etc/axion/axion.toml
+sudo install -m 0640 -o root -g axion config/axion.example.toml /etc/axion/axion.toml
+# Edit /etc/axion/axion.toml: set [capture] interface and [api] token, then:
+sudo axion --config /etc/axion/axion.toml config check
 sudo install -m 0644 packaging/axion.service /etc/systemd/system/axion.service
 sudo install -m 0644 packaging/axion.1 /usr/local/share/man/man1/axion.1
 sudo systemctl daemon-reload
 sudo systemctl enable --now axion
-# Open http://127.0.0.1:8787/ and finish browser setup (bootstrap config)
+# Open http://127.0.0.1:8787/ and sign in with the configured token
 ```
 
-Manual installs do not install an operator token copy; create `/etc/axion/axion.token`
-yourself if you want the same Quick Monitor operator workflow, or use the
-browser setup wizard.
+Manual installs do not install an operator token copy; create
+`/etc/axion/axion.token` yourself if you want the same Quick Monitor operator
+workflow.
 
 ## State, backups and diagnostics
 
@@ -284,29 +282,28 @@ characters and rejects a non-loopback bind without a token unless
 `Host` like every other API route (`/api/health` is the only public route
 exempt).
 
-### First-boot setup and Quick Monitor
+### Quick Monitor
 
-Fresh `install.sh` runs default to **Quick Monitor**: a complete passive config
+`install.sh` uses the **Quick Monitor** workflow: a complete passive config
 with `capture.backend = "auto"`, selected interface, generated management token
 stored in `/etc/axion/axion.toml` (`0640 root:axion`) and `/etc/axion/axion.token`
-(`0600 root:root`), loopback API `127.0.0.1:8787`, `setup_wizard = false` and
-no blocking code. It prints the exact SSH forwarding command for remote hosts
-and a status card. Read the token with `sudo cat /etc/axion/axion.token`; do not
-paste it into URLs or logs.
+(`0600 root:root`), loopback API `127.0.0.1:8787`, and no blocking code. It
+prints the exact SSH forwarding command for remote hosts and a status card. Read
+the token with `sudo cat /etc/axion/axion.token`; do not paste it into URLs or
+logs.
 
-The browser setup wizard remains available with `--profile api-only` (alias
-`bootstrap`): `config/axion.bootstrap.toml` starts API-only with
-`general.setup_wizard = true` and `capture.backend = "none"`. Open
-`http://127.0.0.1:8787/` and finish setup; it configures interface, backend,
-promiscuous, API bind and management token, writes `/etc/axion/axion.toml` and
-starts the selected passive capture path. The mutation is accepted without a
-token only from a direct loopback connection while setup is required: loopback
-TCP peer, explicit loopback `Host` (`localhost`, `127.0.0.0/8` or `::1`), and no
-reverse-proxy forwarding headers (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`,
-etc.). A local reverse proxy with an external Host or forwarding headers is
-rejected. If starting the selected data path fails, the previous configuration
-is restored before the error is returned. See
-[CONSOLE.md](CONSOLE.md#first-boot-setup) and [API.md](API.md#first-boot-setup).
+#### Migrating deprecated `setup_wizard` configurations
+
+The browser setup wizard, its `/api/v1/setup` endpoints, the
+`general.setup_wizard` option and the `--profile api-only`/`bootstrap` installer
+profiles were removed. Existing configurations that still contain
+`setup_wizard` under `[general]` fail validation because unknown keys are
+rejected. Remove that line and run `sudo axion --config /etc/axion/axion.toml
+config check`. If the old value was `true`, the file was a minimal bootstrap
+config: also set `[capture] backend` and `interface`, and `[api] token`, or
+rerun `sudo ./install.sh --force-config` to write a complete Quick Monitor
+config (the previous file is backed up first). See
+[CONSOLE.md](CONSOLE.md#upgrading-from-browser-based-setup).
 
 For remote access, tunnel the console port with the printed command, for example
 `ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 host` (use a different local port such
@@ -317,14 +314,12 @@ applies.
 
 Without `api.token` the console/API are **read-only**: GET endpoints, policy
 lint/simulation and config validation work, while every mutation is rejected
-with `403 read_only` (except the loopback first-boot setup above). Set
-`api.token` (or `AXION_API_TOKEN`) and restart Axion to enable rule/config
-edits and capture controls. The browser exchanges the token for an `HttpOnly;
-SameSite=Strict` session cookie plus a per-session CSRF token; the token is
-never stored in browser storage. Scripts can use `X-Axion-Token` or
-`Authorization: Bearer`. Changing `api.token` in the configuration editor
-requires a restart before the new value is accepted; the first-boot wizard
-installs its token immediately.
+with `403 read_only`. Set `api.token` (or `AXION_API_TOKEN`) and restart Axion
+to enable rule/config edits and capture controls. The browser exchanges the
+token for an `HttpOnly; SameSite=Strict` session cookie plus a per-session CSRF
+token; the token is never stored in browser storage. Scripts can use
+`X-Axion-Token` or `Authorization: Bearer`. Changing `api.token` in the
+configuration editor requires a restart before the new value is accepted.
 
 Every data/control API route validates its `Host` header against loopback names,
 the bind IP, literal IPs for wildcard binds, and `api.allowed_hosts`. Behind a
@@ -407,7 +402,7 @@ journalctl -u axion -f
 | Readiness `error` | Capture reported a last error; inspect `journalctl -u axion`, capabilities, interface and config (`axion doctor`). |
 | API validation rejects `api.token` | Token is shorter than 12 characters (or empty/control/too long); generate a long random value and restart Axion. |
 | Console unreachable remotely | Stay loopback-only; use printed `ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 <host>` (change local port if busy). Do not bind publicly to fix connectivity. |
-| Setup config shows `restart_required` | API bind/token/capture/limits changed; restart service to apply (`systemctl restart axion`), or check details in status/config response. |
+| Config response shows `restart_required` | API bind/token/capture/limits changed; restart service to apply (`systemctl restart axion`), or check details in status/config response. |
 | `AF_PACKET socket failed` | root/`CAP_NET_RAW`; interface name. Use `axion doctor` and check the unit's `AmbientCapabilities`. |
 | `libpcap.so not found` | Install runtime package or use `backend = "af_packet"` / `auto`. |
 | Console read-only banner / API 403 `read_only` | Configure `api.token` (or use Quick Monitor token) and restart; token changes require restart. |

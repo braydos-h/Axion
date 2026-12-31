@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { detectConfigChanges } from './config';
+import { backendLabel, detectConfigChanges } from './config';
+
+describe('capture backend labels', () => {
+  it('labels backends for capture controls', () => {
+    expect(backendLabel('auto')).toContain('Auto');
+    expect(backendLabel('af_packet')).toContain('AF_PACKET');
+    expect(backendLabel('libpcap')).toBe('libpcap');
+    expect(backendLabel('none')).toBe('No capture');
+  });
+});
 
 describe('raw configuration change detection', () => {
   it('flags sensitive policy and data-path edits', () => {

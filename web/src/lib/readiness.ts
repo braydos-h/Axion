@@ -11,11 +11,6 @@ export interface ReadinessStateMeta {
 }
 
 const STATE_META: Record<string, Omit<ReadinessStateMeta, 'state'>> = {
-  setup_pending: {
-    label: 'Setup pending',
-    tone: 'warn',
-    description: 'First-boot setup has not been completed yet.',
-  },
   waiting_for_traffic: {
     label: 'Waiting for traffic',
     tone: 'warn',
@@ -67,17 +62,6 @@ export function readinessStateLabel(state: string | null | undefined): string {
 export function readinessStateTone(state: string | null | undefined): Tone {
   return readinessStateMeta(state).tone;
 }
-
-/** Readiness states surfaced in the first-run workflow. */
-export const READINESS_STATE_GUIDE: ReadinessStateMeta[] = [
-  readinessStateMeta('setup_pending'),
-  readinessStateMeta('api_only'),
-  readinessStateMeta('stopped'),
-  readinessStateMeta('waiting_for_traffic'),
-  readinessStateMeta('monitoring'),
-  readinessStateMeta('degraded'),
-  readinessStateMeta('error'),
-];
 
 export function checkTone(status: string | null | undefined): Tone {
   switch ((status ?? '').toLowerCase()) {

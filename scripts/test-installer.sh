@@ -21,7 +21,7 @@ ok() { PASS=$((PASS + 1)); printf 'ok %d - %s\n' "$PASS" "$1"; }
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 check() { local desc="$1"; shift; "$@" || fail "$desc"; ok "$desc"; }
 
-echo "1..20"
+echo "1..21"
 bash -n "$ROOT/install.sh" && ok "install.sh syntax" || fail "install.sh syntax"
 [[ "$("$ROOT/install.sh" --version)" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && ok "--version" || fail "--version"
 "$ROOT/install.sh" --help > "$TMP/help.txt"
@@ -37,7 +37,7 @@ grep -q -- "--uninstall" "$TMP/help.txt" && ok "--help lists actions" || fail "-
 CFG="$DEST/etc/axion/axion.toml"
 TOK="$DEST/etc/axion/axion.token"
 [[ -f "$CFG" && -f "$TOK" ]] && ok "config and token installed" || fail "config/token missing"
-grep -q '^interface = "lo"' "$CFG" && ! grep -Eq '^(mode|dry_run|\[firewall\]|\[wireguard\]|\[integrations|\[updates\]|\[history\])' "$CFG" \
+grep -q '^interface = "lo"' "$CFG" && ! grep -Eq '^(mode|dry_run|setup_wizard|\[firewall\]|\[wireguard\]|\[integrations|\[updates\]|\[history\])' "$CFG" \
   && ok "config is detection-only and interface applied" || fail "config contents"
 grep -q '^token = ' "$CFG" && grep -qx "$(sed -n 's/^token = "\(.*\)"/\1/p' "$CFG")" "$TOK" \
   && ok "token matches config" || fail "token mismatch"
@@ -61,8 +61,9 @@ grep -q 'detection-only' "$TMP/status.txt" && ok "--status reports detection-onl
 "$ROOT/install.sh" --destdir "$DEST" --uninstall --purge --yes >/dev/null
 [[ ! -e "$DEST/etc/axion" && ! -e "$DEST/var/lib/axion" ]] && ok "--uninstall --purge removes config/state" || fail "purge"
 
-echo "# api-only profile" > "$TMP/marker"
-"$ROOT/install.sh" --destdir "$TMP/bootstrap" --binary "$BIN" --profile api-only --yes >/dev/null
-BCFG="$TMP/bootstrap/etc/axion/axion.toml"
-grep -q 'setup_wizard = true' "$BCFG" && grep -q 'backend = "none"' "$BCFG" && [[ ! -e "$TMP/bootstrap/etc/axion/axion.token" ]] \
-  && ok "api-only profile writes bootstrap config without token" || fail "api-only profile"
+if grep -Eq 'api-only|bootstrap|setup_wizard|--profile' "$TMP/help.txt"; then fail "removed setup profile appears in --help"; else ok "--help omits removed setup profile"; fi
+if "$ROOT/install.sh" --destdir "$TMP/bootstrap" --binary "$BIN" --profile api-only --yes >/dev/null 2>&1; then
+  fail "api-only profile was not removed"
+else
+  ok "api-only profile is rejected"
+fi

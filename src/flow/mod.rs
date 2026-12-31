@@ -601,8 +601,8 @@ fn packet_bucket(len: usize) -> usize {
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct FlowSnapshot {
     pub id: u64,
-    /// Structured findings carried through snapshots, policy simulation,
-    /// Decision Trace, events, APIs and webhooks.
+    /// Structured findings carried through snapshots, Decision Trace, events,
+    /// APIs and webhooks.
     #[serde(default)]
     pub findings: Vec<Finding>,
     #[serde(default)]

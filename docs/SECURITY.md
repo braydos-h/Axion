@@ -100,8 +100,8 @@ mirrors it.
 ## Authentication and browser protections
 
 - **Tokenless read-only mode:** without `api.token`, GET/HEAD endpoints and the
-  side-effect-free POSTs (`/api/v1/config/validate`, `/api/v1/rules/lint`,
-  `/api/v1/rules/simulate`, `/api/v1/readiness/test`) work; every state-changing
+  side-effect-free POSTs (`/api/v1/config/validate`,
+  `/api/v1/readiness/test`) work; every state-changing
   request returns `403 read_only`. There is no tokenless setup mutation path;
   Quick Monitor installs a complete passive config with its token in restricted
   files.
@@ -148,8 +148,8 @@ mirrors it.
   symlinks, preserve file mode, and create an owner-only backup in the state
   directory. Optimistic concurrency (`expected_version`) rejects stale writes.
 - Failed writes/compiles restore the previous file and keep the active policy.
-  Rule CRUD captures the version before reading the candidate so concurrent
-  edits produce a conflict instead of a lost update. Rule/config/backup actions
+  Optimistic concurrency captures the version before reading a candidate so
+  concurrent edits produce a conflict instead of a lost update. Config actions
   are audited.
 - `api.token` in the raw config editor is replaced by a placeholder and restored
   from the config-file token (not an environment override) on save. Backups can
@@ -168,8 +168,8 @@ mirrors it.
   `api.allowed_hosts`.
 - Consistent `{error, code, details}` errors; strict JSON content type on JSON
   mutations.
-- Policy simulation, lint and config validation are side-effect-free and bounded
-  (max 1,000 flows evaluated, 200 items returned, 64 MiB uploads).
+- Config validation and readiness probes are side-effect-free and bounded
+  (64 MiB uploads, bounded probe datagrams).
 - PCAP Lab streams uploads to owner-only files inside the state directory (or a
   private per-process temp directory). Uploads have five minutes to finish, and
   uploads and analysis workers share two active slots. The console retains at
@@ -182,7 +182,7 @@ mirrors it.
   contain addresses, SNI/DNS names, host memory/small-VPS profile and evidence —
   treat them as sensitive operational data.
 - No remote shell/code execution or arbitrary path reads. File access is limited
-  to the configured config path, state directory backups (validated names), and
+  to the configured config path, internally named state-directory backups and
   uploaded PCAP temp files.
 
 ## Detection limits as security boundaries

@@ -38,6 +38,7 @@ for (const removedRoute of [
   "Updates.svelte",
   "DetectionAccuracy.svelte",
   "Setup.svelte",
+  "Reference.svelte",
 ]) {
   if (fs.existsSync(path.join(web, "src/routes", removedRoute))) {
     errors.push(`removed console page still exists: web/src/routes/${removedRoute}`);
@@ -50,6 +51,12 @@ for (const removedUtility of [
   "quality.test.ts",
   "setup.ts",
   "setup.test.ts",
+  "CommandPalette.svelte",
+  "RuleEditor.svelte",
+  "policies.ts",
+  "policies.test.ts",
+  "rules.ts",
+  "rules.test.ts",
 ]) {
   if (fs.existsSync(path.join(web, "src/lib", removedUtility))) {
     errors.push(`removed console utility still exists: web/src/lib/${removedUtility}`);
@@ -91,13 +98,14 @@ for (const marker of [
   "/api/v1/session",
   "/api/v1/overview",
   "/api/v1/flows",
-  "/api/v1/rules/simulate",
+  "/api/v1/config/validate",
   "/api/v1/capture/configure",
   "/api/v1/pcap/jobs",
   "/api/v1/system/doctor",
   "PCAP Lab",
   "Policies",
   "Visibility",
+  "Policy and rules TOML",
 ]) {
   if (!source.includes(marker)) errors.push(`console source is missing expected marker: ${marker}`);
 }
@@ -118,8 +126,8 @@ for (const route of [
   '"/api/v1/overview"',
   '"/api/v1/flows"',
   '"/api/v1/events"',
-  '"/api/v1/rules"',
-  '"/api/v1/rules/simulate"',
+  '"/api/v1/config"',
+  '"/api/v1/config/validate"',
   '"/api/v1/pcap/jobs"',
   '"/api/v1/capture/configure"',
   '"/api/v1/system/doctor"',
@@ -147,6 +155,11 @@ for (const removed of [
   "First boot setup",
   "setup_pending",
   "setupRequired",
+  "/api/v1/rules/simulate",
+  "/api/v1/config/backups",
+  "CommandPalette",
+  "RuleEditor",
+  "Command palette",
 ]) {
   if (source.includes(removed)) errors.push(`console source still contains removed feature: ${removed}`);
   if (bundle.includes(removed)) errors.push(`console bundle still contains removed feature: ${removed}`);
@@ -164,6 +177,10 @@ for (const removedRoute of [
   '"/api/dry-run"',
   '"/api/v1/setup"',
   '"/api/v1/setup/apply"',
+  '"/api/v1/rules/simulate"',
+  '"/api/v1/config/backups"',
+  '"/api/v1/rules/lint"',
+  '"/api/v1/policy"',
 ]) {
   if (apiSource.includes(removedRoute)) errors.push(`removed API route still present: ${removedRoute}`);
 }

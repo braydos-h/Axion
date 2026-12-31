@@ -93,7 +93,7 @@ python3 scripts/make-fixtures.py
 ```
 
 They are committed under `tests/fixtures/` and embedded in the binary for PCAP
-Lab and policy simulation.
+Lab and offline inspection.
 
 ## Running locally
 
@@ -201,14 +201,14 @@ fixtures.
   `--json` prints the full report; `--packet-jsonl` prints decoded per-frame
   metadata.
 - The console **System** screen exposes the bounded log ring, audit trail,
-  backups, small-VPS profile and a redacted diagnostics bundle.
+  small-VPS profile and a redacted diagnostics bundle.
 - Run with `-v`/`-vv` or `RUST_LOG=debug` for verbose tracing.
 - `axion status --json`, `curl /api/v1/overview`, `GET /api/v1/readiness`,
   `POST /api/v1/readiness/test`, and `curl -N /api/v1/stream` are useful for
   inspecting live state.
 - Offline workbench diagnostics: start
   `axion inspect --pcap ... --serve`, then use Flows/Decision Trace, Policies
-  simulation and Packet Explorer.
+  TOML validation and Packet Explorer.
 
 ## Contribution workflow
 

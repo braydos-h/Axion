@@ -1,5 +1,4 @@
-//! Embedded deterministic sample captures used by PCAP Lab and policy
-//! simulation.
+//! Embedded deterministic sample captures used by PCAP Lab.
 
 use serde::Serialize;
 

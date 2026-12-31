@@ -90,8 +90,8 @@ Notes:
   replays one capture with the capture-timestamp clock and one ordered worker;
   replay is label-only.
 - `api.token` is optional; when set it must be 12–1024 printable characters.
-  Without a token the console/API are read-only (GET plus validation, lint and
-  simulation POSTs). A non-loopback bind requires a token unless
+  Without a token the console/API are read-only (GET plus validation POSTs).
+  A non-loopback bind requires a token unless
   `allow_insecure_remote = true` is set explicitly.
 - `api.allowed_hosts` accepts extra `Host` header values (reverse-proxy domains)
   for API and cookie requests; loopback and the bind IP are always accepted.
@@ -164,8 +164,8 @@ Every rule accepts optional `expires_ms` (absolute Unix milliseconds). When the
 engine clock is past the expiry (`now_ms > expires_ms`), the rule is skipped:
 Decision Trace records "rule expired (expires_ms passed)". Offline replay uses
 capture timestamps. Omitting `expires_ms` means no expiry. Expiry does not
-rewrite the config file; delete the rule or restore a config backup to roll it
-back.
+rewrite the config file; delete the rule or edit the configuration TOML to roll
+it back.
 
 ```toml
 [[rules]]
@@ -347,15 +347,14 @@ min_confidence = 0.7
   Validation or compilation errors return HTTP 400 and leave the old policy
   untouched. Expired rules remain in the stored config but are skipped at
   evaluation time.
-- Console/API edits (`PUT /api/v1/config`, `PUT /api/v1/rules`,
-  `PUT /api/v1/policy`, individual rule CRUD, capture configure) validate and
-  compile first, check the optimistic policy version, back up the previous file
-  and write atomically. Invalid drafts keep the previous policy active; stale
-  concurrent edits return HTTP 409.
-- `PUT /api/v1/policy` and `PUT /api/v1/rules` accept optional
-  `monitor_confidence` and `detection_enabled`; there is no
-  `auto_block_confidence` or endpoint-policy field. Candidate
-  `detection_enabled` also keeps explicit rules evaluating but disables the
+- Console/API edits (`PUT /api/v1/config`, capture configure) validate and
+  compile first, check the optimistic policy version, automatically back up the
+  previous file and write atomically. Invalid candidates keep the previous
+  policy active; stale concurrent edits return HTTP 409.
+- Rules, policy and thresholds are edited as TOML in the config file; there is
+  no visual builder, simulation endpoint or separate rule API. There is no
+  `auto_block_confidence` or endpoint-policy field. Setting
+  `detection.enabled = false` keeps explicit rules evaluating but disables the
   built-in monitor label.
 - Hot-applied: `[[rules]]`, `[policy]` (`allow_overrides`, `allowlist_cidrs`),
   `general.monitor_confidence`, `detection.enabled`. Restart-required (reported

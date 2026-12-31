@@ -49,10 +49,9 @@ axion inspect --pcap tests/fixtures/proxy_socks5.pcap --serve
 
 If `api.token` is not configured, Axion serves the console in **read-only**
 mode. Status,
-flows, detections, diagnostics, exports, config validation, lint and draft
-policy **simulation** work locally without writing anything, while every
-state-changing request (rule/policy apply, config apply/backup restore, capture
-start/stop/configure) is rejected by the server. The console shows a persistent
+flows, detections, diagnostics, exports and TOML validation work locally
+without writing anything, while every state-changing request (config apply,
+capture start/stop/configure) is rejected by the server. The console shows a persistent
 banner so the state is never ambiguous. Quick Monitor configures a generated
 management token automatically.
 
@@ -182,33 +181,26 @@ historical evidence. See [VISIBILITY.md](VISIBILITY.md).
 
 ![Policies](assets/console-policies.png)
 
-Policy Studio is a draft-based workflow for **label-only** rules:
+The Policies page is a straightforward TOML editor for **label-only** rules and
+policy:
 
-1. Edit rules (including optional local **Expires at** converted to
-   `expires_ms`), allowed actions (`allow`, `log`, `monitor`), global allowlist
-   CIDRs, `allow_overrides` and thresholds (`monitor_confidence`,
-   `detection_enabled`). There is no default-action, blocklist or auto-block
-   threshold setting. The draft is compared against the active policy. Rule
-   matching is finding-scoped when protocol/category selectors are present (the
-   UI explains legacy flow-level semantics for rules without selectors). Rules
-   with `expires_ms` show a **time-limited** or **expired** badge; expired rules
-   are skipped with a Decision Trace "rule expired" step.
-2. **Lint** flags disabled rules, catch-all rules, shadowed matchers, allow
-   override interactions and duplicates.
-3. **Simulate / preview** evaluates the draft in isolation against retained
-   flows, an embedded sample capture or a completed PCAP Lab job. It shows
-   current vs draft action/rule per flow, the full candidate trace, grouped
-   affected services and likely collateral impact without writing anything.
-   A stale simulation detects changes to the draft **or** to the selected
-   source/sample/job, and lists larger affected sets with a notice that only the
-   first 60 rows are shown while grouped impact covers all of them.
-4. **Apply draft** validates, compiles, backs up the previous config file and
-   swaps the policy atomically with optimistic concurrency. Invalid drafts are
-   rejected and the active policy stays in place; the apply modal shows any
-   inline apply error instead of closing silently. Every successful config
-   mutation refreshes the backup list. **Refresh** asks before discarding a
-   dirty draft, and a `beforeunload` guard warns on navigation with unsaved
-   changes.
+1. Edit `[[rules]]`, `[policy]`, `general.monitor_confidence`,
+   `detection.enabled` and the rest of the validated configuration directly as
+   TOML. There is no visual rule builder, default-action, blocklist or
+   auto-block threshold setting. The complete schema and examples are in
+   [RULES.md](RULES.md).
+2. **Validate** runs the same TOML parser and rule compiler as the engine and
+   shows clear field-level error messages without writing anything. This also
+   works in read-only mode.
+3. **Apply configuration** opens a confirmation modal listing changed sections
+   and security/data-path warnings. Applying validates and compiles first,
+   writes an automatic backup of the previous config, swaps the policy
+   atomically with optimistic concurrency and reports any restart-required
+   sections. Invalid candidates keep the active policy in place; the modal
+   shows apply errors inline.
+4. **Refresh** asks before discarding unsaved edits, and a `beforeunload` guard
+   warns on navigation with unsaved changes. Saved TOML remains compatible with
+   existing valid configurations.
 
 The page includes a **V2Ray / Xray / Shadowsocks detection status** panel that
 distinguishes detected protocol (deterministic decoded handshake), suspected
@@ -247,22 +239,26 @@ field projections, play/pause/step, search/sort and conservative TCP
 reassembly/sequence observations. It never stores or displays raw payload
 bytes. See [PACKET-EXPLORER.md](PACKET-EXPLORER.md).
 
-### Reference
+### Protocol metadata and detection limits
 
-Live protocol registry and finding fields (`protocol`, `family`, `category`,
-`observed_layer`, `direction`, `handshake_stage`, `evidence_strength`,
-`confidence`, `score`, `reason_codes`, `limitation`, `time_first_seen_ms`,
-`auto_action_eligible`, `evidence`), match semantics (finding-scoped and legacy
-flow-level), detection matrix, honest limitations, rule fields, shortcuts and
-safe inspection guidance. There is no endpoint-policy or demo reference.
+Protocol metadata stays available through the live `/api/v1/catalog` endpoint
+and is used by Flows, Detections, Visibility and the Policies proxy-coverage
+panel. The command-line protocol reference, finding fields
+(`protocol`, `family`, `category`, `observed_layer`, `direction`,
+`handshake_stage`, `evidence_strength`, `confidence`, `score`, `reason_codes`,
+`limitation`, `time_first_seen_ms`, `auto_action_eligible`, `evidence`), match
+semantics (finding-scoped and legacy flow-level) and safe inspection guidance
+are documented in [DETECTION.md](DETECTION.md) and [RULES.md](RULES.md). There
+is no endpoint-policy or demo reference.
 
 ### System
 
 - **Configuration**: raw TOML editor with validation, optimistic concurrency,
-  token redaction placeholder and restart-required reporting; previous files
-  are backed up. **Apply configuration** opens a confirmation modal listing the
-  changed sections and security/data-path warnings instead of applying on one
-  click. Apply failures appear inline in the modal. Capture, API, telemetry and
+  token redaction placeholder and restart-required reporting; an automatic
+  backup of the previous file is written internally before every successful
+  apply. **Apply configuration** opens a confirmation modal listing the changed
+  sections and security/data-path warnings instead of applying on one click.
+  Apply failures appear inline in the modal. Capture, API, telemetry and
   engine-limit changes report as restart-required; policy/rules/thresholds/
   detection toggles hot-apply.
 - **Logs**: bounded in-process structured log ring with level filter; secrets
@@ -270,8 +266,6 @@ safe inspection guidance. There is no endpoint-policy or demo reference.
 - **Audit trail**: management mutations with actor, target, summary, result and
   remote address; persisted to `audit.jsonl` when a state directory exists
   (rotated at startup and in-process when the active file exceeds 10 MiB).
-- **Backups**: list and restore configuration backups (owner-only files;
-  backups can contain secrets).
 - **About & diagnostics**: build metadata and a one-click redacted support
   bundle (token excluded; event metadata may still be sensitive). The bundle
   includes host memory/small-VPS profile, preflight checks, logs and audit.
@@ -288,27 +282,22 @@ safe inspection guidance. There is no endpoint-policy or demo reference.
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl/? K` | Open command palette (navigate screens or run actions). |
-| `?` | Open Reference. |
-| `Esc` | Close modal, drawer, palette or the mobile sidebar (returning focus). |
+| `Esc` | Close modal, drawer or the mobile sidebar (returning focus). |
 | Row click | Open Flow/Detection detail with shareable URL. |
 
-The command palette traps Tab focus inside the dialog, restores focus to the
-previously focused control on close and shows a visible focus ring. On mobile
-viewports the sidebar uses `visibility: hidden`/removal semantics when closed
-(not just off-screen), exposes `aria-expanded`/`aria-controls`, moves focus to
-the first navigation item on open and returns focus to the menu button on
-Escape. Light and dark theme tokens meet WCAG AA contrast (4.5:1 for normal
-text), and the live status header distinguishes SSE "Live" from HTTP fallback
-"Polling" instead of labelling polling as connected.
+On mobile viewports the sidebar uses `visibility: hidden`/removal semantics
+when closed (not just off-screen), exposes `aria-expanded`/`aria-controls`,
+moves focus to the first navigation item on open and returns focus to the menu
+button on Escape. Light and dark theme tokens meet WCAG AA contrast (4.5:1 for
+normal text), and the live status header distinguishes SSE "Live" from HTTP
+fallback "Polling" instead of labelling polling as connected.
 
 ## Accessibility and interaction notes
 
-- Policies warns before Refresh discards a dirty draft, guards
-  navigation/unload with a `beforeunload` prompt, shows an inline apply error in
-  the confirmation modal, refreshes backups after every config mutation, detects
-  stale simulation when source/sample/job changes, and notes when only the first
-  60 simulation rows are rendered.
+- Policies warns before Refresh discards unsaved TOML edits, guards
+  navigation/unload with a `beforeunload` prompt, validates syntax and rule
+  compilation inline, and shows apply errors in the confirmation modal without
+  replacing the active policy.
 - Flows and Detections offer confidence-range and since/until time filters with
   local datetime inputs converted to `since_ms`/`until_ms`; list responses are
   generation-sequenced.

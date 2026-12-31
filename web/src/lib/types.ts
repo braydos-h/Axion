@@ -263,63 +263,6 @@ export interface ListResponse<T> {
   facets: Record<string, Record<string, number>>;
 }
 
-export interface MatchConfig {
-  src_cidrs: string[];
-  dst_cidrs: string[];
-  ports: number[];
-  src_ports: number[];
-  transports: string[];
-  protocols: string[];
-  categories: string[];
-  sni: string[];
-  dns: string[];
-  tls_ja3?: string[];
-  tls_ja3s?: string[];
-  tls_ja4?: string[];
-  quic_ja4?: string[];
-  direction: string;
-  min_confidence: number;
-  max_confidence: number | null;
-  min_bytes: number | null;
-  min_duration_ms: number | null;
-}
-
-export interface Rule {
-  name: string;
-  description: string | null;
-  enabled: boolean;
-  priority: number;
-  action: Action;
-  log: boolean;
-  expires_ms?: number | null;
-  match: MatchConfig;
-  compiled?: boolean;
-  hits?: number;
-  last_hit_ms?: number | null;
-}
-
-export interface PolicyConfig {
-  allow_overrides: boolean;
-  allowlist_cidrs: string[];
-}
-
-export interface RulesPayload {
-  version: number;
-  rules: Rule[];
-  policy: PolicyConfig;
-  thresholds: {
-    monitor_confidence: number;
-    detection_enabled: boolean;
-  };
-  allow_overrides: boolean;
-  compiled_count: number;
-  outcome?: {
-    version: number;
-    restart_required: string[];
-    backup: string | null;
-  };
-}
-
 export interface ProtocolRegistryEntry {
   id: string;
   family: string;

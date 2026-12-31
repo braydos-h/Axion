@@ -1052,7 +1052,7 @@ mod tests {
     }
 
     #[test]
-    fn simulation_and_live_use_same_trace_semantics() {
+    fn finding_scoped_matching_trace_semantics() {
         let mut m = MatchConfig::default();
         m.protocols = vec!["socks5".into()];
         m.min_confidence = 0.9;

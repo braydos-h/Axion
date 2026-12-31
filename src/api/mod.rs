@@ -501,16 +501,10 @@ async fn auth_middleware(
     next.run(request).await
 }
 
-/// POST endpoints that only validate or simulate and never mutate runtime or
-/// on-disk state. They remain available in tokenless read-only mode.
+/// POST endpoints that only validate and never mutate runtime or on-disk
+/// state. They remain available in tokenless read-only mode.
 fn is_read_only_post(path: &str) -> bool {
-    matches!(
-        path,
-        "/api/v1/config/validate"
-            | "/api/v1/rules/lint"
-            | "/api/v1/rules/simulate"
-            | "/api/v1/readiness/test"
-    )
+    matches!(path, "/api/v1/config/validate" | "/api/v1/readiness/test")
 }
 
 fn error_response(status: StatusCode, message: &str, code: &str) -> Response {
@@ -840,6 +834,38 @@ mod tests {
             .unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn removed_policy_and_backup_routes_are_absent() {
+        let app = router(state(Some("secret-token-123")), 64 * 1024);
+        let routes = [
+            ("GET", "/api/v1/config/backups"),
+            ("POST", "/api/v1/config/backups/config-1-v1.toml/restore"),
+            ("POST", "/api/v1/rules/simulate"),
+            ("GET", "/api/v1/rules"),
+            ("PUT", "/api/v1/policy"),
+            ("POST", "/api/v1/rules/lint"),
+        ];
+        for (method, uri) in routes {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("host", "127.0.0.1:8787")
+                .header("x-axion-token", "secret-token-123");
+            let body = if method == "GET" {
+                Body::empty()
+            } else {
+                builder = builder.header("content-type", "application/json");
+                Body::from("{}")
+            };
+            let response = app
+                .clone()
+                .oneshot(builder.body(body).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+        }
     }
 
     #[tokio::test]

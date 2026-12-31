@@ -479,7 +479,7 @@ pub(crate) fn rule_context_from_flow_direction<'a>(
             .unwrap_or(0.0),
         findings: &flow.findings,
         // Use the flow's observed clock (capture timestamp during replay)
-        // rather than wall time so expiry/simulation are deterministic.
+        // rather than wall time so expiry evaluation is deterministic.
         now_ms: if flow.last_seen_ms > 0 {
             flow.last_seen_ms
         } else {

@@ -9,7 +9,6 @@
   import {
     Copy,
     Download,
-    FlaskConical,
     Play,
     RefreshCw,
     Trash2,
@@ -19,7 +18,6 @@
   } from '@lucide/svelte';
   import { apiFetch, session } from '../lib/session.svelte';
   import { status } from '../lib/status.svelte';
-  import { router } from '../lib/router.svelte';
   import { toasts } from '../lib/toasts.svelte';
   import EmptyState from '../lib/EmptyState.svelte';
   import Modal from '../lib/Modal.svelte';
@@ -230,7 +228,7 @@
   async function copyJobId(id: string) {
     try {
       await navigator.clipboard.writeText(id);
-      toasts.ok('Job ID copied — paste it into Policies → Simulate');
+      toasts.ok('Job ID copied');
     } catch {
       toasts.error('Clipboard is unavailable');
     }
@@ -406,7 +404,6 @@
       <div class="row wrap">
         {#if detail?.report}
           <button class="btn small" onclick={() => void copyJobId(detail!.id)}><Copy size={13} /> Copy job ID</button>
-          <button class="btn small" onclick={() => router.navigate('policies', { job: detail!.id })}><FlaskConical size={13} /> Open Policy Studio</button>
           <button class="btn small" onclick={exportReport}><Download size={13} /> Export report</button>
         {/if}
         <button class="btn ghost small" onclick={() => { selectedId = null; detail = null; }}><X size={13} /> Close</button>

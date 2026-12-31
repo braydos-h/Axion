@@ -255,8 +255,9 @@ workflow.
   redacted snapshots. Secret fields (`api.token`) are removed, but event
   metadata (addresses, SNI/DNS) can still be sensitive; treat diagnostics and
   exports accordingly.
-- **Backups may contain secrets** (`api.token`); they are owner-only files in
-  the state directory. Protect the state directory accordingly.
+- **Automatic pre-apply backups may contain secrets** (`api.token`); they are
+  owner-only files in the state directory written internally before config
+  changes. Protect the state directory accordingly.
 
 ## Dashboard and API
 
@@ -312,9 +313,9 @@ applies.
 
 ### Read-only vs unlocked console
 
-Without `api.token` the console/API are **read-only**: GET endpoints, policy
-lint/simulation and config validation work, while every mutation is rejected
-with `403 read_only`. Set `api.token` (or `AXION_API_TOKEN`) and restart Axion
+Without `api.token` the console/API are **read-only**: GET endpoints and config
+validation work, while every mutation is rejected with `403 read_only`. Set
+`api.token` (or `AXION_API_TOKEN`) and restart Axion
 to enable rule/config edits and capture controls. The browser exchanges the
 token for an `HttpOnly; SameSite=Strict` session cookie plus a per-session CSRF
 token; the token is never stored in browser storage. Scripts can use
@@ -330,15 +331,16 @@ design because navigation cannot set a bearer header; they contain no live data.
 
 ### Configuration editing from the console
 
-The System -> Configuration editor and Policies -> Apply draft write the
+The System -> Configuration editor and Policies TOML editor write the
 configured TOML file atomically after validation and compilation, keeping an
-owner-only backup in the state directory. Raw TOML **Apply configuration** opens
-a confirmation modal listing changed sections and warnings; apply failures are
-shown inline. API/token changes apply after a restart; policy/rules/thresholds/
-detection toggles apply live. `SIGHUP` and `POST /api/rules/reload` reload from
-disk through the same validation path. Backups may contain secrets; protect the
-state directory accordingly. The audit trail (`audit.jsonl`) rotates at startup
-and in-process when the active file exceeds 10 MiB.
+owner-only automatic backup in the state directory. **Apply configuration**
+opens a confirmation modal listing changed sections and warnings; apply failures
+are shown inline and invalid configs leave the active policy untouched.
+API/token changes apply after a restart; policy/rules/thresholds/detection
+toggles apply live. `SIGHUP` and `POST /api/rules/reload` reload from disk
+through the same validation path. Automatic backups may contain secrets; protect
+the state directory accordingly. The audit trail (`audit.jsonl`) rotates at
+startup and in-process when the active file exceeds 10 MiB.
 
 ## Capacity planning
 

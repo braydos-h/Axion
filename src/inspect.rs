@@ -2,7 +2,7 @@
 //! console's PCAP Lab and the read-only local workbench.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Cursor, Read};
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -112,18 +112,6 @@ where
         limit,
         on_record,
     )
-}
-
-/// Inspect an in-memory capture (embedded fixtures, policy simulation).
-pub fn inspect_bytes(
-    bytes: &[u8],
-    label: &str,
-    config: Config,
-    limit: usize,
-) -> Result<InspectReport> {
-    let reader = PcapReader::new(Cursor::new(bytes)).context("open embedded capture")?;
-    inspect_reader(reader, label, config, limit, |_| true)?
-        .ok_or_else(|| anyhow::anyhow!("inspection ended without a report"))
 }
 
 fn inspect_reader<R, F>(

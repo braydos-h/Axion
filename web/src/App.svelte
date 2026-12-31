@@ -3,7 +3,6 @@
   import {
     Activity,
     Clock,
-    Command,
     Cpu,
     Lock,
     LogOut,
@@ -26,7 +25,6 @@
   import { display } from './lib/display.svelte';
   import Login from './lib/Login.svelte';
   import ToastHost from './lib/ToastHost.svelte';
-  import CommandPalette from './lib/CommandPalette.svelte';
   import Overview from './routes/Overview.svelte';
   import Flows from './routes/Flows.svelte';
   import Detections from './routes/Detections.svelte';
@@ -35,7 +33,6 @@
   import Capture from './routes/Capture.svelte';
   import PcapLab from './routes/PcapLab.svelte';
   import System from './routes/System.svelte';
-  import Reference from './routes/Reference.svelte';
 
   const routes: Record<string, any> = {
     overview: Overview,
@@ -46,10 +43,8 @@
     capture: Capture,
     pcap: PcapLab,
     system: System,
-    reference: Reference,
   };
 
-  let paletteOpen = $state(false);
   let sidebarOpen = $state(false);
   let sidebarEl: HTMLElement | undefined = $state();
   let menuButton: HTMLButtonElement | undefined = $state();
@@ -75,17 +70,6 @@
       if (event.key === 'Escape' && sidebarOpen) {
         event.preventDefault();
         closeSidebar(true);
-      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault();
-        paletteOpen = !paletteOpen;
-      } else if (
-        event.key === '?' &&
-        !(event.target instanceof HTMLInputElement) &&
-        !(event.target instanceof HTMLTextAreaElement) &&
-        !(event.target instanceof HTMLSelectElement) &&
-        !(event.target instanceof HTMLElement && event.target.isContentEditable)
-      ) {
-        router.navigate('reference');
       }
     };
     window.addEventListener('keydown', onKey);
@@ -225,10 +209,6 @@
           >
             {#if status.paused}<Play size={16} />{:else}<Pause size={16} />{/if}
           </button>
-          <button class="btn ghost hide-sm" type="button" onclick={() => (paletteOpen = true)} title="Command palette">
-            <Command size={15} /> <span class="muted">Jump…</span>
-            <span class="code-inline">⌘K</span>
-          </button>
           <span class="badge accent">Detection only</span>
           {#if session.readOnly}
             <span class="badge warn" title="No management token is configured; mutations are disabled">
@@ -303,5 +283,4 @@
   </div>
 {/if}
 
-<CommandPalette bind:open={paletteOpen} />
 <ToastHost />

@@ -351,8 +351,8 @@
       <div class="panel-body">
         <div class="grid two">
           <div class="card">
-            <div class="kpi-label"><SlidersHorizontal size={13} /> Build label-only rules</div>
-            <p class="small muted mt-8">Simulate draft rules against observed flows to compare detection labels before applying.</p>
+            <div class="kpi-label"><SlidersHorizontal size={13} /> Edit label-only rules</div>
+            <p class="small muted mt-8">Edit rules and policy as TOML, validate and apply atomically.</p>
             <a class="btn mt-12" href="#/policies">Open Policies <ArrowUpRight size={13} /></a>
           </div>
           <div class="card">

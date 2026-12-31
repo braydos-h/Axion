@@ -85,7 +85,7 @@ class Axion(Engine):
         self.output = output
 
     def inspect(self, capture, cwd):
-        (cwd / "axion.toml").write_text("[firewall]\nbypass_cidrs = []\nbypass_tcp_ports = []\n")
+        (cwd / "axion.toml").write_text("[general]\n")
         args = ["--config", "axion.toml", "inspect", "--pcap", str(capture)]
         report = json.loads(self.invoke([*args, "--limit", "100000", "--json"], cwd).stdout)
         records = report["flow_records"]

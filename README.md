@@ -42,7 +42,10 @@ Quick Monitor configuration:
 The command verifies the archive checksum, then installs passive monitoring
 with blocking off, binds the private console to `127.0.0.1:8787`, and prints
 the SSH forwarding command for remote hosts. Press **Enter** to accept Quick
-Monitor. Read the management token with `sudo cat /etc/axion/axion.token`. See
+Monitor. Read the management token with `sudo cat /etc/axion/axion.token`. For
+an optional authenticated remote console over HTTPS, pass `--opentunnel`
+(powered by [OpenTunnel](https://github.com/anomalyco/opentunnel)) or choose it
+in the interactive installer; see
 [Install Axion](#install-axion) for offline, source-build and advanced options.
 
 ## Overview

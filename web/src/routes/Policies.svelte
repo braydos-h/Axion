@@ -9,7 +9,6 @@
     TriangleAlert,
   } from '@lucide/svelte';
   import { apiFetch, session } from '../lib/session.svelte';
-  import { router } from '../lib/router.svelte';
   import { toasts } from '../lib/toasts.svelte';
   import Modal from '../lib/Modal.svelte';
   import type { Catalog, ValidationIssue } from '../lib/types';
@@ -163,7 +162,7 @@
   <div class="page-actions">
     {#if server}<span class="badge plain">config v{server.version}</span>{/if}
     <button class="btn" onclick={requestRefresh} disabled={loading || !!busy}><RefreshCw size={14} /> Refresh</button>
-    <button class="btn ghost" onclick={() => router.navigate('system', { tab: 'config' })}><ArrowUpRight size={14} /> System configuration</button>
+    <a class="btn ghost" href="#/settings?tab=config"><ArrowUpRight size={14} /> Full configuration</a>
   </div>
 </div>
 

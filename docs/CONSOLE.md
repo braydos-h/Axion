@@ -8,7 +8,7 @@ capture is passive.
 
 ## Display preferences
 
-Use **Display** in the top bar to choose **Compact**, **Standard** or
+Use **Operate → Settings → Preferences** to choose **Compact**, **Standard** or
 **Advanced**. Compact prioritizes operational summaries; Standard shows common
 inspection details; Advanced expands additional evidence by default. Use
 **Expand all** and **Collapse all** for the current view, or focus an individual
@@ -19,7 +19,8 @@ Use **Columns** in Overview, Flows, Detections and PCAP Lab to choose optional
 columns. Flow details group summary, findings, transport, application metadata,
 TLS/QUIC fingerprints, Decision Trace, advanced parser details and structured
 evidence. Layout preferences stay in browser storage without packet contents.
-**Reset layout defaults** restores Standard mode and defaults.
+**Reset layout defaults** restores Standard mode and defaults. Preferences
+also contains the light and dark theme switch and the sign-out button.
 
 ## Opening the console
 
@@ -242,7 +243,9 @@ semantics (finding-scoped and legacy flow-level) and safe inspection guidance
 are documented in [DETECTION.md](DETECTION.md) and [RULES.md](RULES.md). There
 is no endpoint-policy or demo reference.
 
-### System
+### Settings
+
+![Settings preferences with theme, display mode, and sign-out controls](assets/console-settings.png)
 
 - **Configuration**: raw TOML editor with validation, optimistic concurrency,
   token redaction placeholder and restart-required reporting; an automatic
@@ -252,6 +255,9 @@ is no endpoint-policy or demo reference.
   Apply failures appear inline in the modal. Capture, API, telemetry and
   engine-limit changes report as restart-required; policy/rules/thresholds/
   detection toggles hot-apply.
+
+### System
+
 - **Logs**: bounded in-process structured log ring with level filter; secrets
   redacted before storage.
 - **Audit trail**: management mutations with actor, target, summary, result and

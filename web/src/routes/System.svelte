@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import {
     Activity,
     CheckCircle2,
@@ -7,32 +7,28 @@
     FileText,
     MemoryStick,
     RefreshCw,
-    RotateCcw,
-    Save,
-    Settings2,
     Shield,
     TriangleAlert,
   } from '@lucide/svelte';
-  import { apiFetch, session } from '../lib/session.svelte';
+  import { apiFetch } from '../lib/session.svelte';
   import { status } from '../lib/status.svelte';
   import { router } from '../lib/router.svelte';
   import { toasts } from '../lib/toasts.svelte';
-  import Modal from '../lib/Modal.svelte';
-  import type { CaptureState, DoctorCheck, HostCapabilities, Readiness, ValidationIssue } from '../lib/types';
+  import type { CaptureState, DoctorCheck, HostCapabilities, Readiness } from '../lib/types';
   import { formatBytes, formatDateTime, formatNumber, formatTime } from '../lib/format';
   import { isDegradedVisibility, readinessStateMeta } from '../lib/readiness';
   import { buildVpsProfile } from '../lib/vps';
-  import { detectConfigChanges } from '../lib/config';
 
-  interface ConfigPayload {
-    version: number;
-    path: string;
-    writable: boolean;
-    state_dir: string | null;
-    raw: string;
-    config: Record<string, any>;
-    token_configured: boolean;
-    environment_overrides: string[];
+  interface ConfigLimits {
+    general?: {
+      max_flows?: number;
+      max_reassembly_bytes?: number;
+      event_capacity?: number;
+      max_fragment_bytes?: number;
+      max_fragment_sets?: number;
+    };
+    capture?: { queue_capacity?: number };
+    telemetry?: { history_seconds?: number };
   }
   interface LogEntry {
     ts_ms: number;
@@ -69,22 +65,15 @@
     capture: CaptureState;
   }
 
-  type TabId = 'config' | 'logs' | 'audit' | 'diagnostics';
-  const tabs: { id: TabId; label: string }[] = [
-    { id: 'config', label: 'Configuration' },
+  const tabs = [
+    { id: 'diagnostics', label: 'About & diagnostics' },
     { id: 'logs', label: 'Logs' },
     { id: 'audit', label: 'Audit trail' },
-    { id: 'diagnostics', label: 'About & diagnostics' },
-  ];
+  ] as const;
+  type TabId = (typeof tabs)[number]['id'];
 
-  let tab = $state<TabId>(['config', 'logs', 'audit', 'diagnostics'].includes(router.route.query.tab) ? (router.route.query.tab as TabId) : 'config');
-  let config = $state<ConfigPayload | null>(null);
-  let raw = $state('');
-  let validation = $state<{ valid: boolean; issues: ValidationIssue[] } | null>(null);
-  let configBusy = $state<string | null>(null);
-  let configError = $state<string | null>(null);
-  let confirmConfigApply = $state(false);
-  let applyOutcome = $state<{ version: number; restart_required: string[]; backup: string | null } | null>(null);
+  const tab = $derived(tabs.find((item) => item.id === router.route.query.tab)?.id ?? 'diagnostics');
+  let configLimits = $state<ConfigLimits | null>(null);
   let logs = $state<LogEntry[]>([]);
   let logLevel = $state('');
   let logsLoading = $state(false);
@@ -97,15 +86,12 @@
   let doctor = $state<DoctorPayload | null>(null);
   let doctorError = $state<string | null>(null);
 
-  async function loadConfig() {
+  async function loadConfigLimits() {
     try {
-      const data = await apiFetch<ConfigPayload>('/api/v1/config');
-      config = data;
-      raw = data.raw;
-      validation = null;
-      configError = null;
-    } catch (err) {
-      configError = err instanceof Error ? err.message : 'Unable to load configuration';
+      const data = await apiFetch<{ config: ConfigLimits }>('/api/v1/config');
+      configLimits = data.config;
+    } catch {
+      configLimits = null;
     }
   }
 
@@ -165,15 +151,23 @@
   }
 
   function switchTab(next: TabId) {
-    tab = next;
-    router.setQuery({ tab: next === 'config' ? undefined : next });
-    if (next === 'logs') void loadLogs();
-    if (next === 'audit') void loadAudit();
-    if (next === 'diagnostics') {
+    router.setQuery({ tab: next === 'diagnostics' ? undefined : next });
+  }
+
+  function loadTab(activeTab: TabId) {
+    if (activeTab === 'logs') void loadLogs();
+    if (activeTab === 'audit') void loadAudit();
+    if (activeTab === 'diagnostics') {
       void loadAbout();
-      void loadReadiness();
-      void loadDoctor();
+      void loadConfigLimits();
     }
+  }
+
+  function refresh() {
+    loadTab(tab);
+    void loadReadiness();
+    void loadDoctor();
+    void status.refresh();
   }
 
   function onTabKey(event: KeyboardEvent, index: number) {
@@ -190,86 +184,15 @@
   }
 
   onMount(() => {
-    switchTab(tab);
-    void loadConfig();
-    void loadAbout();
     void loadReadiness();
     void loadDoctor();
     void status.refresh();
   });
 
   $effect(() => {
-    const requested = router.route.query.tab;
-    const next: TabId = ['config', 'logs', 'audit', 'diagnostics'].includes(requested ?? '')
-      ? (requested as TabId)
-      : 'config';
-    if (next === tab) return;
-    tab = next;
-    if (next === 'logs') void loadLogs();
-    if (next === 'audit') void loadAudit();
-    if (next === 'diagnostics') {
-      void loadAbout();
-      void loadReadiness();
-      void loadDoctor();
-    }
+    const activeTab = tab;
+    untrack(() => loadTab(activeTab));
   });
-
-  async function validateConfig() {
-    configBusy = 'validate';
-    try {
-      validation = await apiFetch<{ valid: boolean; issues: ValidationIssue[] }>('/api/v1/config/validate', {
-        method: 'POST',
-        body: JSON.stringify({ raw }),
-      });
-    } catch (err) {
-      configError = err instanceof Error ? err.message : 'Validation failed';
-    } finally {
-      configBusy = null;
-    }
-  }
-
-  const configRisk = $derived(detectConfigChanges(config?.raw ?? '', raw));
-
-  function requestApplyConfig() {
-    if (!config || !!configBusy) return;
-    if (!configRisk.changed) {
-      void applyConfig();
-      return;
-    }
-    confirmConfigApply = true;
-  }
-
-  async function applyConfig() {
-    if (!config) return;
-    confirmConfigApply = false;
-    configBusy = 'apply';
-    configError = null;
-    try {
-      const outcome = await apiFetch<{ version: number; restart_required: string[]; backup: string | null }>(
-        '/api/v1/config',
-        {
-          method: 'PUT',
-          body: JSON.stringify({ raw, expected_version: config.version }),
-        },
-      );
-      applyOutcome = outcome;
-      validation = null;
-      toasts.ok(`Configuration applied at version ${outcome.version}`);
-      await loadConfig();
-      void status.refresh();
-    } catch (err) {
-      const apiErr = err as { message?: string; details?: { issues?: ValidationIssue[]; current_version?: number } };
-      if (apiErr.details?.issues) {
-        validation = { valid: false, issues: apiErr.details.issues };
-      }
-      configError = apiErr.message ?? 'Could not apply configuration';
-      if (apiErr.details?.current_version) {
-        await loadConfig();
-      }
-    } finally {
-      configBusy = null;
-    }
-  }
 
   async function downloadDiagnostics() {
     try {
@@ -290,14 +213,13 @@
     }
   }
 
-  const canEditConfig = $derived(session.canManage && !!config?.writable);
   const backendProfile = $derived(readiness?.small_vps_profile ?? null);
   const levelClass = (level: string) => level === 'ERROR' ? 'danger' : level === 'WARN' ? 'warn' : level === 'INFO' ? 'info' : '';
 
   const liveMetrics = $derived(status.data?.metrics ?? null);
-  const configGeneral = $derived(config?.config?.general ?? null);
-  const configCapture = $derived(config?.config?.capture ?? null);
-  const configTelemetry = $derived(config?.config?.telemetry ?? null);
+  const configGeneral = $derived(configLimits?.general ?? null);
+  const configCapture = $derived(configLimits?.capture ?? null);
+  const configTelemetry = $derived(configLimits?.telemetry ?? null);
   const readinessMeta = $derived(readiness ? readinessStateMeta(readiness.state) : null);
   const captureStatus = $derived(doctor?.capture ?? readiness?.capture ?? status.data?.capture ?? null);
   const doctorFailures = $derived((doctor?.checks ?? []).filter((check) => check.status === 'fail').length);
@@ -349,10 +271,10 @@
 <div class="page-header">
   <div>
     <h2>System</h2>
-    <p>Configuration, logs, audit trail and a redacted support bundle. Secrets never leave the host except through your own configuration edits.</p>
+    <p>Review sensor diagnostics, system logs, and the audit trail.</p>
   </div>
   <div class="page-actions">
-    <button class="btn" onclick={() => { void loadConfig(); void loadReadiness(); void loadDoctor(); void status.refresh(); if (tab === 'logs') void loadLogs(); if (tab === 'audit') void loadAudit(); if (tab === 'diagnostics') { void loadAbout(); void loadReadiness(); void loadDoctor(); } }}>
+    <button class="btn" onclick={refresh}>
       <RefreshCw size={14} /> Refresh
     </button>
   </div>
@@ -385,73 +307,7 @@
 </div>
 
 <div role="tabpanel" id={`system-panel-${tab}`} aria-labelledby={`system-tab-${tab}`} tabindex="0">
-{#if tab === 'config'}
-  <div class="stack mt-16">
-    {#if !session.canManage}
-      <div class="notice info"><TriangleAlert size={15} /><span>Configuration is read-only in this session. You can validate the loaded file; unlock management to edit or apply changes.</span></div>
-    {:else if config && !config.writable}
-      <div class="notice warn"><TriangleAlert size={15} /><span>The configuration file is not writable by the Axion process. Edits from the console will be rejected. Make the file/directory writable to the service user or edit it on the host.</span></div>
-    {/if}
-    {#if configError}<div class="notice danger"><span class="grow">{configError}</span></div>{/if}
-    {#if applyOutcome}
-      <div class="notice {applyOutcome.restart_required.length ? 'warn' : 'ok'}">
-        {#if applyOutcome.restart_required.length}
-          <TriangleAlert size={15} />
-          <div><strong>Applied version {applyOutcome.version}.</strong> Restart required to activate: {applyOutcome.restart_required.join(', ')}. Current policy/threshold changes are already live. {#if applyOutcome.backup}<span class="small"> Backup: <span class="mono">{applyOutcome.backup}</span>.</span>{/if}</div>
-        {:else}
-          <CheckCircle2 size={15} />
-          <div><strong>Applied version {applyOutcome.version}.</strong> All changes were hot-applied. {#if applyOutcome.backup}<span class="small">Backup: <span class="mono">{applyOutcome.backup}</span>.</span>{/if}</div>
-        {/if}
-      </div>
-    {/if}
-    {#if validation && !validation.valid}
-      <div class="notice danger">
-        <TriangleAlert size={15} />
-        <div>
-          <strong>Validation failed ({validation.issues.length} issue(s)):</strong>
-          <ul class="stack tight mt-8">
-            {#each validation.issues as issue}
-              <li><span class="mono">{issue.field}</span> — {issue.message}</li>
-            {/each}
-          </ul>
-        </div>
-      </div>
-    {:else if validation?.valid}
-      <div class="notice ok"><CheckCircle2 size={15} /> <span>Configuration is valid and compiles all rules.</span></div>
-    {/if}
-    <section class="panel">
-      <div class="panel-head">
-        <div>
-          <h3>Configuration file</h3>
-          <div class="sub">
-            {#if config}
-              <span class="mono">{config.path}</span> · version {config.version}
-              · {config.token_configured ? 'management token configured' : 'no management token'}
-              {#if config.state_dir} · state <span class="mono">{config.state_dir}</span>{/if}
-            {/if}
-          </div>
-        </div>
-        <div class="row wrap">
-          <button class="btn small" onclick={() => void validateConfig()} disabled={!config || !!configBusy}><CheckCircle2 size={13} /> Validate</button>
-          <button class="btn small" onclick={() => void loadConfig()} disabled={!config || !!configBusy}><RotateCcw size={13} /> Reload from disk</button>
-          <button class="btn primary small" onclick={requestApplyConfig} disabled={!canEditConfig || !!configBusy}>
-            {#if configBusy === 'apply'}<span class="spinner"></span>{:else}<Save size={13} />{/if} Apply configuration
-          </button>
-        </div>
-      </div>
-      <div class="panel-body stack">
-        {#if config?.environment_overrides.length}
-          <div class="notice info small"><span>Environment overrides are active and take precedence over file values: <span class="mono">{config.environment_overrides.join(', ')}</span>.</span></div>
-        {/if}
-        {#if config?.token_configured}
-          <div class="notice info small"><span>The token value is replaced with <span class="code-inline">"__AXION_REDACTED__"</span> in this editor. Leave that placeholder unchanged to keep the current token, or type a new token to rotate it.</span></div>
-        {/if}
-        <textarea class="textarea code" spellcheck="false" bind:value={raw} disabled={!session.canManage} aria-label="TOML configuration"></textarea>
-        <p class="hint">Raw TOML edits preserve comments and are validated with the same parser as <span class="code-inline">axion config check</span>. An automatic backup is written before every successful apply. Policy and threshold changes hot-apply; capture, API and limit changes report as restart-required rather than silently half-applying.</p>
-      </div>
-    </section>
-  </div>
-{:else if tab === 'logs'}
+{#if tab === 'logs'}
   <section class="panel mt-16">
     <div class="panel-head">
       <div><h3>In-process log ring</h3><div class="sub">Recent structured logs captured from this Axion process; secrets are redacted before storage.</div></div>
@@ -722,37 +578,6 @@
   </div>
 {/if}
 </div>
-
-{#if confirmConfigApply && config}
-  <Modal title="Apply raw configuration?" onclose={() => (confirmConfigApply = false)}>
-    <div class="stack">
-      {#if configRisk.warnings.length > 0}
-        <div class="notice warn" role="alert">
-          <TriangleAlert size={15} />
-          <div class="grow">
-            <strong>Review data-path impact.</strong>
-            <ul class="stack tight mt-8">
-              {#each configRisk.warnings as warning}<li>{warning}</li>{/each}
-            </ul>
-          </div>
-        </div>
-      {:else}
-        <p>Apply the edited TOML configuration?</p>
-      {/if}
-      {#if configRisk.sections.length > 0}
-        <p class="small muted">Changed sections: <span class="mono">{configRisk.sections.join(', ')}</span></p>
-      {/if}
-      <p class="small muted">An automatic backup is written before applying. Policy and threshold changes hot-apply; capture, API or limit changes are reported as restart-required.</p>
-      <div class="row between">
-        <button class="btn" onclick={() => (confirmConfigApply = false)} disabled={!!configBusy}>Cancel</button>
-        <button class="btn primary" onclick={() => void applyConfig()} disabled={!!configBusy}>
-          {#if configBusy === 'apply'}<span class="spinner"></span>{/if}
-          Confirm and apply
-        </button>
-      </div>
-    </div>
-  </Modal>
-{/if}
 
 <style>
   .wrap-head { flex-wrap: wrap; }

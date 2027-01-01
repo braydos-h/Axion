@@ -1346,34 +1346,17 @@ pre.code-block {
 }
 
 /* Console layout and progressive disclosure */
-.display-settings > summary,
 .disclosure > summary,
 .table-columns > summary {
   cursor: pointer;
 }
 
-.display-settings > summary,
 .disclosure > summary {
   list-style: none;
 }
 
-.display-settings > summary::-webkit-details-marker,
 .disclosure > summary::-webkit-details-marker {
   display: none;
-}
-
-.display-settings {
-  position: relative;
-}
-
-.display-settings > .card {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 8px);
-  z-index: 2;
-  width: 188px;
-  background: var(--panel);
-  box-shadow: var(--shadow);
 }
 
 .disclosure {
@@ -1447,7 +1430,5 @@ pre.code-block {
 @media (max-width: 720px) {
   .topbar { gap: 6px; }
   .topbar-actions { gap: 4px; }
-  .display-settings > summary { padding: 0 8px; }
-  .display-settings > .card { right: -36px; }
   .disclosure-content { padding: 8px; }
 }

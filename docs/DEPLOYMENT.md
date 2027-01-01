@@ -372,7 +372,7 @@ design because navigation cannot set a bearer header; they contain no live data.
 
 ### Configuration editing from the console
 
-The System -> Configuration editor and Policies TOML editor write the
+The Settings → Configuration editor and Policies TOML editor write the
 configured TOML file atomically after validation and compilation, keeping an
 owner-only automatic backup in the state directory. **Apply configuration**
 opens a confirmation modal listing changed sections and warnings; apply failures

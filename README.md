@@ -199,6 +199,17 @@ session cookie and uses CSRF protection on mutations. API clients can use
 `X-Axion-Token` or `Authorization: Bearer`. Use SSH forwarding or authenticated
 HTTPS for remote access.
 
+These screenshots show Axion 2.5.2 replaying synthetic traffic from the
+repository’s packet capture fixtures.
+
+![Overview showing traffic counts, detected protocols and recent findings](docs/assets/readme/console-overview.png)
+
+| Detections | Decision Trace |
+|---|---|
+| ![Detection events with protocol findings, labels and confidence scores](docs/assets/readme/console-detections.png) | ![Decision Trace showing the matched rule and handshake evidence for a SOCKS5 flow](docs/assets/readme/console-decision-trace.png) |
+| **Encrypted traffic visibility** | **PCAP Lab Packet Explorer** |
+| ![Visibility summary showing observed encryption layers and evidence strength](docs/assets/readme/console-visibility.png) | ![Offline Packet Explorer showing capture-order playback and a packet’s recorded decision](docs/assets/readme/console-packet-explorer.png) |
+
 - [Operator console](docs/CONSOLE.md)
 - [Management API reference](docs/API.md)
 - [Security and deployment hardening](docs/SECURITY.md)

@@ -5,14 +5,10 @@
     Clock,
     Cpu,
     Lock,
-    LogOut,
     MemoryStick,
     Menu,
-    Moon,
     Pause,
     Play,
-    SlidersHorizontal,
-    Sun,
     Wifi,
     WifiOff,
   } from '@lucide/svelte';
@@ -21,7 +17,6 @@
   import { session, theme } from './lib/session.svelte';
   import { status } from './lib/status.svelte';
   import { formatBytes, formatDuration, formatNumber, formatTime, timeAgo } from './lib/format';
-  import { displayModes, type DisplayMode } from './lib/display';
   import { display } from './lib/display.svelte';
   import Login from './lib/Login.svelte';
   import ToastHost from './lib/ToastHost.svelte';
@@ -33,6 +28,7 @@
   import Capture from './routes/Capture.svelte';
   import PcapLab from './routes/PcapLab.svelte';
   import System from './routes/System.svelte';
+  import Settings from './routes/Settings.svelte';
 
   const routes: Record<string, any> = {
     overview: Overview,
@@ -43,6 +39,7 @@
     capture: Capture,
     pcap: PcapLab,
     system: System,
+    settings: Settings,
   };
 
   let sidebarOpen = $state(false);
@@ -120,12 +117,6 @@
     }
     return 'No packet has reached the engine yet.';
   });
-
-  async function signOut() {
-    await session.logout();
-    status.stop();
-    window.location.reload();
-  }
 </script>
 
 {#if !session.ready}
@@ -214,34 +205,6 @@
             <span class="badge warn" title="No management token is configured; mutations are disabled">
               <Lock size={11} /> Read-only
             </span>
-          {/if}
-          <details class="display-settings">
-            <summary class="btn ghost" aria-label="Display settings" title="Display settings">
-              <SlidersHorizontal size={16} /> <span class="hide-sm">Display</span>
-            </summary>
-            <div class="card stack tight">
-              <label for="display-mode" class="small strong">Display mode</label>
-              <select id="display-mode" class="select" value={display.mode} onchange={(event) => display.setMode(event.currentTarget.value as DisplayMode)}>
-                {#each displayModes as mode}
-                  <option value={mode}>{mode[0].toUpperCase() + mode.slice(1)}</option>
-                {/each}
-              </select>
-              <button class="btn small" type="button" onclick={() => display.reset()}>Reset layout defaults</button>
-            </div>
-          </details>
-          <button
-            class="btn ghost icon"
-            type="button"
-            title={`Switch to ${theme.current === 'dark' ? 'light' : 'dark'} theme`}
-            aria-label="Toggle color theme"
-            onclick={() => theme.toggle()}
-          >
-            {#if theme.current === 'dark'}<Sun size={16} />{:else}<Moon size={16} />{/if}
-          </button>
-          {#if session.authenticated}
-            <button class="btn ghost icon" type="button" title="Sign out" aria-label="Sign out" onclick={signOut}>
-              <LogOut size={16} />
-            </button>
           {/if}
         </div>
       </header>

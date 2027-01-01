@@ -60,11 +60,14 @@ class Router {
 export const router = new Router();
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('hashchange', () => {
+  const syncHash = () => {
     router.hash = window.location.hash || '#/overview';
-  });
+    const { path, query } = router.route;
+    if (path === 'system' && query.tab === 'config') router.navigate('settings', query, true);
+  };
+  window.addEventListener('hashchange', syncHash);
   if (!window.location.hash) {
     history.replaceState(null, '', '#/overview');
-    router.hash = '#/overview';
   }
+  syncHash();
 }

@@ -5,6 +5,7 @@ import {
   LayoutDashboard,
   Network,
   Server,
+  Settings,
   Siren,
   SlidersHorizontal,
 } from '@lucide/svelte';
@@ -47,7 +48,8 @@ export const navGroups: NavGroup[] = [
   {
     label: 'Operate',
     items: [
-      { id: 'system', label: 'System', description: 'Health, logs, audit and configuration', icon: Server },
+      { id: 'system', label: 'System', description: 'Health, logs, audit and diagnostics', icon: Server },
+      { id: 'settings', label: 'Settings', description: 'Console preferences and configuration', icon: Settings },
     ],
   },
 ];
@@ -60,5 +62,6 @@ export const pageMeta: Record<string, { title: string; description: string }> = 
   policies: { title: 'Policies', description: 'Edit label-only policy rules as TOML and apply atomically.' },
   capture: { title: 'Capture', description: 'Control passive capture and inspect the observation path.' },
   pcap: { title: 'PCAP Lab', description: 'Replay a capture through an isolated detection-only engine.' },
-  system: { title: 'System', description: 'Logs, audit trail, configuration and support diagnostics.' },
+  system: { title: 'System', description: 'Logs, audit trail and support diagnostics.' },
+  settings: { title: 'Settings', description: 'Manage console preferences and configuration.' },
 };
